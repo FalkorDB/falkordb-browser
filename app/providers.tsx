@@ -8,6 +8,7 @@ import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, 
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
+import { decideDiscoveryPin, releaseDiscoveryPinOwner, type DiscoveryPinOwner } from "@/lib/active-connection";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -669,6 +670,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const sessionSyncedRef = useRef(false);
   const prevActiveConnectionIdRef = useRef<string | null>(null);
   const sameConnectionBootstrapRef = useRef<{ id: string; epoch: number } | null>(null);
+  const discoveryPinOwnerRef = useRef<DiscoveryPinOwner | null>(null);
 
   // ── Graph-operation ownership guards (see docs/design/idea-6-connection-epoch-pinning-plan.md) ──────────────────────
   // contextGen: "what connection + graph the UI represents" — bumped on a
@@ -2228,6 +2230,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         setAdditionalConnections([]);
         setActiveConnectionId(null);
         setActiveConnectionIdGlobal(null);
+        discoveryPinOwnerRef.current = null;
         sessionSyncedRef.current = false;
       }
       return;
@@ -2245,22 +2248,33 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // the server declined the switch, so the prefix still describes the other
     // connection.
     const pinAndSync = async (id: string) => {
-      const sameConnection = getActiveConnectionIdGlobal() === null
-        && sessionConnectionIdRef.current === id;
-      // null → B bumps no epoch, so a tab query or graph list read under the
-      // session's connection could otherwise commit into B's state once the prefix moves.
-      if (!sameConnection) {
+      const decision = decideDiscoveryPin({
+        currentId: getActiveConnectionIdGlobal(),
+        sessionId: sessionConnectionIdRef.current,
+        targetId: id,
+        epoch: getConnectionEpoch(),
+        switchTicket: switchTicketRef.current,
+        owner: discoveryPinOwnerRef.current,
+      });
+      // null → B bumps no epoch, so reads under the session's connection must
+      // still be invalidated before the prefix moves.
+      if (decision.invalidate) {
         bumpContextGen();
         supersedeGraphLists();
       }
       setActiveConnectionId(id);
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
+      const owner = { id, epoch: pinnedEpoch, switchTicket: switchTicketRef.current };
+      discoveryPinOwnerRef.current = owner;
       // Capture the JWT identity before updateSession can adopt a different id.
-      sameConnectionBootstrapRef.current = sameConnection ? { id, epoch: pinnedEpoch } : null;
+      if (decision.bootstrap !== "preserve") {
+        sameConnectionBootstrapRef.current = decision.bootstrap === "set" ? { id, epoch: pinnedEpoch } : null;
+      }
       try {
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {
+        discoveryPinOwnerRef.current = releaseDiscoveryPinOwner(discoveryPinOwnerRef.current, owner);
         // Undo only our own pin. A switch started during the await has already
         // moved the id on and is waiting for the reset effect to release its
         // gate slot; clearing the id here makes that effect see A→null→B, and
