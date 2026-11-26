@@ -509,6 +509,52 @@ export default class DataPanel extends GraphPage {
     await waitForElementToNotBeVisible(this.dataPanelAddAttributeConfirm);
   }
 
+  /** The "Show more" / "Show less" toggle under a value too long for three lines. */
+  public get dataPanelValueToggle(): Locator {
+    return this.dataPanel.getByRole("button", { name: /^Show (more|less)$/ });
+  }
+
+  async pressInDataPanelSetAttributeValue(key: string): Promise<void> {
+    await interactWhenVisible(this.dataPanelSetAttributeValue, (el) => el.press(key), `Data Panel Set Attribute Value ${key}`);
+  }
+
+  async pressInDataPanelAddAttributeKey(key: string): Promise<void> {
+    await interactWhenVisible(this.dataPanelAddAttributeKey, (el) => el.press(key), `Data Panel Add Attribute Key ${key}`);
+  }
+
+  async pressInDataPanelAddAttributeValue(key: string): Promise<void> {
+    await interactWhenVisible(this.dataPanelAddAttributeValue, (el) => el.press(key), `Data Panel Add Attribute Value ${key}`);
+  }
+
+  /** The add row's confirm only exists while a new attribute is being typed. */
+  async isAddingAttribute(): Promise<boolean> {
+    return waitForElementToBeVisible(this.dataPanelAddAttributeConfirm);
+  }
+
+  async isNotAddingAttribute(): Promise<boolean> {
+    return waitForElementToNotBeVisible(this.dataPanelAddAttributeConfirm);
+  }
+
+  async selectDataPanelValueType(type: ValueType): Promise<void> {
+    await this.clickSelect("Type");
+    await this.clickSelectItem(type, "Type");
+  }
+
+  async clickDataPanelValueToggle(): Promise<void> {
+    await interactWhenVisible(this.dataPanelValueToggle, (el) => el.click(), "Data Panel Value Toggle");
+  }
+
+  async pressDataPanelValueToggle(key: string): Promise<void> {
+    await interactWhenVisible(this.dataPanelValueToggle, (el) => el.press(key), `Data Panel Value Toggle ${key}`);
+  }
+
+  /** The rendered height of the value cell showing `value`. */
+  async getAttributeValueHeight(value: string): Promise<number> {
+    const box = await this.attributeValue(value).boundingBox();
+    if (!box) throw new Error(`Data Panel Attribute Value ${value} is not rendered`);
+    return box.height;
+  }
+
   async removeAttribute(key: string): Promise<void> {
     await this.page.mouse.click(10, 10);
     await this.hoverDataPanelAttribute(key);
