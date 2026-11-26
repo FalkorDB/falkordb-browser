@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
-import { convertToCanvasData, createAbortError, formatSyntaxError, getConnectionEpoch, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData } from "./utils.ts";
+import { convertToCanvasData, createAbortError, fetchOptions, formatSyntaxError, getConnectionEpoch, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData, type MemoryValue } from "./utils.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
@@ -490,6 +490,122 @@ it("shows the actionable PROFILE rejection instead of asking the user to retry",
 
 afterEach(() => {
   setActiveConnectionIdGlobal(null);
+});
+
+describe("graph list refresh", () => {
+  it("does not fetch while offline", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = () => assert.fail("offline refresh must not fetch");
+    try {
+      assert.equal(await fetchOptions(noopToast, noopIndicator, "offline"), null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("pins refreshes to the requested connection and auto-selects only a single graph", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; connection: string | null; method: string | undefined }[] = [];
+    const responses = [["graph"], ['""'], ["one", "two"], []];
+    globalThis.fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        connection: new Headers(init?.headers).get("X-Connection-Id"),
+        method: init?.method,
+      });
+      return Response.json({ opts: responses[calls.length - 1] });
+    };
+    const indicators: string[] = [];
+    try {
+      setActiveConnectionIdGlobal("active");
+      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online", "captured"), {
+        opts: ["graph"], autoSelect: "graph",
+      });
+      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online", null), {
+        opts: ['""'], autoSelect: "",
+      });
+      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online"), {
+        opts: ["one", "two"], autoSelect: null,
+      });
+      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online"), {
+        opts: [], autoSelect: null,
+      });
+      assert.deepEqual(calls, [
+        { url: "/api/graph", connection: "captured", method: "GET" },
+        { url: "/api/graph", connection: null, method: "GET" },
+        { url: "/api/graph", connection: "active", method: "GET" },
+        { url: "/api/graph", connection: "active", method: "GET" },
+      ]);
+      assert.deepEqual(indicators, ["online", "online", "online", "online"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not apply an error response as a graph list", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ message: "server failure" }, { status: 503 });
+    const indicators: string[] = [];
+    const toasts: string[] = [];
+    try {
+      assert.equal(await fetchOptions((toast) => toasts.push(toast.title), (value) => indicators.push(value), "online"), null);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.deepEqual(toasts, ["Error"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("graph memory usage", () => {
+  it("decodes nested values and pins the encoded graph request and abort signal", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; connection: string | null; signal: AbortSignal | null | undefined }[] = [];
+    globalThis.fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        connection: new Headers(init?.headers).get("X-Connection-Id"),
+        signal: init?.signal,
+      });
+      return Response.json({ result: ["total", 42, "nodes", ["count", 3, "labels", ["Person", 2]]] });
+    };
+    const controller = new AbortController();
+    try {
+      setActiveConnectionIdGlobal("active");
+      const expected = new Map<string, MemoryValue>([
+        ["total", 42],
+        ["nodes", new Map<string, MemoryValue>([["count", 3], ["labels", new Map([["Person", 2]])]])],
+      ]);
+      assert.deepEqual(await getMemoryUsage("name /#", noopToast, noopIndicator, "captured", controller.signal), expected);
+      assert.deepEqual(await getMemoryUsage("name", noopToast, noopIndicator, null), expected);
+      assert.deepEqual(await getMemoryUsage("name", noopToast, noopIndicator), expected);
+      assert.deepEqual(calls, [
+        { url: "/api/graph/name%20%2F%23/memory", connection: "captured", signal: controller.signal },
+        { url: "/api/graph/name/memory", connection: null, signal: undefined },
+        { url: "/api/graph/name/memory", connection: "active", signal: undefined },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("treats unavailable memory data and aborted requests as optional", async () => {
+    const originalFetch = globalThis.fetch;
+    const toasts: string[] = [];
+    const indicators: string[] = [];
+    const toast = (value: { title: string }) => toasts.push(value.title);
+    const indicator = (value: "online" | "offline") => indicators.push(value);
+    try {
+      globalThis.fetch = async () => new Response("Not allowed", { status: 403 });
+      assert.deepEqual(await getMemoryUsage("graph", toast, indicator), new Map());
+      globalThis.fetch = async () => { throw createAbortError(); };
+      assert.deepEqual(await getMemoryUsage("graph", toast, indicator), new Map());
+      assert.deepEqual(toasts, []);
+      assert.deepEqual(indicators, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("API URL normalization", () => {
