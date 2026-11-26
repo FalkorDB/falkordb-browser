@@ -445,4 +445,59 @@ test.describe('Query history Tests', () => {
         });
     });
 
+    test(`@admin deleting the shown entry from its Explain tab falls back to the failed latest query`, async () => {
+        const graphName = getRandomString('queryhistory');
+        await apicalls.addGraph(graphName);
+        await withGraphCleanup(apicalls, [graphName], async () => {
+            const tag = getRandomString('fallback');
+            const succeeded = `RETURN '${tag}'`;
+            const failed = `RETURN missingFn('${tag}')`;
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            await graph.runQueries([succeeded, failed]);
+            expect(await graph.getNotificationErrorToast()).toBe(true);
+            await graph.clickQueryHistoryButton();
+
+            await graph.selectHistoryQueries([succeeded]);
+            await expect(graph.historySelectedCount).toHaveText("1");
+            await graph.clickHistoryTab("Explain");
+            await expect(graph.historyTab("Explain")).toHaveAttribute("data-state", "active");
+            await expect(graph.historyTabPanel).toContainText("Results");
+
+            // Deleting the shown entry shows the latest run, which failed and so has no plan or statistics
+            await graph.clickHistoryDelete();
+            await expect(graph.selectQueryHistory(succeeded)).toHaveCount(0);
+            await expect(graph.historyTab("Explain")).toBeDisabled();
+            await expect(graph.historyTab("Metadata")).toBeDisabled();
+            await expect(graph.historyTab("Edit Query")).toHaveAttribute("data-state", "active");
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(failed);
+        });
+    });
+
+    test(`@admin history opened on a graph that has none of its own lists every entry`, async () => {
+        const withHistory = getRandomString('queryhistory');
+        const withoutHistory = getRandomString('queryhistory');
+        const created: string[] = [];
+        await withGraphCleanup(apicalls, created, async () => {
+            await apicalls.addGraph(withHistory);
+            created.push(withHistory);
+            await apicalls.addGraph(withoutHistory);
+            created.push(withoutHistory);
+            const tag = getRandomString('unscoped');
+            const [first, second] = [`RETURN '${tag}-a'`, `RETURN '${tag}-b'`];
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(withHistory);
+            await graph.runQueries([first, second]);
+            await graph.selectGraphByName(withoutHistory);
+            await graph.clickQueryHistoryButton();
+
+            await expect(graph.selectQueryHistory(first)).toBeVisible();
+            await expect(graph.selectQueryHistory(second)).toBeVisible();
+            await expect(graph.historyGraphFilter(withHistory)).toBeVisible();
+            await expect(graph.historyGraphFilter(withoutHistory)).toHaveCount(0);
+        });
+    });
+
 });
