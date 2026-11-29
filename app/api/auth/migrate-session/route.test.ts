@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { NextResponse } from "next/server.js";
 
 type ConnectionRecord = {
     token_id: string;
