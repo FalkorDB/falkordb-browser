@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
-import { convertToCanvasData, createAbortError, createNestedObject, fetchOptions, formatSyntaxError, getConnectionEpoch, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, normalizeErrorMessage, parsePanelSizePercent, prepareArg, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
+import { convertToCanvasData, createAbortError, createNestedObject, fetchOptions, formatSyntaxError, getConnectionEpoch, getGraphListGeneration, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, normalizeErrorMessage, parsePanelSizePercent, prepareArg, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, supersedeGraphLists, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
@@ -1259,6 +1259,17 @@ describe("connection epoch", () => {
     setActiveConnectionIdGlobal("b");
     setActiveConnectionIdGlobal("a"); // same id as start, but connection was switched
     assert.notEqual(getConnectionEpoch(), eA);
+  });
+});
+
+describe("graph list generation", () => {
+  it("increments when a mutation supersedes an in-flight list read", () => {
+    const generation = getGraphListGeneration();
+
+    supersedeGraphLists();
+    assert.equal(getGraphListGeneration(), generation + 1);
+    supersedeGraphLists();
+    assert.equal(getGraphListGeneration(), generation + 2);
   });
 });
 
