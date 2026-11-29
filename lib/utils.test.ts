@@ -530,6 +530,28 @@ describe("toUserFriendlyMessage database failures", () => {
   });
 });
 
+describe("toUserFriendlyMessage syntax errors", () => {
+  const raw = "errMsg: Invalid input 'nod' line: 1, column: 24, offset: 23 errCtx: MATCH (node) RETURN id(nod) errCtxOffset: 23";
+
+  it("returns parser diagnostics in the formatted syntax-error response", () => {
+    const result = toUserFriendlyMessage(raw, 400);
+
+    assert.equal(result.title, "Syntax Error");
+    assert.equal(result.rawMessage, raw);
+    assert.equal(result.syntaxError?.message, "Invalid input 'nod'");
+    assert.match(renderToStaticMarkup(result.description), /Invalid input &#x27;nod&#x27;/);
+  });
+
+  it("highlights a likely function-argument typo using the query context", () => {
+    const result = toUserFriendlyMessage(raw, 400, { query: "MATCH (node) RETURN id(nod)" });
+    const markup = renderToStaticMarkup(result.description);
+
+    assert.equal(result.title, "Syntax Error");
+    assert.match(markup, /&#x27;nod&#x27; not defined/);
+    assert.match(markup, /<span class="font-bold text-xl underline mx-1">n<\/span>od/);
+  });
+});
+
 afterEach(() => {
   setActiveConnectionIdGlobal(null);
 });
