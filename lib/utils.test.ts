@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
-import { convertToCanvasData, createAbortError, fetchOptions, formatSyntaxError, getConnectionEpoch, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData, type MemoryValue } from "./utils.ts";
+import { convertToCanvasData, createAbortError, createNestedObject, fetchOptions, formatSyntaxError, getConnectionEpoch, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, parsePanelSizePercent, prepareArg, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
@@ -1131,6 +1131,25 @@ describe("getMetaStats", () => {
     const result = await getMetaStats("", () => {}, () => {});
     assert.equal(result, undefined);
   });
+
+  it("logs unexpected request failures and resolves undefined", async () => {
+    const mock = installMockEventSource();
+    const originalError = console.error;
+    const errors: unknown[][] = [];
+    console.error = (...args) => { errors.push(args); };
+    try {
+      const result = getMetaStats("demo", noopToast, noopIndicator);
+      mock.getInstance().onerror?.();
+
+      assert.equal(await result, undefined);
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0][0], "Failed to fetch meta stats:");
+      assert.equal((errors[0][1] as Error).message, "Network or server error");
+    } finally {
+      console.error = originalError;
+      mock.restore();
+    }
+  });
 });
 
 describe("connection epoch", () => {
@@ -1329,6 +1348,106 @@ describe("convertToCanvasData", () => {
       convertToCanvasData(graphData).nodes.map(({ shape }) => shape),
       [undefined, undefined],
     );
+  });
+});
+
+describe("graph display helpers", () => {
+  it("converts primary, secondary, and achromatic colors to HSL", () => {
+    const cases = [
+      ["#000000", "hsl(0, 0%, 0%)"],
+      ["#FFFFFF", "hsl(0, 0%, 100%)"],
+      ["#808080", "hsl(0, 0%, 50%)"],
+      ["#FF0000", "hsl(0, 100%, 50%)"],
+      ["#00FF00", "hsl(120, 100%, 50%)"],
+      ["#0000FF", "hsl(240, 100%, 50%)"],
+      ["#FFFF00", "hsl(60, 100%, 50%)"],
+      ["#00FFFF", "hsl(180, 100%, 50%)"],
+      ["#FF00FF", "hsl(300, 100%, 50%)"],
+      ["#800000", "hsl(0, 100%, 25%)"],
+      ["#80FF80", "hsl(120, 100%, 75%)"],
+    ] as const;
+
+    for (const [hex, expected] of cases) assert.equal(rgbToHSL(hex), expected);
+  });
+
+  it("builds nested metadata paths and an empty object for no path", () => {
+    assert.deepEqual(createNestedObject([]), {});
+    assert.deepEqual(createNestedObject(["profile"]), { profile: {} });
+    assert.deepEqual(createNestedObject(["profile", "queries", "recent"]), {
+      profile: { queries: { recent: {} } },
+    });
+  });
+
+  it("recognizes exactly two nodes and rejects links or other cardinalities", () => {
+    const node = (id: number): GraphNode => ({
+      id,
+      labels: ["Person"],
+      color: "#fff",
+      visible: true,
+      expand: false,
+      collapsed: false,
+      data: {},
+    });
+    const link: GraphLink = {
+      id: 1,
+      relationship: "KNOWS",
+      color: "#000",
+      source: 1,
+      target: 2,
+      visible: true,
+      expand: false,
+      collapsed: false,
+      data: {},
+    };
+
+    assert.equal(isTwoNodes([node(1), node(2)]), true);
+    assert.equal(isTwoNodes([node(1), link]), false);
+    assert.equal(isTwoNodes([node(1)]), false);
+    assert.equal(isTwoNodes([node(1), node(2), node(3)]), false);
+  });
+
+  it("resolves explicit and system themes to their full palettes", () => {
+    assert.deepEqual(getTheme("dark"), {
+      background: "#1A1A1A",
+      foreground: "#FFFFFF",
+      secondary: "#242424",
+      currentTheme: "dark",
+    });
+    assert.deepEqual(getTheme("light"), {
+      background: "#FFFFFF",
+      foreground: "#1A1A1A",
+      secondary: "#E6E6E6",
+      currentTheme: "light",
+    });
+    assert.deepEqual(getTheme(undefined), {
+      background: "#FFFFFF",
+      foreground: "#1A1A1A",
+      secondary: "#E6E6E6",
+      currentTheme: undefined,
+    });
+
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const mediaQueries: string[] = [];
+    const setSystemTheme = (matches: boolean) => {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: { matchMedia: (query: string) => { mediaQueries.push(query); return { matches }; } },
+      });
+    };
+
+    try {
+      setSystemTheme(true);
+      assert.equal(getTheme("system").currentTheme, "dark");
+      setSystemTheme(false);
+      assert.equal(getTheme("system").currentTheme, "light");
+      assert.deepEqual(mediaQueries, [
+        "(prefers-color-scheme: dark)",
+        "(prefers-color-scheme: dark)",
+      ]);
+    } finally {
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
   });
 });
 
