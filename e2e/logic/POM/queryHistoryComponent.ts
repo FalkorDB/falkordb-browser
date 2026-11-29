@@ -1,6 +1,7 @@
 import { expect, Locator } from "@playwright/test";
 import { readFile } from "fs/promises";
 import { interactWhenVisible, waitForElementToBeVisible } from "@/e2e/infra/utils";
+import { buildConnectionPrefix } from "@/lib/connection-storage";
 import GraphPage from "./graphPage";
 
 export default class QueryHistory extends GraphPage {
@@ -184,9 +185,19 @@ export default class QueryHistory extends GraphPage {
         return { filename: download.suggestedFilename(), content: await readFile(await download.path(), "utf-8") };
     }
 
-    /** The raw `query history` value persisted for the connection `initializeLocalStorage` seeds. */
-    async getStoredQueryHistory(): Promise<string> {
-        return this.page.evaluate(() => localStorage.getItem("localhost:6379:default:query history") ?? "");
+    async getQueryHistoryStorageKey(): Promise<string> {
+        const response = await this.page.request.get(new URL("/api/auth/session", this.page.url()).href);
+        if (!response.ok()) throw new Error(`Session request failed with status ${response.status()}`);
+        const session = await response.json() as { user?: { host?: unknown; port?: unknown; username?: unknown } };
+        const { host, port, username } = session.user ?? {};
+        if (typeof host !== "string" || typeof port !== "number" || (username != null && typeof username !== "string")) {
+            throw new Error("Session is missing valid connection information");
+        }
+        return `${buildConnectionPrefix(host, port, username || "default")}query history`;
+    }
+
+    async getStoredQueryHistory(key: string): Promise<string | null> {
+        return this.page.evaluate((storageKey) => localStorage.getItem(storageKey), key);
     }
 
     /** Replaces the text of the history panel's editor through Monaco. */

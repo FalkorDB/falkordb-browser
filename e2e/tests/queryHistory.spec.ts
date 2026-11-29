@@ -255,7 +255,8 @@ test.describe('Query history Tests', () => {
             await graph.clickQueryHistoryButton();
             await expect(graph.selectQueryHistory(kept)).toBeVisible();
 
-            await expect.poll(() => graph.getStoredQueryHistory()).toContain(deletedA);
+            const storageKey = await graph.getQueryHistoryStorageKey();
+            await expect.poll(() => graph.getStoredQueryHistory(storageKey)).toContain(deletedA);
             await graph.selectHistoryQueries([deletedA, deletedB]);
             await expect(graph.historySelectedCount).toHaveText("2");
             await graph.clickHistoryDelete();
@@ -266,8 +267,8 @@ test.describe('Query history Tests', () => {
             await expect(graph.historySelectedCount).toHaveText("");
             await expect(graph.historyDeleteButton).toBeDisabled();
 
-            await expect.poll(() => graph.getStoredQueryHistory()).toContain(kept);
-            const stored = await graph.getStoredQueryHistory();
+            await expect.poll(() => graph.getStoredQueryHistory(storageKey)).toContain(kept);
+            const stored = await graph.getStoredQueryHistory(storageKey);
             expect(stored).not.toContain(deletedA);
             expect(stored).not.toContain(deletedB);
         });
