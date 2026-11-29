@@ -86,3 +86,47 @@ test("verifyCsvCapability rejects a different owner/key, expiry, tamper, or secr
         process.env.CSV_TEMP_SIGNING_SECRET = original;
     }
 });
+
+test("hashOwner accepts each configured secret fallback and rejects missing secrets", () => {
+    const secretNames = ["CSV_TEMP_SIGNING_SECRET", "ENCRYPTION_KEY", "NEXTAUTH_SECRET", "AUTH_SECRET"] as const;
+    const originalSecrets = secretNames.map((name) => process.env[name]);
+
+    try {
+        for (const name of secretNames) {
+            delete process.env[name];
+        }
+
+        assert.throws(() => hashOwner("user-123"), /A signing secret .* is required/);
+
+        const hashes = [];
+        for (const name of secretNames.slice(1)) {
+            for (const secretName of secretNames) {
+                delete process.env[secretName];
+            }
+            process.env[name] = `${name}-unit-test-secret`;
+            hashes.push(hashOwner("user-123"));
+        }
+
+        assert.equal(new Set(hashes).size, secretNames.length - 1);
+    } finally {
+        for (let index = 0; index < secretNames.length; index += 1) {
+            const name = secretNames[index];
+            const value = originalSecrets[index];
+            if (value === undefined) {
+                delete process.env[name];
+            } else {
+                process.env[name] = value;
+            }
+        }
+    }
+});
+
+test("verifyCsvCapability rejects Unicode signatures without throwing", () => {
+    const owner = hashOwner("user-123");
+    const key = "11111111-1111-4111-8111-111111111111";
+    const { token } = signCsvCapability(owner, key, 60_000);
+    const [exp, signature] = token.split(".");
+
+    assert.equal(signature.length, 32);
+    assert.equal(verifyCsvCapability(owner, key, `${exp}.${"☃".repeat(signature.length)}`), false);
+});
