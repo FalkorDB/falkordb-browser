@@ -97,6 +97,17 @@ test("invalid types, malformed multipart and missing file fields return client e
     }
 });
 
+test("dump uploads are rejected before staging while restore is disabled", async () => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    const before = new Set(await fs.readdir(uploadDir));
+
+    const response = await POST(requestWithFile("graph.dump", "application/octet-stream", "dump-data"));
+
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error, "Dump restore is temporarily disabled.");
+    assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
+});
+
 test("oversized files are rejected instead of storing a truncated upload", async () => {
     await fs.mkdir(uploadDir, { recursive: true });
     const before = new Set(await fs.readdir(uploadDir));
