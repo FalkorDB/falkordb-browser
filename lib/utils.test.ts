@@ -504,6 +504,32 @@ it("shows the actionable PROFILE rejection instead of asking the user to retry",
   assert.equal(toUserFriendlyMessage(message, 400).description, message);
 });
 
+describe("toUserFriendlyMessage database failures", () => {
+  it("maps common connection, authentication, loading, memory, timeout, and replica errors", () => {
+    const cases = [
+      ["ECONNREFUSED: connection refused", "Unable to connect to the database. Please check your connection settings."],
+      ["NOAUTH wrongpass", "Database authentication failed. Please check your credentials."],
+      ["The dataset is loading", "The database is still loading. Please wait a moment and try again."],
+      ["OOM command failed", "The server is running low on memory. Please try again later."],
+      ["Socket timeout while waiting", "The request timed out. Please try a simpler query or try again later."],
+      ["READONLY replica", "This operation cannot be performed on a read-only replica."],
+    ] as const;
+
+    for (const [message, description] of cases) {
+      const result = toUserFriendlyMessage(message, 400);
+      assert.equal(result.description, description);
+      assert.equal(result.rawMessage, message);
+    }
+  });
+
+  it("uses the generic server description for other 5xx failures", () => {
+    assert.equal(
+      toUserFriendlyMessage("Unexpected backend failure", 503).description,
+      "Something went wrong on the server. Please try again later.",
+    );
+  });
+});
+
 afterEach(() => {
   setActiveConnectionIdGlobal(null);
 });
