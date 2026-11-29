@@ -677,6 +677,33 @@ test("JWT callback preserves the current binding when a requested connection is 
     assert.equal(updated?.host, "old.example");
 });
 
+test("JWT callback preserves the complete connection binding when Token DB lookup fails", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const current = reset();
+    current.fetchError = new Error("storage unavailable");
+    const jwt = authOptions.callbacks?.jwt;
+    assert.ok(jwt);
+    const token = {
+        id: "session-1",
+        bv: 2,
+        activeConnectionId: "connection-1",
+        host: "db.example",
+        port: 6380,
+        username: "alice",
+        role: "Read-Only",
+        tls: true,
+    };
+    const previousBinding = { ...token };
+
+    const updated = await jwt({
+        token,
+        trigger: "update",
+        session: { activeConnectionId: "connection-2" },
+    } as never);
+
+    assert.deepEqual(updated, previousBinding);
+});
+
 test("JWT callback adopts the first legacy connection when there is no active ID", async () => {
     const jwt = authOptions.callbacks?.jwt;
     assert.ok(jwt);
