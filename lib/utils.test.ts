@@ -3,10 +3,26 @@ import assert from "node:assert/strict";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
-import { convertToCanvasData, createAbortError, createNestedObject, fetchOptions, formatSyntaxError, getConnectionEpoch, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, parsePanelSizePercent, prepareArg, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
+import { convertToCanvasData, createAbortError, createNestedObject, fetchOptions, formatSyntaxError, getConnectionEpoch, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, normalizeErrorMessage, parsePanelSizePercent, prepareArg, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
+
+describe("normalizeErrorMessage", () => {
+  it("normalizes strings, errors, nullish values, and serializable objects", () => {
+    assert.equal(normalizeErrorMessage("failure"), "failure");
+    assert.equal(normalizeErrorMessage(new Error("broken")), "broken");
+    assert.equal(normalizeErrorMessage(null), "");
+    assert.equal(normalizeErrorMessage(undefined), "");
+    assert.equal(normalizeErrorMessage({ code: "E_TEST" }), '{"code":"E_TEST"}');
+  });
+
+  it("falls back to string conversion when an error object cannot be serialized", () => {
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+    assert.equal(normalizeErrorMessage(circular), "[object Object]");
+  });
+});
 
 describe("formatSyntaxError", () => {
   it("highlights the offending character and escapes query text", () => {
@@ -1015,6 +1031,28 @@ function installMockEventSource(): {
 }
 
 describe("getSSEGraphResult error handling", () => {
+  it("rejects malformed EventSource result payloads and marks the connection offline", async (t) => {
+    const mock = installMockEventSource();
+    const consoleError = t.mock.method(console, "error", () => {});
+    const indicators: string[] = [];
+    try {
+      const promise = getSSEGraphResult(
+        "api/graph/demo?query=RETURN 1",
+        noopToast,
+        (indicator) => { indicators.push(indicator); },
+      );
+      const instance = mock.getInstance();
+      instance.listeners.result({ data: "not-json" } as MessageEvent);
+
+      await assert.rejects(promise, /Invalid server response/);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.equal(consoleError.mock.callCount(), 1);
+      assert.equal(instance.closed, true);
+    } finally {
+      mock.restore();
+    }
+  });
+
   it("routes a native EventSource error (no data) to the network/offline fallback", async () => {
     const mock = installMockEventSource();
     const toasts: MockToast[] = [];
@@ -1059,6 +1097,46 @@ describe("getSSEGraphResult error handling", () => {
       await assert.rejects(promise, /boom/);
       // Only the server-error toast fires, not the network fallback.
       assert.equal(toasts.length, 1);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it("extracts a plain-text server error from malformed error-event JSON", async (t) => {
+    const mock = installMockEventSource();
+    const consoleError = t.mock.method(console, "error", () => {});
+    const toasts: MockToast[] = [];
+    try {
+      const promise = getSSEGraphResult(
+        "api/graph/demo?query=RETURN 1",
+        (toast) => { toasts.push(toast as MockToast); },
+        () => {},
+      );
+      mock.getInstance().listeners.error({ data: "upstream failure" } as MessageEvent);
+
+      await assert.rejects(promise, /upstream failure/);
+      assert.equal(toasts.length, 1);
+      assert.equal(consoleError.mock.callCount(), 1);
+      assert.equal(consoleError.mock.calls[0].arguments[0], "Failed to parse SSE error event:");
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it("falls back to the EventSource error message when the payload omits one", async () => {
+    const mock = installMockEventSource();
+    try {
+      const promise = getSSEGraphResult(
+        "api/graph/demo?query=RETURN 1",
+        noopToast,
+        () => {},
+      );
+      mock.getInstance().listeners.error({
+        data: JSON.stringify({ status: 400 }),
+        message: "server supplied fallback",
+      } as unknown as MessageEvent);
+
+      await assert.rejects(promise, /server supplied fallback/);
     } finally {
       mock.restore();
     }
