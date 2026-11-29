@@ -174,6 +174,36 @@ test.describe("Tutorial", () => {
         expect(demoRequests).toEqual([]);
     });
 
+    test("@admin tutorial query example can be copied and reports clipboard errors", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "true");
+            Object.defineProperty(navigator, "clipboard", {
+                configurable: true,
+                value: {
+                    writeText: async (text: string) => {
+                        if (sessionStorage.getItem("rejectTutorialCopy")) throw new Error("Clipboard unavailable");
+                        sessionStorage.setItem("copiedTutorialCode", text);
+                    },
+                },
+            });
+        });
+        await page.goto(urls.graphUrl);
+        await expect(tutorial.stepHeading).toHaveText("Welcome to FalkorDB Browser");
+        await tutorial.track(2).click();
+        await expect(tutorial.stepHeading).toHaveText("Query Editor");
+        await tutorial.codeCopyButton.click();
+        await expect(tutorial.toast).toContainText("Code copied to clipboard!");
+        expect(await page.evaluate(() => sessionStorage.getItem("copiedTutorialCode")))
+            .toBe("MATCH p=()-[r:KNOWS]-() WHERE r.since > 2018 RETURN p");
+
+        await page.evaluate(() => sessionStorage.setItem("rejectTutorialCopy", "true"));
+        await tutorial.codeCopyButton.click();
+        await expect(tutorial.errorToast).toContainText("Failed to copy code");
+        await tutorial.skip();
+    });
+
     test("@admin re-opening the tutorial does not duplicate the demo data", async () => {
         test.setTimeout(120_000);
 

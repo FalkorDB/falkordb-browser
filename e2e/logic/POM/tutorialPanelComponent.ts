@@ -20,6 +20,18 @@ export default class TutorialPanel extends GraphPage {
     return this.page.getByTestId("skipTutorial");
   }
 
+  track(index: number): Locator {
+    return this.page.getByTestId(`track-${index}`);
+  }
+
+  get codeCopyButton(): Locator {
+    return this.page.getByRole("button", { name: "Copy", exact: true });
+  }
+
+  get stepHeading(): Locator {
+    return this.page.locator(".fixed.bg-background h3");
+  }
+
   async isTutorialVisible(): Promise<boolean> {
     return waitForElementToBeVisible(this.tutorialSpotlight);
   }
