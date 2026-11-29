@@ -1,13 +1,51 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, test, type TestContext } from "node:test";
 import type { ChatApiKey } from "@/app/components/provider";
-import { type ChatKeyState, getSelectedChatApiKey, pickCommittedChatApiKey } from "./chat-api-key-storage.ts";
+import {
+  type ChatKeyState,
+  getSelectedChatApiKey,
+  persistSelectedChatApiKeyId,
+  pickCommittedChatApiKey,
+} from "./chat-api-key-storage.ts";
+import {
+  clearConnectionPrefix,
+  getConnectionItem,
+  setConnectionPrefix,
+  setConnectionItem,
+} from "./connection-storage.ts";
 
 const keys: ChatApiKey[] = [
   { id: "first", label: "First", key: "test-first", provider: "openai", createdAt: 0 },
   { id: "second", label: "Second", key: "test-second", provider: "openai", createdAt: 0 },
   { id: "third", label: "Third", key: "test-third", provider: "openai", createdAt: 0 },
 ];
+
+class MemoryStorage {
+  private store = new Map<string, string>();
+
+  getItem(key: string) { return this.store.get(key) ?? null; }
+  setItem(key: string, value: string) { this.store.set(key, value); }
+  removeItem(key: string) { this.store.delete(key); }
+}
+
+function configureBrowserStorage(t: TestContext): MemoryStorage {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storage = new MemoryStorage();
+
+  Object.defineProperty(globalThis, "window", { configurable: true, value: globalThis });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  setConnectionPrefix("test-host", 6379, "fixture");
+  t.after(() => {
+    clearConnectionPrefix();
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (previousLocalStorage) Object.defineProperty(globalThis, "localStorage", previousLocalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+
+  return storage;
+}
 
 describe("getSelectedChatApiKey", () => {
   it("returns the matching key", () => {
@@ -57,4 +95,26 @@ describe("pickCommittedChatApiKey", () => {
     const next = select("third")(snapshot);
     assert.equal(pickCommittedChatApiKey(next, snapshot, latest, select("third"), false), keys[2]);
   });
+});
+
+test("persists selected chat key ids only under the active connection scope", (t) => {
+  const storage = configureBrowserStorage(t);
+
+  persistSelectedChatApiKeyId("selected-id");
+
+  assert.equal(getConnectionItem("selectedChatApiKeyId"), "selected-id");
+  assert.equal(storage.getItem("test-host:6379:fixture:selectedChatApiKeyId"), "selected-id");
+  assert.equal(storage.getItem("selectedChatApiKeyId"), null);
+});
+
+test("clears scoped and legacy selected chat key ids when selection is empty", (t) => {
+  const storage = configureBrowserStorage(t);
+  setConnectionItem("selectedChatApiKeyId", "scoped-id");
+  storage.setItem("selectedChatApiKeyId", "legacy-id");
+
+  persistSelectedChatApiKeyId("");
+
+  assert.equal(getConnectionItem("selectedChatApiKeyId"), null);
+  assert.equal(storage.getItem("test-host:6379:fixture:selectedChatApiKeyId"), null);
+  assert.equal(storage.getItem("selectedChatApiKeyId"), null);
 });
