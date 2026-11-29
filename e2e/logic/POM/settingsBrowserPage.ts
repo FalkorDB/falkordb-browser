@@ -74,8 +74,12 @@ export default class SettingsBrowserPage extends BasePage {
     return this.page.getByTestId("modelSearch");
   }
 
-  private getModelButton(modelName: string): Locator {
+  getModelButton(modelName: string): Locator {
     return this.page.getByTestId(`selectModel${modelName}`);
+  }
+
+  modelCategory(category: string): Locator {
+    return this.page.getByTestId(`categoryToggle${category}`);
   }
 
   async expectModelAbsent(modelName: string): Promise<void> {
