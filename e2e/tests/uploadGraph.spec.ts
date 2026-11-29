@@ -8,6 +8,7 @@ import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
 import GraphPage from "../logic/POM/graphPage";
+import TableView from "../logic/POM/tableView";
 import urls from "../config/urls.json";
 
 const FIXTURES_DIR = path.join(__dirname, "../config/fixtures");
@@ -255,6 +256,22 @@ test.describe("Upload Graph – Load CSV", () => {
     );
     const cnt = result.data[0]?.cnt ?? result.data[0]?.["count(n)"];
     expect(Number(cnt)).toBe(3);
+  });
+
+  test(`@admin LOAD CSV without headers displays the returned row count`, async () => {
+    graphName = getRandomString("csvNoHeaders");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(TableView, urls.graphUrl);
+    await graph.selectGraphByName(graphName);
+    await graph.uploadCsvToTemp(graphName, CSV_FIXTURE);
+    await graph.loadCsvWithHeadersCheckbox.uncheck();
+    await expect(graph.uploadDialog).toContainText("Without headers, columns are available as");
+    await graph.setLoadCsvBody("WITH row RETURN count(*) AS rows_loaded");
+    await graph.clickLoadCsvRun();
+    await expect(graph.toast).toContainText("LOAD CSV completed");
+    await expect(graph.tableViewTab).toHaveAttribute("data-state", "active");
+    await expect(graph.cell(0, 0)).toHaveText("rows_loaded:4");
+    await expect.poll(() => graph.getEditorInput()).toContain("LOAD CSV FROM $csvUrl AS row");
   });
 
   test(`@admin Validate an unsupported file is rejected on the Load CSV step and a valid CSV can still be chosen`, async () => {
