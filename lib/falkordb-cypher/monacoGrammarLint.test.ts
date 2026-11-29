@@ -97,6 +97,24 @@ describe("Monaco grammar integration", () => {
     let provider: monaco.languages.CodeActionProvider | undefined;
     let command: ((accessor: unknown, query: string, error: string) => void) | undefined;
     const requests: string[][] = [];
+    class TestRange {
+      readonly startLineNumber: number;
+      readonly startColumn: number;
+      readonly endLineNumber: number;
+      readonly endColumn: number;
+
+      constructor(
+        startLineNumber: number,
+        startColumn: number,
+        endLineNumber: number,
+        endColumn: number,
+      ) {
+        this.startLineNumber = startLineNumber;
+        this.startColumn = startColumn;
+        this.endLineNumber = endLineNumber;
+        this.endColumn = endColumn;
+      }
+    }
     const model = {
       uri: { toString: () => "test://grammar-actions" },
       getValue: () => "MATCH (n RETURN n",
@@ -109,6 +127,7 @@ describe("Monaco grammar integration", () => {
         setModelMarkers: () => {},
         registerCommand: (_id: string, handler: typeof command) => { command = handler; return { dispose() {} }; },
       },
+      Range: TestRange,
       languages: {
         registerCodeActionProvider: (_language: string, actualProvider: monaco.languages.CodeActionProvider) => {
           provider = actualProvider;
@@ -154,5 +173,51 @@ describe("Monaco grammar integration", () => {
     command(undefined, model.getValue(), diagnostics[0].message);
     assert.deepEqual(requests, [[model.getValue(), diagnostics[0].message]]);
     lint.dispose();
+
+    const typoQuery = "RETURN lenght(1)";
+    const typoModel = {
+      uri: { toString: () => "test://grammar-quickfix" },
+      getValue: () => typoQuery,
+      isDisposed: () => false,
+      getVersionId: () => 2,
+    } as monaco.editor.ITextModel;
+    const typoEditor = {
+      getModel: () => typoModel,
+      onDidChangeModelContent: (_callback: () => void) => ({ dispose() {} }),
+    } as monaco.editor.IStandaloneCodeEditor;
+    const typoEngine = {
+      ...createFalkorCypherEngine(),
+      lint: () => [{
+        message: "Unknown function 'lenght'",
+        startLineNumber: 1,
+        startColumn: 8,
+        endLineNumber: 1,
+        endColumn: 14,
+      }],
+    };
+    const typoLint = attachGrammarLinting(monacoInstance, typoEditor, typoEngine, () => {});
+    const typoDiagnostic = getGrammarDiagnostics(typoModel)[0];
+    assert.ok(typoDiagnostic?.quickFix);
+    const typoMarker = {
+      ...typoDiagnostic,
+      source: GRAMMAR_MARKER_OWNER,
+      severity: 8,
+      owner: GRAMMAR_MARKER_OWNER,
+      resource: typoModel.uri,
+    } as monaco.editor.IMarker;
+    const typoActions = provider.provideCodeActions(
+      typoModel,
+      {} as monaco.Range,
+      { markers: [typoMarker], trigger: 1 },
+      {} as monaco.CancellationToken,
+    );
+    assert.ok(typoActions && !("then" in typoActions));
+    const replacement = typoActions.actions.find((action) => action.title === "Replace with length");
+    assert.ok(replacement?.edit);
+    const textEdit = replacement.edit.edits[0];
+    assert.ok("textEdit" in textEdit);
+    assert.equal(textEdit.textEdit.text, "length");
+    assert.deepEqual(textEdit.textEdit.range, new TestRange(1, 8, 1, 14));
+    typoLint.dispose();
   });
 });
