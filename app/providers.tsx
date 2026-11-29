@@ -2274,12 +2274,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       try {
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {
+        const ownsPin = discoveryPinOwnerRef.current === owner;
         discoveryPinOwnerRef.current = releaseDiscoveryPinOwner(discoveryPinOwnerRef.current, owner);
         // Undo only our own pin. A switch started during the await has already
         // moved the id on and is waiting for the reset effect to release its
         // gate slot; clearing the id here makes that effect see A→null→B, and
         // it skips both transitions, so the gate never reopens.
-        if (getConnectionEpoch() === pinnedEpoch) {
+        if (ownsPin && getConnectionEpoch() === pinnedEpoch) {
           setActiveConnectionId(null);
           setActiveConnectionIdGlobal(null);
         }

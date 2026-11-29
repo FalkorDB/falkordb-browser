@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Request, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request, type Route } from "@playwright/test";
 import type { FalkorDBCanvas, ForceGraphConfig } from "@falkordb/canvas";
 import type { SessionConnection } from "@/app/components/provider";
 import { getRandomString } from "../infra/utils";
@@ -39,7 +39,7 @@ test.describe("Graph operation race conditions", () => {
     await browser.closeBrowser();
   });
 
-  test("@admin a repeated bootstrap pin does not discard the only graph list", async () => {
+  test("@admin publishes the graph list after overlapping bootstrap refreshes", async () => {
     const graphName = getRandomString("bootstrap-list");
     const graphReceived = Promise.withResolvers<void>();
     const graphDelivered = Promise.withResolvers<void>();
@@ -55,11 +55,14 @@ test.describe("Graph operation race conditions", () => {
     const pins: string[] = [];
     let sessionGets = 0;
     let capturedGraph = false;
+    let page: Page | undefined;
+    let graphCreated = false;
 
-    await apiCall.addGraph(graphName);
     try {
+      await apiCall.addGraph(graphName);
+      graphCreated = true;
       const graph = await browser.createNewPage(GraphPage);
-      const page = await browser.getPage();
+      page = await browser.getPage();
       await page.route("**/api/connections", async route => {
         if (route.request().method() === "GET" && pins.length > 0) {
           repeatedDiscovery.resolve();
@@ -116,12 +119,13 @@ test.describe("Graph operation race conditions", () => {
       await repeatedPin.promise;
       expect(pins[1] === pins[0]).toBe(true);
       releaseGraphs.resolve();
-      await graphDelivered.promise;
-      await expect(graph.graphSelector).toBeEnabled();
       releaseAdditionalGraphs.resolve();
       releasePins.resolve();
       releaseOtherSessionGets.resolve();
+      await graphDelivered.promise;
+      await expect(graph.graphSelector).toBeEnabled();
       await graph.selectGraphByName(graphName);
+      await expect(graph.graphSelector).toHaveText(graphName);
     } finally {
       releaseOneSessionGet.resolve();
       releaseOtherSessionGets.resolve();
@@ -129,10 +133,104 @@ test.describe("Graph operation race conditions", () => {
       releaseAdditionalGraphs.resolve();
       releasePins.resolve();
       graphReceived.resolve();
-      const page = await browser.getPage();
-      await page.unrouteAll({ behavior: "wait" });
-      await browser.closeBrowser();
-      await apiCall.removeGraph(graphName);
+      try {
+        await page?.unrouteAll({ behavior: "wait" });
+      } finally {
+        try {
+          await browser.closeBrowser();
+        } finally {
+          if (graphCreated) {
+            const result = await apiCall.removeGraph(graphName);
+            expect(result.status).toBe(200);
+          }
+        }
+      }
+    }
+  });
+
+  test("@admin an older failed bootstrap pin does not unpin a newer pending pin", async () => {
+    const graphName = getRandomString("bootstrap-pin-owner");
+    const firstPin = Promise.withResolvers<Route>();
+    const secondPin = Promise.withResolvers<Route>();
+    const laterSessionGet = Promise.withResolvers<Request>();
+    const releaseOneSessionGet = Promise.withResolvers<void>();
+    const releaseOtherSessionGets = Promise.withResolvers<void>();
+    const releasePins = Promise.withResolvers<void>();
+    const failedPin = Promise.withResolvers<void>();
+    const pins: string[] = [];
+    let sessionGets = 0;
+    let page: Page | undefined;
+    let graphCreated = false;
+
+    try {
+      await apiCall.addGraph(graphName);
+      graphCreated = true;
+      const graph = await browser.createNewPage(GraphPage);
+      page = await browser.getPage();
+      page.on("console", message => {
+        if (message.type() === "error" && message.text().includes("Failed to fetch connections:")) {
+          failedPin.resolve();
+        }
+      });
+      await page.route("**/api/auth/session**", async route => {
+        if (route.request().method() === "GET") {
+          sessionGets += 1;
+          if (sessionGets === 2) {
+            laterSessionGet.resolve(route.request());
+            await releaseOneSessionGet.promise;
+          } else if (sessionGets > 2) {
+            await releaseOtherSessionGets.promise;
+          }
+        }
+        if (route.request().method() === "POST") {
+          const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
+          if (body.data?.activeConnectionId) {
+            pins.push(body.data.activeConnectionId);
+            if (pins.length === 1) {
+              firstPin.resolve(route);
+              await releasePins.promise;
+              return;
+            }
+            if (pins.length === 2) secondPin.resolve(route);
+            await releasePins.promise;
+          }
+        }
+        await route.continue();
+      });
+
+      await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
+      const older = await firstPin.promise;
+      const gatedSessionRequest = await laterSessionGet.promise;
+      const sessionResponse = page.waitForResponse(response => response.request() === gatedSessionRequest);
+      releaseOneSessionGet.resolve();
+      expect((await sessionResponse).status()).toBe(200);
+      await secondPin.promise;
+      expect(pins[1]).toBe(pins[0]);
+      await expect(graph.graphSelector).toBeEnabled();
+
+      await older.fulfill({ status: 500, json: { message: "Intentional test rejection" } });
+      await failedPin.promise;
+      const graphRequest = page.waitForRequest(request =>
+        request.method() === "GET" && new URL(request.url()).pathname === "/api/graph"
+      );
+      await graph.graphSelector.click();
+      expect((await graphRequest).headers()["x-connection-id"]).toBe(pins[0]);
+    } finally {
+      releaseOneSessionGet.resolve();
+      releaseOtherSessionGets.resolve();
+      releasePins.resolve();
+      try {
+        await page?.unrouteAll({ behavior: "wait" });
+      } finally {
+        try {
+          await browser.closeBrowser();
+        } finally {
+          if (graphCreated) {
+            const result = await apiCall.removeGraph(graphName);
+            expect(result.status).toBe(200);
+          }
+        }
+      }
     }
   });
 

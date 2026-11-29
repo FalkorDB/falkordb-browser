@@ -63,7 +63,7 @@ test("an older failed pin cannot erase a newer owner; its own failure permits re
   }), { invalidate: true, bootstrap: "clear" });
 });
 
-test("an older failure that unpins invalidates the newer owner by epoch before retry", () => {
+test("an unpin invalidates a surviving discovery owner by epoch before retry", () => {
   setActiveConnectionIdGlobal(null);
   setActiveConnectionIdGlobal("a");
   const epoch = getConnectionEpoch();
