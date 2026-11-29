@@ -692,6 +692,27 @@ describe("API URL normalization", () => {
     }
   });
 
+  it("shows a clear offline message for structured database status errors", async () => {
+    const originalFetch = globalThis.fetch;
+    const toasts: string[] = [];
+    const indicators: string[] = [];
+    globalThis.fetch = async () => Response.json({ status: "offline" }, { status: 503 });
+
+    try {
+      const response = await securedFetch(
+        "/api/graph/demo",
+        {},
+        toast => { toasts.push(String(toast.description)); },
+        state => { indicators.push(state); },
+      );
+      assert.equal(response.status, 503);
+      assert.deepEqual(toasts, ["Database is offline."]);
+      assert.deepEqual(indicators, ["offline"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("normalizes relative securedFetch URLs to root-relative paths", async () => {
     const originalFetch = globalThis.fetch;
     const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
