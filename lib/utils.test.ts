@@ -694,6 +694,45 @@ describe("API URL normalization", () => {
     }
   });
 
+  it("does not repin an explicitly unbound securedFetch to the active connection", async () => {
+    const originalFetch = globalThis.fetch;
+    let connectionId: string | null = "unexpected";
+    globalThis.fetch = async (_input, init) => {
+      connectionId = new Headers(init?.headers).get("X-Connection-Id");
+      return Response.json({});
+    };
+
+    try {
+      setActiveConnectionIdGlobal("active-connection");
+      await securedFetch("/api/graph/demo", {}, noopToast, noopIndicator, null);
+      assert.equal(connectionId, null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("preserves an explicit securedFetch connection header over the active connection", async () => {
+    const originalFetch = globalThis.fetch;
+    let connectionId: string | null = null;
+    globalThis.fetch = async (_input, init) => {
+      connectionId = new Headers(init?.headers).get("X-Connection-Id");
+      return Response.json({});
+    };
+
+    try {
+      setActiveConnectionIdGlobal("active-connection");
+      await securedFetch(
+        "/api/graph/demo",
+        { headers: { "X-Connection-Id": "requested-connection" } },
+        noopToast,
+        noopIndicator,
+      );
+      assert.equal(connectionId, "requested-connection");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("normalizes relative EventSource URLs to root-relative paths", async () => {
     const OriginalEventSource = globalThis.EventSource;
     let lastInstance: {
