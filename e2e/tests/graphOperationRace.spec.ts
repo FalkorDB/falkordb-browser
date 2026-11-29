@@ -150,8 +150,9 @@ test.describe("Graph operation race conditions", () => {
 
   test("@admin an older failed bootstrap pin does not unpin a newer pending pin", async () => {
     const graphName = getRandomString("bootstrap-pin-owner");
-    const firstPin = Promise.withResolvers<Route>();
-    const secondPin = Promise.withResolvers<Route>();
+    const firstPin = Promise.withResolvers<void>();
+    const firstPinAction = Promise.withResolvers<"reject" | "continue">();
+    const secondPin = Promise.withResolvers<void>();
     const laterSessionGet = Promise.withResolvers<Request>();
     const releaseOneSessionGet = Promise.withResolvers<void>();
     const releaseOtherSessionGets = Promise.withResolvers<void>();
@@ -187,11 +188,15 @@ test.describe("Graph operation race conditions", () => {
           if (body.data?.activeConnectionId) {
             pins.push(body.data.activeConnectionId);
             if (pins.length === 1) {
-              firstPin.resolve(route);
-              await releasePins.promise;
+              firstPin.resolve();
+              if (await firstPinAction.promise === "reject") {
+                await route.fulfill({ status: 500, json: { message: "Intentional test rejection" } });
+              } else {
+                await route.continue();
+              }
               return;
             }
-            if (pins.length === 2) secondPin.resolve(route);
+            if (pins.length === 2) secondPin.resolve();
             await releasePins.promise;
           }
         }
@@ -199,7 +204,7 @@ test.describe("Graph operation race conditions", () => {
       });
 
       await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
-      const older = await firstPin.promise;
+      await firstPin.promise;
       const gatedSessionRequest = await laterSessionGet.promise;
       const sessionResponse = page.waitForResponse(response => response.request() === gatedSessionRequest);
       releaseOneSessionGet.resolve();
@@ -208,7 +213,7 @@ test.describe("Graph operation race conditions", () => {
       expect(pins[1]).toBe(pins[0]);
       await expect(graph.graphSelector).toBeEnabled();
 
-      await older.fulfill({ status: 500, json: { message: "Intentional test rejection" } });
+      firstPinAction.resolve("reject");
       await failedPin.promise;
       const graphRequest = page.waitForRequest(request =>
         request.method() === "GET" && new URL(request.url()).pathname === "/api/graph"
@@ -216,6 +221,7 @@ test.describe("Graph operation race conditions", () => {
       await graph.graphSelector.click();
       expect((await graphRequest).headers()["x-connection-id"]).toBe(pins[0]);
     } finally {
+      firstPinAction.resolve("continue");
       releaseOneSessionGet.resolve();
       releaseOtherSessionGets.resolve();
       releasePins.resolve();
