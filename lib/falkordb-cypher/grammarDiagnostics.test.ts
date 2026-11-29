@@ -18,6 +18,10 @@ describe("prettifyGrammarMessage", () => {
     assert.equal(prettifyGrammarMessage("missing ')' at 'RETURN'"), "Missing ')' before 'RETURN'");
     assert.equal(prettifyGrammarMessage("token recognition error at: '@'"), "Invalid token '@'");
   });
+
+  it("preserves parser messages it does not recognize", () => {
+    assert.equal(prettifyGrammarMessage("parser rejected input"), "parser rejected input");
+  });
 });
 
 describe("grammarErrorsToDiagnostics", () => {
@@ -51,6 +55,20 @@ describe("grammarErrorsToDiagnostics", () => {
     ]);
 
     assert.deepEqual([diagnostics[0].startColumn, diagnostics[0].endColumn], [11, 14]);
+  });
+
+  it("keeps a leading punctuation error range intact", () => {
+    const diagnostics = grammarErrorsToDiagnostics(") RETURN n", [
+      {
+        message: "unexpected closing parenthesis",
+        startLineNumber: 1,
+        startColumn: 1,
+        endLineNumber: 1,
+        endColumn: 2,
+      },
+    ]);
+
+    assert.deepEqual([diagnostics[0].startColumn, diagnostics[0].endColumn], [1, 2]);
   });
 });
 
