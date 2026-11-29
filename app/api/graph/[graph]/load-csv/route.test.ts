@@ -169,3 +169,58 @@ test("reports query errors in the stream and retains the file for retry", async 
     } });
     assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1"), key]]);
 });
+
+test("explains when FalkorDB cannot reach a local CSV URL after a header fetch error", async (t) => {
+    const { fixture, calls } = configure(t);
+    assert.ok(!(fixture.session instanceof NextResponse));
+    fixture.provider.resolveReadUrl = async (owner, csvKey) => {
+        calls.push(["resolveReadUrl", owner, csvKey]);
+        return "https://localhost:9443/upload.csv";
+    };
+    fixture.session.client.selectGraph = () => ({
+        query: async () => { throw new Error("Failed reading CSV header row: unsupported URI"); },
+    });
+    t.mock.method(console, "error", () => {});
+    t.mock.method(globalThis, "fetch", async () => new Response("name\nAlice\n"));
+
+    const response = await POST(request(json({ key, body: "RETURN row" })), params);
+
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.error.status, 422);
+    assert.match(result.error.message, /could not reach the storage URL from inside its container/);
+    assert.match(result.error.message, /host: localhost:9443/);
+    assert.match(result.error.message, /S3_READ_URL_HOST/);
+    assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1"), key]]);
+});
+
+test("gives remote CSV fetch errors configuration guidance and preserves other query errors", async (t) => {
+    const { fixture, calls } = configure(t);
+    assert.ok(!(fixture.session instanceof NextResponse));
+    t.mock.method(console, "error", () => {});
+    t.mock.method(globalThis, "fetch", async () => new Response("name\nAlice\n"));
+
+    for (const [queryError, expectedMessage] of [
+        [
+            "Error opening CSV URI",
+            "FalkorDB could not fetch the uploaded CSV. Check the CSV storage configuration (CSV_STORAGE / CSV_SERVE_BASE_URL / IMPORT_FOLDER) so the database can reach the file.",
+        ],
+        ["permission denied", "permission denied"],
+    ]) {
+        calls.length = 0;
+        fixture.provider.resolveReadUrl = async (owner, csvKey) => {
+            calls.push(["resolveReadUrl", owner, csvKey]);
+            return "https://storage.example/upload.csv";
+        };
+        fixture.session.client.selectGraph = () => ({
+            query: async () => { throw new Error(queryError); },
+        });
+
+        const response = await POST(request(json({ key, body: "RETURN row" })), params);
+        assert.equal(response.status, 200);
+        const result = await response.json();
+        assert.equal(result.error.status, 422);
+        assert.equal(result.error.message, expectedMessage);
+        assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1"), key]]);
+    }
+});
