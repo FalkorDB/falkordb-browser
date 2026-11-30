@@ -40,6 +40,10 @@ export default class TutorialPanel extends GraphPage {
     return waitForElementToNotBeVisible(this.tutorialSpotlight);
   }
 
+  async selectTutorialTrack(index: number): Promise<void> {
+    await this.page.getByTestId(`track-${index}`).click();
+  }
+
   async clickReplayTutorial(): Promise<boolean> {
     return interactWhenVisible(
       this.replayTutorial,

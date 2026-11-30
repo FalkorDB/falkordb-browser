@@ -552,6 +552,33 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin graph styling track selects its demo graph and clears prior results", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+
+        await tutorial.selectTutorialTrack(4);
+        await tutorial.waitForStep("Graph Tabs");
+        const demoGraph = await tutorial.getSelectedGraphName();
+        expect(demoGraph).not.toBe("Select Graph");
+        await expect(tutorial.layoutControl).toContainText("Radial");
+
+        await tutorial.selectTutorialTrack(1);
+        await tutorial.waitForStep("Graph Info Panel");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
+        await expect(tutorial.layoutControl).toHaveCount(0);
+
+        await tutorial.selectTutorialTrack(0);
+        await tutorial.waitForStep("Select a Graph");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.selectTutorialTrack(1);
+        await tutorial.waitForStep("Graph Info Panel");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
+        await tutorial.skip();
+    });
+
     test("@admin returning to a recovered connection waits for its new cleanup activation", async () => {
         test.setTimeout(60_000);
         await apiCall.runQuery(userGraph, "CREATE (:Mine)");
