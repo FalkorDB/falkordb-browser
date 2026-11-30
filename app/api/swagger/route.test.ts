@@ -52,3 +52,26 @@ test("GET serves the OpenAPI specification with no-cache headers", async () => {
     assert.equal(response.headers.get("Pragma"), "no-cache");
     assert.equal(response.headers.get("Expires"), "0");
 });
+
+test("GET reports serialization failures without exposing internal details and preserves CORS", async (t) => {
+    t.mock.property(process, "env", {
+        ...process.env,
+        ALLOWED_ORIGINS: "https://frontend.example",
+    });
+    const log = t.mock.method(console, "error", () => {});
+    Reflect.set(swaggerSpec, "__testCircularReference", swaggerSpec);
+    t.after(() => { Reflect.deleteProperty(swaggerSpec, "__testCircularReference"); });
+
+    const response = await GET(new Request("https://api.example/api/swagger", {
+        headers: { origin: "https://frontend.example" },
+    }));
+
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: "Failed to generate API specification" });
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://frontend.example");
+    assert.equal(response.headers.get("Access-Control-Allow-Credentials"), "true");
+    assert.equal(response.headers.get("Vary"), "Origin");
+    assert.equal(log.mock.callCount(), 1);
+    assert.equal(log.mock.calls[0].arguments[0], "Error generating Swagger spec:");
+    assert.ok(log.mock.calls[0].arguments[1] instanceof TypeError);
+});
