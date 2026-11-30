@@ -210,6 +210,21 @@ test("invalid file contents are rejected and the staged file is removed", async 
     assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
 });
 
+test("a content-validation failure removes the finalized upload before returning an error", async (t) => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    const before = new Set(await fs.readdir(uploadDir));
+    const errors: unknown[][] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => { errors.push(args); });
+    t.mock.method(fs, "open", async () => { throw new Error("validation storage failed"); });
+
+    const response = await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"));
+
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).message, "Internal server error");
+    assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
+    assert.ok(errors.some(([error]) => error instanceof Error && error.message === "validation storage failed"));
+});
+
 test("multipart uploads reject additional files and text fields", async () => {
     const forms = [new FormData(), new FormData()];
     forms[0].append("file", new File(["RETURN 1"], "first.cypher", { type: "text/plain" }));
