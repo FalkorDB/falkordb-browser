@@ -2101,6 +2101,34 @@ test.describe("Tutorial", () => {
         expect(tutorialFlag).toBe("false");
     });
 
+    test("@admin tutorial track shortcuts restore the required graph view", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+
+        await tutorial.selectTrack(2);
+        await tutorial.waitForStep("Query Editor");
+        await expect(tutorial.graphTab).toHaveAttribute("data-state", "active");
+        await expect.poll(() => tutorial.renderedRelationships()).toEqual(["KNOWS"]);
+
+        await tutorial.selectTrack(3);
+        await tutorial.waitForStep("Graph View");
+        await expect(tutorial.schemaView).toBeVisible();
+
+        await tutorial.selectTrack(4);
+        await tutorial.waitForStep("Graph Tabs");
+        await expect(tutorial.graphTab).toHaveAttribute("data-state", "active");
+        await expect(tutorial.layoutControl).toContainText("Radial");
+        await expect.poll(() => tutorial.renderedRelationships()).toEqual(["MANAGES"]);
+
+        await tutorial.selectTrack(0);
+        await tutorial.waitForStep("Select a Graph");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.skip();
+    });
+
     test("@admin validate that clicking away doesn't dismiss the tutorial", async () => {
         const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
         await tutorial.changeLocalStorage("true");

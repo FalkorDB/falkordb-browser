@@ -210,6 +210,27 @@ export default class TutorialPanel extends GraphPage {
     throw new Error(`Timed out waiting for tutorial step: "${title}"`);
   }
 
+  async selectTrack(index: number): Promise<void> {
+    await this.page.getByTestId(`track-${index}`).click();
+  }
+
+  async renderedRelationships(): Promise<string[]> {
+    return this.page.evaluate(() => {
+      const readGraph: unknown = Reflect.get(window, "graph");
+      if (typeof readGraph !== "function") return [];
+      const graph: unknown = readGraph();
+      if (!graph || typeof graph !== "object") return [];
+      const links: unknown = "links" in graph ? graph.links
+        : "elements" in graph && graph.elements && typeof graph.elements === "object" && "links" in graph.elements
+          ? graph.elements.links : undefined;
+      if (!Array.isArray(links)) return [];
+      const relationships = links.flatMap((link: unknown) =>
+        link && typeof link === "object" && "relationship" in link && typeof link.relationship === "string"
+          ? [link.relationship] : []);
+      return [...new Set(relationships)].sort();
+    });
+  }
+
   /**
    * Get list of graphs currently in the Graph selector dropdown via the API.
    */
