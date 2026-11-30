@@ -2,7 +2,16 @@ import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import type { Graph } from "falkordb";
 import { runQuery } from "./run-query.ts";
-import { getCorsHeaders, isOriginAllowed, isRequestOriginTrusted, resolveAllowedOrigins } from "./utils.ts";
+import {
+    buildFalkorDBConnection,
+    enableAutoNextAuthUrl,
+    getCorsHeaders,
+    getRequestOrigin,
+    isOriginAllowed,
+    isRequestOriginTrusted,
+    resolveAllowedOrigins,
+    shouldUseSecureCookies,
+} from "./utils.ts";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -29,6 +38,98 @@ function makeGraph({
     const graph = { query: querySpy, roQuery: roQuerySpy } as unknown as Graph;
     return { graph, querySpy, roQuerySpy };
 }
+
+describe("API connection and origin utilities", () => {
+    it("preserves explicit connection URLs and encodes credentials for constructed TLS URLs", () => {
+        assert.equal(
+            buildFalkorDBConnection({ host: "db.example", port: 6380, url: "redis://custom.example:6381" }),
+            "redis://custom.example:6381",
+        );
+        assert.equal(
+            buildFalkorDBConnection({
+                host: "db.example", port: 6380, username: "user@team", password: "p:/ word", tls: true,
+            }),
+            "falkors://user%40team:p%3A%2F%20word@db.example:6380",
+        );
+        assert.equal(
+            buildFalkorDBConnection({ host: "db.example", port: 6379, username: "user" }),
+            "falkor://db.example:6379",
+        );
+    });
+
+    it("uses forwarded origin headers only when trusted and rejects unsafe values", (t) => {
+        const previous = process.env.TRUST_PROXY_HEADERS;
+        t.after(() => {
+            if (previous === undefined) delete process.env.TRUST_PROXY_HEADERS;
+            else process.env.TRUST_PROXY_HEADERS = previous;
+        });
+        const request = new Request("http://internal.example/api", {
+            headers: {
+                host: "internal.example",
+                "x-forwarded-host": "public.example, proxy.example",
+                "x-forwarded-proto": "https, http",
+            },
+        });
+        delete process.env.TRUST_PROXY_HEADERS;
+        assert.equal(getRequestOrigin(request), "http://internal.example");
+        process.env.TRUST_PROXY_HEADERS = "true";
+        assert.equal(getRequestOrigin(request), "https://public.example");
+        assert.equal(getRequestOrigin(new Request("http://internal.example/api", {
+            headers: { host: "internal.example", "x-forwarded-host": "attacker.example/path" },
+        })), null);
+        assert.equal(getRequestOrigin(new Request("http://internal.example/api", {
+            headers: { host: "internal.example", "x-forwarded-proto": "ftp" },
+        })), null);
+        assert.equal(getRequestOrigin(), null);
+    });
+
+    it("selects secure cookies from configured URLs or the trusted request origin", (t) => {
+        const keys = ["AUTH_URL", "NEXTAUTH_URL", "TRUST_PROXY_HEADERS"] as const;
+        const previous = keys.map((key) => process.env[key]);
+        t.after(() => {
+            keys.forEach((key, index) => {
+                const value = previous[index];
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            });
+        });
+        const request = new Request("http://internal.example/api", {
+            headers: { host: "internal.example", "x-forwarded-host": "public.example", "x-forwarded-proto": "https" },
+        });
+        delete process.env.AUTH_URL;
+        process.env.NEXTAUTH_URL = "auto";
+        delete process.env.TRUST_PROXY_HEADERS;
+        assert.equal(shouldUseSecureCookies(request), false);
+        process.env.TRUST_PROXY_HEADERS = "true";
+        assert.equal(shouldUseSecureCookies(request), true);
+        process.env.AUTH_URL = "http://public.example";
+        process.env.NEXTAUTH_URL = "http://public.example";
+        assert.equal(shouldUseSecureCookies(request), false);
+        process.env.AUTH_URL = "https://public.example";
+        assert.equal(shouldUseSecureCookies(request), true);
+    });
+
+    it("enables host trust only for auto mode without overriding an explicit setting", (t) => {
+        const previousUrl = process.env.NEXTAUTH_URL;
+        const previousTrust = process.env.AUTH_TRUST_HOST;
+        t.after(() => {
+            if (previousUrl === undefined) delete process.env.NEXTAUTH_URL;
+            else process.env.NEXTAUTH_URL = previousUrl;
+            if (previousTrust === undefined) delete process.env.AUTH_TRUST_HOST;
+            else process.env.AUTH_TRUST_HOST = previousTrust;
+        });
+        delete process.env.AUTH_TRUST_HOST;
+        process.env.NEXTAUTH_URL = "https://app.example";
+        enableAutoNextAuthUrl();
+        assert.equal(process.env.AUTH_TRUST_HOST, undefined);
+        process.env.NEXTAUTH_URL = "auto";
+        enableAutoNextAuthUrl();
+        assert.equal(process.env.AUTH_TRUST_HOST, "true");
+        process.env.AUTH_TRUST_HOST = "false";
+        enableAutoNextAuthUrl();
+        assert.equal(process.env.AUTH_TRUST_HOST, "false");
+    });
+});
 
 // ---------------------------------------------------------------------------
 // runQuery
