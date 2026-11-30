@@ -666,6 +666,26 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin a late tutorial target replaces the fallback Next button", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        const restore = await tutorial.temporarilyRemoveGraphSelector();
+        try {
+            await tutorial.selectGraphManagementTrack();
+            await tutorial.waitForStep("Select a Graph");
+            await expect(tutorial.nextStepButton).toBeEnabled();
+        } finally {
+            await restore();
+        }
+        await expect(tutorial.nextStepButton).toHaveCount(0);
+        await tutorial.clickTutorialTarget('[data-testid="selectGraph"]');
+        await tutorial.waitForStep("Manage Graphs");
+        await tutorial.skip();
+    });
+
     test("@admin ordinary browsing without ownership does not wait for failed discovery", async () => {
         await apiCall.runQuery(userGraph, "CREATE (:Mine)");
         await browser.createNewPage(TutorialPanel);

@@ -68,6 +68,30 @@ export default class TutorialPanel extends GraphPage {
     await this.page.mouse.click(10, 10);
   }
 
+  async temporarilyRemoveGraphSelector(): Promise<() => Promise<void>> {
+    await this.page.getByTestId("selectGraph").waitFor({ state: "attached" });
+    const saved = await this.page.evaluateHandle(() => {
+      const target = document.querySelector('[data-testid="selectGraph"]');
+      if (!target?.parentNode) throw new Error("Graph selector is unavailable");
+      const parent = target.parentNode;
+      const next = target.nextSibling;
+      target.remove();
+      return { target, parent, next };
+    });
+    return async () => {
+      await saved.evaluate(({ target, parent, next }) => parent.insertBefore(target, next));
+      await saved.dispose();
+    };
+  }
+
+  get nextStepButton(): Locator {
+    return this.page.getByTestId("tutorialNext");
+  }
+
+  async selectGraphManagementTrack(): Promise<void> {
+    await this.page.getByTestId("track-0").click();
+  }
+
   /**
    * Get the current tutorial step title text.
    */
