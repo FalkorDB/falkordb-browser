@@ -80,6 +80,34 @@ test.describe("Create element panel Tests", () => {
     expect(data[0].n.properties).toEqual({ active: true });
   });
 
+  test(`@admin reject empty and duplicate node labels without losing the draft`, async () => {
+    const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
+    await graph.openNodePanel();
+
+    await graph.openAddLabel();
+    await graph.submitLabel("");
+    await expect(graph.errorDescription).toHaveText("Label cannot be empty");
+    await expect(graph.labelInput).toBeVisible();
+    await expect(graph.labelInput).toHaveValue("");
+    await graph.submitLabel("Person");
+    await expect(graph.label("Person")).toBeVisible();
+
+    await graph.label("Person").hover();
+    await graph.openAddLabel();
+    await graph.submitLabel("Person");
+    await expect(graph.errorDescription).toHaveText("Label already exists");
+    await expect(graph.labelInput).toHaveValue("Person");
+    await expect(graph.label("Person")).toHaveCount(1);
+    await graph.submitLabel("Employee");
+    await expect(graph.label("Employee")).toBeVisible();
+
+    await graph.clickCreate();
+    await expect(graph.panel).toBeHidden();
+    const { data } = await apicalls.runQuery(graphName, "MATCH (n:Person:Employee) RETURN n");
+    expect(data).toHaveLength(1);
+    expect(data[0].n.labels.sort()).toEqual(["Employee", "Person"]);
+  });
+
   test(`@readwrite empty or duplicate attribute keys are rejected`, async () => {
     const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
     await graph.openNodePanel();

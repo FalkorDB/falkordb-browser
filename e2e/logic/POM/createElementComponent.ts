@@ -33,6 +33,10 @@ export default class CreateElementPanel extends GraphPage {
     return this.page.getByTestId("CreateElementPanelAddLabel");
   }
 
+  public get labelInput(): Locator {
+    return this.page.getByTestId("addLabelInput");
+  }
+
   public label(name: string): Locator {
     return this.page.getByTestId(`CreateElementPanelLabel${name}`);
   }
@@ -209,14 +213,17 @@ export default class CreateElementPanel extends GraphPage {
   }
 
   // LABELS
-  async addLabel(name: string): Promise<void> {
+  async openAddLabel(): Promise<void> {
     await interactWhenVisible(
       this.addLabelTrigger,
       (el) => el.click(),
       "Create Element Add Label"
     );
+  }
+
+  async submitLabel(name: string): Promise<void> {
     await interactWhenVisible(
-      this.page.getByTestId("addLabelInput"),
+      this.labelInput,
       (el) => el.fill(name),
       "Add Label Input"
     );
@@ -225,6 +232,11 @@ export default class CreateElementPanel extends GraphPage {
       (el) => el.click(),
       "Add Label Confirm"
     );
+  }
+
+  async addLabel(name: string): Promise<void> {
+    await this.openAddLabel();
+    await this.submitLabel(name);
     await expect(this.label(name)).toBeVisible();
   }
 
