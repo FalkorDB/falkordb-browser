@@ -1292,6 +1292,48 @@ describe("getSSEGraphResult error handling", () => {
     }
   });
 
+  it("awaits sign-out completion when an EventSource reports an invalid session", async () => {
+    const mock = installMockEventSource();
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const signOut = installDeferredSignOut();
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { location: { href: "http://localhost/graph" } },
+    });
+    const toasts: MockToast[] = [];
+    const indicators: string[] = [];
+
+    try {
+      const promise = getSSEGraphResult(
+        "api/graph/demo?query=RETURN 1",
+        (toast) => { toasts.push(toast as MockToast); },
+        (indicator) => { indicators.push(indicator); },
+      );
+      mock.getInstance().listeners.error({
+        data: JSON.stringify({ message: "Expired", status: 401, code: "SESSION_INVALID" }),
+      } as MessageEvent);
+
+      await assert.rejects(promise, /Expired/);
+      assert.deepEqual(toasts, []);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.equal(signOut.attempts, 1);
+      const attempt = signOut.attempt;
+      assert.ok(attempt);
+      assert.deepEqual(attempt.options, { callbackUrl: "/login" });
+      attempt.reject(new Error("sign-out unavailable"));
+      await assert.rejects(attempt.completion, /sign-out unavailable/);
+    } finally {
+      if (signOut.attempt) {
+        signOut.attempt.reject(new Error("test cleanup"));
+        await signOut.attempt.completion.catch(() => {});
+      }
+      signOut.restore();
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      mock.restore();
+    }
+  });
+
   it("extracts a plain-text server error from malformed error-event JSON", async (t) => {
     const mock = installMockEventSource();
     const consoleError = t.mock.method(console, "error", () => {});
