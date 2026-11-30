@@ -876,6 +876,48 @@ export default class GraphPage extends BasePage {
     );
   }
 
+  public querySuggestion(name: string): Locator {
+    return this.querySearchList.locator(".monaco-list-row")
+      .filter({ has: this.page.locator(".label-name").getByText(name, { exact: true }) });
+  }
+
+  async openQuerySuggestions(): Promise<void> {
+    await this.page.keyboard.press("End");
+    await this.page.keyboard.press("Control+Space");
+  }
+
+  async acceptQuerySuggestion(name: string): Promise<void> {
+    const target = this.querySuggestion(name);
+    await expect(target).toBeVisible();
+    const focused = this.querySearchList.locator(".monaco-list-row.focused");
+    const targetIndexText = await target.getAttribute("data-index");
+    const focusedIndexText = await focused.getAttribute("data-index");
+    if (targetIndexText === null || focusedIndexText === null) {
+      throw new Error("Monaco suggestion row is missing its index");
+    }
+    const targetIndex = Number(targetIndexText);
+    const focusedIndex = Number(focusedIndexText);
+    if (!Number.isInteger(targetIndex) || !Number.isInteger(focusedIndex)) {
+      throw new Error("Monaco suggestion row has an invalid index");
+    }
+    const direction = targetIndex >= focusedIndex ? "ArrowDown" : "ArrowUp";
+    for (let i = 0; i < Math.abs(targetIndex - focusedIndex); i += 1) {
+      await this.page.keyboard.press(direction);
+    }
+    await expect(target).toHaveClass(/focused/);
+    await this.page.keyboard.press("Enter");
+  }
+
+  async queryText(): Promise<string> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      const container = document.querySelector('[data-testid="editorContainer"]');
+      const editor = m?.editor.getEditors().find((e) => container?.contains(e.getContainerDomNode()));
+      if (!editor) throw new Error("Monaco editor not found");
+      return editor.getValue();
+    });
+  }
+
   private get duplicateGraphBtn(): Locator {
     return this.page.getByTestId("duplicateGraph");
   }
