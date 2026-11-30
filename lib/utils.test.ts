@@ -946,6 +946,87 @@ describe("API URL normalization", () => {
   });
 });
 
+describe("securedFetch session invalidation", () => {
+  it("awaits sign-out completion when the server marks the session invalid", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const signOut = installDeferredSignOut();
+    const toasts: string[] = [];
+    const indicators: string[] = [];
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { location: { href: "http://localhost/graph" } },
+    });
+    globalThis.fetch = async (input) => {
+      assert.equal(String(input), "/api/graph/demo");
+      return new Response('{"message":"Expired"}', {
+        status: 401,
+        headers: { "X-Session-Invalid": "1" },
+      });
+    };
+
+    try {
+      const response = await securedFetch(
+        "/api/graph/demo",
+        {},
+        (toast) => { toasts.push(toast.title); },
+        (state) => { indicators.push(state); },
+      );
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(toasts, []);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.equal(signOut.attempts, 1);
+      const attempt = signOut.attempt;
+      assert.ok(attempt);
+      assert.deepEqual(attempt.options, { callbackUrl: "/login" });
+      attempt.reject(new Error("sign-out unavailable"));
+      await assert.rejects(attempt.completion, /sign-out unavailable/);
+    } finally {
+      if (signOut.attempt) {
+        signOut.attempt.reject(new Error("test cleanup"));
+        await signOut.attempt.completion.catch(() => {});
+      }
+      signOut.restore();
+      globalThis.fetch = originalFetch;
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+
+  it("does not sign out for an ordinary unauthorized response", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const signOut = installDeferredSignOut();
+    const toasts: string[] = [];
+    const indicators: string[] = [];
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { location: { href: "http://localhost/graph" } },
+    });
+    globalThis.fetch = async () => new Response('{"message":"Unauthorized"}', { status: 401 });
+
+    try {
+      const response = await securedFetch(
+        "/api/graph/demo",
+        {},
+        (toast) => { toasts.push(toast.title); },
+        (state) => { indicators.push(state); },
+      );
+
+      assert.equal(response.status, 401);
+      assert.equal(signOut.attempts, 0);
+      assert.equal(toasts.length, 1);
+      assert.deepEqual(indicators, ["offline"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      signOut.restore();
+    }
+  });
+});
+
 it("protects tutorial graph reads on POST while permitting explicit tutorial creation", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
