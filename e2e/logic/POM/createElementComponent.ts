@@ -63,6 +63,22 @@ export default class CreateElementPanel extends GraphPage {
     return this.page.getByTestId(`CreateElementPanelAttributeValue${key}`);
   }
 
+  public attributeValueToggle(key: string): Locator {
+    return this.attributeValue(key).locator("..").getByRole("button", { name: /^Show (more|less)$/ });
+  }
+
+  async attributeValueHeight(key: string): Promise<number> {
+    return this.attributeValue(key).locator("p").evaluate((value) => value.getBoundingClientRect().height);
+  }
+
+  async clickAttributeValueToggle(key: string): Promise<void> {
+    await this.attributeValueToggle(key).click();
+  }
+
+  async pressAttributeValueToggle(key: string, keyboardKey: "Enter" | "Space"): Promise<void> {
+    await this.attributeValueToggle(key).press(keyboardKey);
+  }
+
   public attributeType(key: string): Locator {
     return this.page.getByTestId(`CreateElementPanelAttributeType${key}`);
   }
