@@ -110,6 +110,14 @@ export default class SettingsBrowserPage extends BasePage {
     return this.page.getByTestId("toast-destructive").getByTestId("toast-description");
   }
 
+  get unsavedSettingsToast(): Locator {
+    return this.page.getByTestId("toast").filter({ hasText: "Your changes will not be saved." });
+  }
+
+  async leaveUnsavedSettings(save: boolean): Promise<void> {
+    await this.unsavedSettingsToast.getByRole("button", { name: save ? "Leave & Save" : "Leave", exact: true }).click();
+  }
+
   // Wait for Interactive Methods
   async waitForChatSection(): Promise<boolean> {
     return waitForElementToBeVisible(this.chatSectionHeader);
