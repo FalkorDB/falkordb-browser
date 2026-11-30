@@ -147,6 +147,8 @@ With an OpenAI, Groq, xAI, Ollama or LM Studio model configured in Settings:
 1. Open **Query History**.
 2. Filter by graph, search, and select a previous query.
 3. Review **Metadata / Explain / Profile**.
+4. Press **Ctrl+Enter** (or **Cmd+Enter** on macOS) to run a query in the
+   history or main editor. The shortcut remains available after closing history.
 
 ### 4) Export a graph
 1. Open graph management.

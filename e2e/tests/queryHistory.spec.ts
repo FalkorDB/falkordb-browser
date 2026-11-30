@@ -4,7 +4,7 @@ import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
 import urls from '../config/urls.json';
 import QueryHistory from "../logic/POM/queryHistoryComponent";
-import { getRandomString } from "../infra/utils";
+import { getQueryRequestParam, getRandomString } from "../infra/utils";
 
 /**
  * Runs `body`, then removes `graphs` (read after `body`, so it may add to the list).
@@ -39,6 +39,57 @@ test.describe('Query history Tests', () => {
 
     test.afterEach(async () => {
         if (!browserClosed) await browser.closeBrowser();
+    });
+
+    test("@admin main editor shortcut still runs queries after opening and closing history", async () => {
+        const graphName = getRandomString("queryhistory-shortcut");
+        const tag = getRandomString("shortcut");
+        const queries = [0, 1, 2].map((index) => `RETURN '${tag}-${index}' LIMIT 1`);
+        const historyQuery = `RETURN '${tag}-history' LIMIT 1`;
+
+        await withGraphCleanup(apicalls, [graphName], async () => {
+            await apicalls.addGraph(graphName);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            const page = await browser.getPage();
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            const executions = new Map<string, number>();
+            page.on("request", (request) => {
+                if (new URL(request.url()).pathname !== `/api/graph/${graphName}`) return;
+                const query = getQueryRequestParam(request, "query");
+                if (query && [...queries, historyQuery].includes(query)) {
+                    executions.set(query, (executions.get(query) ?? 0) + 1);
+                }
+            });
+            const responseFor = (query: string) => page.waitForResponse((response) =>
+                new URL(response.url()).pathname === `/api/graph/${graphName}`
+                && getQueryRequestParam(response.request(), "query") === query
+            );
+
+            for (const [index, query] of queries.entries()) {
+                await graph.insertQuery(query);
+                await expect(graph.editorRun).toBeEnabled();
+                const response = responseFor(query);
+                await graph.pressMainEditorRunShortcut();
+                expect((await response).ok()).toBe(true);
+                await expect(graph.editorRun).toBeEnabled();
+                if (index < queries.length - 1) {
+                    await graph.clickQueryHistoryButton();
+                    await expect(graph.historyPanelEditor).toBeVisible();
+                    await graph.closeHistoryPanel();
+                    await expect(graph.historyPanel).toBeHidden();
+                }
+            }
+
+            await graph.clickQueryHistoryButton();
+            await graph.setHistoryPanelQuery(historyQuery);
+            await expect(graph.runQueryHistoryButton).toBeEnabled();
+            const response = responseFor(historyQuery);
+            await graph.pressHistoryEditorRunShortcut();
+            expect((await response).ok()).toBe(true);
+            await expect(graph.historyPanel).toBeHidden();
+            for (const query of [...queries, historyQuery]) expect(executions.get(query)).toBe(1);
+        });
     });
 
     test(`@admin profiling a selected history entry saves its profile to that entry`, async () => {
