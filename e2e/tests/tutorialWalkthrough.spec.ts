@@ -466,6 +466,25 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin tutorial canvas forwards wheel zoom without advancing", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        await tutorial.selectQueryTrack();
+        await tutorial.waitForStep("Query Editor");
+        await tutorial.waitForTargetOverlay();
+        await tutorial.clickTutorialTarget('[data-testid="editorRun"]');
+        await tutorial.waitForStep("Graph Visualization");
+        await tutorial.waitForCanvasAnimationToEnd();
+        const before = (await tutorial.getCanvasScaling()).scaleX;
+        await tutorial.scrollTutorialCanvas(-200);
+        await expect.poll(async () => (await tutorial.getCanvasScaling()).scaleX).toBeGreaterThan(before);
+        await expect.poll(() => tutorial.getStepTitle()).toBe("Graph Visualization");
+        await tutorial.skip();
+    });
+
     test("@admin a new tutorial heartbeat does not renew failed samples without Web Locks", async () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);

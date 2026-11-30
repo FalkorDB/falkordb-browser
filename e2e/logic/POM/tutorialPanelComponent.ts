@@ -110,6 +110,21 @@ export default class TutorialPanel extends GraphPage {
     await interactWhenVisible(nextBtn, (el) => el.click(), "Tutorial Next/Finish");
   }
 
+  async selectQueryTrack(): Promise<void> {
+    await this.page.getByTestId("track-2").click();
+  }
+
+  async waitForTargetOverlay(): Promise<void> {
+    await this.page.locator('[data-tutorial-overlay="true"][style*="z-index: 51"]').waitFor({ state: "visible" });
+  }
+
+  async scrollTutorialCanvas(deltaY: number): Promise<void> {
+    const box = await this.canvasElement.boundingBox();
+    if (!box) throw new Error("Tutorial canvas has no bounding box");
+    await this.page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
+    await this.page.mouse.wheel(0, deltaY);
+  }
+
   /**
    * Click the tutorial overlay on a target element by forwarding a click event.
    * The tutorial creates an overlay div at z-40 covering the target element.
