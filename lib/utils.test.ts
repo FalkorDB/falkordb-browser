@@ -1,12 +1,87 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
-import { convertToCanvasData, createAbortError, createNestedObject, fetchOptions, formatSyntaxError, getConnectionEpoch, getGraphListGeneration, getMemoryUsage, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, normalizeErrorMessage, parsePanelSizePercent, prepareArg, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, supersedeGraphLists, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
+import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
+
+type TestSignOutOptions = { callbackUrl?: string };
+type DeferredSignOutAttempt = {
+  options: TestSignOutOptions | undefined;
+  completion: Promise<void>;
+  reject: (error: Error) => void;
+};
+
+declare global {
+  var __utilsTestSignOut: ((options?: TestSignOutOptions) => Promise<void>) | undefined;
+}
+
+const utilsUrl = new URL("./utils.ts", import.meta.url).href;
+const testSignOutModule = `data:text/javascript,${encodeURIComponent(
+  "export function signOut(options) { return globalThis.__utilsTestSignOut(options); }",
+)}`;
+
+globalThis.__utilsTestSignOut = async () => {};
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === utilsUrl && specifier === "next-auth/react") {
+      return { url: testSignOutModule, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
+  convertToCanvasData,
+  createAbortError,
+  createNestedObject,
+  fetchOptions,
+  formatSyntaxError,
+  getConnectionEpoch,
+  getGraphListGeneration,
+  getMemoryUsage,
+  getMetaStats,
+  getQueryWithLimit,
+  getSchema,
+  getSSEGraphResult,
+  getTheme,
+  isAbortError,
+  isTwoNodes,
+  normalizeErrorMessage,
+  parsePanelSizePercent,
+  prepareArg,
+  rgbToHSL,
+  securedFetch,
+  setActiveConnectionIdGlobal,
+  supersedeGraphLists,
+  toUserFriendlyMessage,
+} = await import("./utils.ts");
 
 const noopToast = () => {};
 const noopIndicator = () => {};
+
+function installDeferredSignOut() {
+  const original = globalThis.__utilsTestSignOut;
+  let attempt: DeferredSignOutAttempt | undefined;
+  let attempts = 0;
+
+  globalThis.__utilsTestSignOut = (options) => {
+    attempts += 1;
+    let reject!: (error: Error) => void;
+    const completion = new Promise<void>((_resolve, rejectPromise) => {
+      reject = rejectPromise;
+    });
+    attempt = { options, completion, reject };
+    return completion;
+  };
+
+  return {
+    get attempt() { return attempt; },
+    get attempts() { return attempts; },
+    restore() { globalThis.__utilsTestSignOut = original; },
+  };
+}
 
 describe("normalizeErrorMessage", () => {
   it("normalizes strings, errors, nullish values, and serializable objects", () => {
@@ -1065,25 +1140,32 @@ describe("getSSEGraphResult POST failures", () => {
   });
 
   it("signs out without a toast when the session is invalid", async () => {
-    let signOutAttempts = 0;
-    const { error, toasts, indicators } = await runPost(async (input) => {
-      const url = String(input);
-      if (url.includes("/api/graph/")) {
-        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
+    const signOut = installDeferredSignOut();
+    try {
+      const { error, toasts, indicators } = await runPost(async (input) => {
+        const url = String(input);
+        if (url.includes("/api/graph/")) {
+          return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      assert.equal(error.message, "Expired");
+      assert.deepEqual(toasts, []);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.equal(signOut.attempts, 1);
+      const attempt = signOut.attempt;
+      assert.ok(attempt);
+      assert.deepEqual(attempt.options, { callbackUrl: "/login" });
+      attempt.reject(new Error("sign-out unavailable"));
+      await assert.rejects(attempt.completion, /sign-out unavailable/);
+    } finally {
+      if (signOut.attempt) {
+        signOut.attempt.reject(new Error("test cleanup"));
+        await signOut.attempt.completion.catch(() => {});
       }
-      if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
-      signOutAttempts += 1;
-      throw new Error("sign-out unavailable");
-    });
-    assert.equal(error.message, "Expired");
-    assert.deepEqual(toasts, []);
-    assert.deepEqual(indicators, ["offline"]);
-    for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
-      await new Promise(resolve => setImmediate(resolve));
+      signOut.restore();
     }
-    assert.equal(signOutAttempts, 1);
-    // Let the rejected sign-out release the in-flight guard before the next test.
-    await new Promise(resolve => setImmediate(resolve));
   });
 });
 
