@@ -20,10 +20,6 @@ export default class TutorialPanel extends GraphPage {
     return this.page.getByTestId("skipTutorial");
   }
 
-  track(index: number): Locator {
-    return this.page.getByTestId(`track-${index}`);
-  }
-
   get codeCopyButton(): Locator {
     return this.page.getByRole("button", { name: "Copy", exact: true });
   }
@@ -38,10 +34,6 @@ export default class TutorialPanel extends GraphPage {
 
   async isTutorialNotVisible(): Promise<boolean> {
     return waitForElementToNotBeVisible(this.tutorialSpotlight);
-  }
-
-  async selectTutorialTrack(index: number): Promise<void> {
-    await this.page.getByTestId(`track-${index}`).click();
   }
 
   async clickReplayTutorial(): Promise<boolean> {
@@ -92,10 +84,6 @@ export default class TutorialPanel extends GraphPage {
     return this.page.getByTestId("tutorialNext");
   }
 
-  async selectGraphManagementTrack(): Promise<void> {
-    await this.page.getByTestId("track-0").click();
-  }
-
   /**
    * Get the current tutorial step title text.
    */
@@ -112,10 +100,6 @@ export default class TutorialPanel extends GraphPage {
   async clickNextButton(): Promise<void> {
     const nextBtn = this.page.locator(".fixed.bg-background button").filter({ hasText: /^(Next|Finish)$/ });
     await interactWhenVisible(nextBtn, (el) => el.click(), "Tutorial Next/Finish");
-  }
-
-  async selectQueryTrack(): Promise<void> {
-    await this.page.getByTestId("track-2").click();
   }
 
   async waitForTargetOverlay(): Promise<void> {

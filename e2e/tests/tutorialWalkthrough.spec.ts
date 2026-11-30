@@ -191,7 +191,7 @@ test.describe("Tutorial", () => {
         });
         await page.goto(urls.graphUrl);
         await expect(tutorial.stepHeading).toHaveText("Welcome to FalkorDB Browser");
-        await tutorial.track(2).click();
+        await tutorial.selectTrack(2);
         await expect(tutorial.stepHeading).toHaveText("Query Editor");
         await tutorial.codeCopyButton.click();
         await expect(tutorial.toast).toContainText("Code copied to clipboard!");
@@ -472,7 +472,7 @@ test.describe("Tutorial", () => {
         await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
         await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser");
-        await tutorial.selectQueryTrack();
+        await tutorial.selectTrack(2);
         await tutorial.waitForStep("Query Editor");
         await tutorial.waitForTargetOverlay();
         await tutorial.clickTutorialTarget('[data-testid="editorRun"]');
@@ -559,21 +559,21 @@ test.describe("Tutorial", () => {
         await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser");
 
-        await tutorial.selectTutorialTrack(4);
+        await tutorial.selectTrack(4);
         await tutorial.waitForStep("Graph Tabs");
         const demoGraph = await tutorial.getSelectedGraphName();
         expect(demoGraph).not.toBe("Select Graph");
         await expect(tutorial.layoutControl).toContainText("Radial");
 
-        await tutorial.selectTutorialTrack(1);
+        await tutorial.selectTrack(1);
         await tutorial.waitForStep("Graph Info Panel");
         await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
         await expect(tutorial.layoutControl).toHaveCount(0);
 
-        await tutorial.selectTutorialTrack(0);
+        await tutorial.selectTrack(0);
         await tutorial.waitForStep("Select a Graph");
         await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
-        await tutorial.selectTutorialTrack(1);
+        await tutorial.selectTrack(1);
         await tutorial.waitForStep("Graph Info Panel");
         await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
         await tutorial.skip();
@@ -720,7 +720,7 @@ test.describe("Tutorial", () => {
         await tutorial.waitForStep("Welcome to FalkorDB Browser");
         const restore = await tutorial.temporarilyRemoveGraphSelector();
         try {
-            await tutorial.selectGraphManagementTrack();
+            await tutorial.selectTrack(0);
             await tutorial.waitForStep("Select a Graph");
             await expect(tutorial.nextStepButton).toBeEnabled();
         } finally {
