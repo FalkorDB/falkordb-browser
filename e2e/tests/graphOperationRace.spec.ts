@@ -157,6 +157,7 @@ test.describe("Graph operation race conditions", () => {
     const releaseOneSessionGet = Promise.withResolvers<void>();
     const releaseOtherSessionGets = Promise.withResolvers<void>();
     const releasePins = Promise.withResolvers<void>();
+    const releaseDiscovery = Promise.withResolvers<void>();
     const failedPin = Promise.withResolvers<void>();
     const pins: string[] = [];
     let sessionGets = 0;
@@ -172,6 +173,11 @@ test.describe("Graph operation race conditions", () => {
         if (message.type() === "error" && message.text().includes("Failed to fetch connections:")) {
           failedPin.resolve();
         }
+      });
+      // Session updates can block startup recovery, so settle the selector before holding them.
+      await page.route("**/api/connections", async route => {
+        if (route.request().method() === "GET") await releaseDiscovery.promise;
+        await route.continue();
       });
       await page.route("**/api/auth/session**", async route => {
         if (route.request().method() === "GET") {
@@ -204,6 +210,10 @@ test.describe("Graph operation race conditions", () => {
       });
 
       await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
+      await expect(graph.graphSelector).toBeEnabled();
+      await graph.selectGraphByName(graphName);
+      await expect(graph.graphSelector).toHaveText(graphName);
+      releaseDiscovery.resolve();
       await firstPin.promise;
       const gatedSessionRequest = await laterSessionGet.promise;
       const sessionResponse = page.waitForResponse(response => response.request() === gatedSessionRequest);
@@ -221,6 +231,7 @@ test.describe("Graph operation race conditions", () => {
       await graph.graphSelector.click();
       expect((await graphRequest).headers()["x-connection-id"]).toBe(pins[0]);
     } finally {
+      releaseDiscovery.resolve();
       firstPinAction.resolve("continue");
       releaseOneSessionGet.resolve();
       releaseOtherSessionGets.resolve();
