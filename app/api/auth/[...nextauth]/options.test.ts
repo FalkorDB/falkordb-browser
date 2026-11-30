@@ -448,6 +448,24 @@ test("removeSessionConnection refuses non-connection token records", async () =>
     assert.deepEqual(current.deletedTokens, []);
 });
 
+test("removeSessionConnection deletes the owned record even if closing its cached client fails", async () => {
+    const current = reset();
+    current.tokens.push(connectionRecord());
+    await options.newClient({}, "session-1:connection-1");
+    const client = current.clients[0].client;
+    let closeAttempts = 0;
+    client.close = async () => {
+        closeAttempts++;
+        throw new Error("socket close failed");
+    };
+
+    assert.equal(await options.removeSessionConnection("session-1", "connection-1"), true);
+    assert.deepEqual(current.deletedTokens, ["connection-1"]);
+    assert.equal(closeAttempts, 1);
+    await options.closeCachedConnection("session-1:connection-1");
+    assert.equal(closeAttempts, 1);
+});
+
 test("getSessionFromRequest rejects absent and endpoint-unbound tokens", async () => {
     const current = reset();
     const request = new Request("https://example.test/api");
@@ -851,6 +869,29 @@ test("getClient returns a configuration error when reconnect decryption is unava
     assert.deepEqual(await result.json(), { message: "Server configuration error" });
 });
 
+test("getClient reconnects a passwordless session without sending database credentials", async (t) => {
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2 };
+    current.tokens.push(connectionRecord({ token_id: "passwordless-connection", encrypted_password: "empty" }));
+    current.aclError = new Error("NOPERM cannot inspect ACL");
+    current.commandError = new Error("permissions denied");
+    t.after(() => options.closeCachedConnection("session-1:passwordless-connection"));
+
+    const result = await options.getClient(new NextRequest("https://example.test/api/graph", {
+        headers: { "X-Connection-Id": "passwordless-connection" },
+    }));
+
+    assert.ok("client" in result);
+    assert.equal(result.user.username, "db-user");
+    assert.equal(result.user.role, "Read-Only");
+    assert.equal(result.user.password, undefined);
+    assert.deepEqual(current.clients[0].options, {
+        socket: { host: "db.example", port: 6380 },
+        username: undefined,
+        password: undefined,
+    });
+});
+
 test("getClient requires bearer auth for JWT-only requests", async () => {
     const current = reset();
     current.headers = new Headers({ "X-JWT-Only": "true" });
@@ -927,6 +968,21 @@ test("getClient rejects a bearer token when its stored password cannot be resolv
     assert.ok(result instanceof NextResponse);
     assert.equal(result.status, 401);
     assert.deepEqual(await result.json(), { message: "Invalid or revoked access token" });
+});
+
+test("getClient surfaces a missing encryption key when resolving bearer credentials", async () => {
+    const current = reset();
+    current.headers = new Headers({ Authorization: "Bearer example" });
+    current.jwtPayload = {
+        sub: "pat-user", jti: "pat-key-error", pbv: 1, host: "db.example", port: 6379, tls: false,
+    };
+    current.passwordError = new Error("ENCRYPTION_KEY is required");
+
+    await assert.rejects(
+        options.getClient(new NextRequest("https://example.test/api/graph")),
+        /ENCRYPTION_KEY is required/,
+    );
+    assert.equal(current.clients.length, 0);
 });
 
 test("getClient reconnects a bearer client after its cached socket fails health checks", async (t) => {
@@ -1079,6 +1135,35 @@ test("getClient rejects a revoked bearer token instead of falling back to a sess
     assert.equal(result.status, 401);
     assert.equal(client.closeCount, 1);
     assert.deepEqual(await result.json(), { message: "Invalid or revoked access token" });
+});
+
+test("getClient rejects revoked bearer credentials even if the cached client cannot close", async (t) => {
+    const warnings: unknown[][] = [];
+    t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args); });
+    const current = reset();
+    current.headers = new Headers({ Authorization: "Bearer example" });
+    current.jwtPayload = {
+        sub: "pat-user", jti: "pat-close-error", pbv: 1, host: "db.example", port: 6379, tls: false,
+    };
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2 };
+    current.tokens.push(connectionRecord());
+    current.tokenActive = false;
+    await options.newClient({}, "pat:pat-close-error");
+    let closeAttempts = 0;
+    current.clients[0].client.close = async () => {
+        closeAttempts++;
+        throw new Error("socket close failed");
+    };
+
+    const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    assert.ok(result instanceof NextResponse);
+    assert.equal(result.status, 401);
+    assert.deepEqual(await result.json(), { message: "Invalid or revoked access token" });
+    assert.equal(closeAttempts, 1);
+    assert.ok(warnings.some((args) => args[0] === "Failed to close revoked JWT connection"));
+    await options.closeCachedConnection("pat:pat-close-error");
+    assert.equal(closeAttempts, 1);
 });
 
 test("signOut closes and deletes only the session's connection records", async () => {
