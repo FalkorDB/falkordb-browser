@@ -1055,6 +1055,59 @@ test("getClient prefers the session's active Token DB connection without a reque
     assert.equal(result.user.host, "active.example");
 });
 
+test("getClient skips an expired active connection and selects an owned usable record", async (t) => {
+    const current = reset();
+    current.jwtToken = {
+        sub: "session-1",
+        id: "session-1",
+        bv: 2,
+        activeConnectionId: "expired-connection",
+    };
+    current.tokens.push(
+        connectionRecord({ token_id: "expired-connection", expires_at: 1, host: "expired.example" }),
+        connectionRecord({ token_id: "fallback-connection", host: "fallback.example" }),
+    );
+    await options.newClient({}, "session-1:fallback-connection");
+    t.after(() => options.closeCachedConnection("session-1:fallback-connection"));
+    const fallbackClient = current.clients[0].client;
+
+    const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    assert.ok("client" in result);
+    assert.strictEqual(result.client, fallbackClient);
+    assert.equal(result.user.host, "fallback.example");
+    assert.equal(result.user.role, "Read-Only");
+    assert.equal(current.clients.length, 1);
+});
+
+test("getClient fails closed on Token DB list failure even with an active cached connection", async (t) => {
+    const log = t.mock.method(console, "warn", () => {});
+    const current = reset();
+    current.jwtToken = {
+        sub: "session-1",
+        id: "session-1",
+        bv: 2,
+        activeConnectionId: "lookup-failure",
+        host: "untrusted-session.example",
+    };
+    current.tokens.push(connectionRecord({ token_id: "lookup-failure" }));
+    await options.newClient({}, "session-1:lookup-failure");
+    t.after(() => options.closeCachedConnection("session-1:lookup-failure"));
+    current.fetchError = new Error("storage unavailable");
+
+    const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    assert.ok(result instanceof NextResponse);
+    assert.equal(result.status, 401);
+    assert.equal(result.headers.get("X-Session-Invalid"), "1");
+    assert.deepEqual(await result.json(), {
+        message: "No active connection. Please sign in again.",
+        code: "SESSION_INVALID",
+    });
+    assert.equal(current.clients.length, 1);
+    assert.ok(log.mock.calls.some((call) => call.arguments[0] === "Failed to look up session connections from Token DB:"));
+});
+
 test("getClient refuses a healthy cached socket when its Token DB row is missing", async (t) => {
     t.mock.method(console, "warn", () => {});
     const current = reset();
