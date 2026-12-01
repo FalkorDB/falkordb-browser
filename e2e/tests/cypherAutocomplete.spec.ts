@@ -27,6 +27,7 @@ test.describe("Cypher procedure autocomplete", () => {
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     await browser.setPageToFullScreen();
     await graph.selectGraphByName(graphName);
+    await graph.waitForProcedureCatalog();
     await graph.insertQuery("CALL db.");
     await graph.openQuerySuggestions();
 
@@ -45,6 +46,7 @@ test.describe("Cypher procedure autocomplete", () => {
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     await browser.setPageToFullScreen();
     await graph.selectGraphByName(graphName);
+    await graph.waitForProcedureCatalog();
     await graph.insertQuery("CALL algo.spp");
     await graph.openQuerySuggestions();
 
@@ -57,6 +59,7 @@ test.describe("Cypher procedure autocomplete", () => {
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     await browser.setPageToFullScreen();
     await graph.selectGraphByName(graphName);
+    await graph.waitForProcedureCatalog();
     await graph.insertQuery("CALL al");
     await graph.openQuerySuggestions();
 
@@ -64,5 +67,39 @@ test.describe("Cypher procedure autocomplete", () => {
     await graph.acceptQuerySuggestion("algo");
     await expect.poll(() => graph.queryText()).toBe("CALL algo.");
     await expect(graph.querySuggestion("SPpaths()")).toBeVisible();
+  });
+
+  test("@admin procedure autocomplete waits for a delayed procedure catalog", async () => {
+    let release!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const requestArrived = new Promise<void>((resolve) => { arrived = resolve; });
+    const graph = await browser.createNewPage(GraphPage);
+    const page = await browser.getPage();
+    await page.route("**/api/graph/*/info?*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === `/api/graph/${graphName}/info` && url.searchParams.get("type") === "(function)") {
+        arrived();
+        await gate;
+      }
+      await route.continue();
+    });
+    try {
+      await browser.setPageToFullScreen();
+      await page.goto(urls.graphUrl);
+      await graph.selectGraphByName(graphName);
+      await requestArrived;
+      let completed = false;
+      const ready = graph.waitForProcedureCatalog().then(() => { completed = true; });
+      await expect.poll(() => graph.procedureTokenType()).not.toMatch(/^function\./);
+      expect(completed).toBe(false);
+      release();
+      await ready;
+      await graph.insertQuery("CALL db.");
+      await graph.openQuerySuggestions();
+      await expect(graph.querySuggestion("idx")).toBeVisible();
+    } finally {
+      release();
+    }
   });
 });

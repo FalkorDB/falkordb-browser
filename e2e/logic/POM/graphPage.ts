@@ -886,6 +886,18 @@ export default class GraphPage extends BasePage {
     await this.page.keyboard.press("Control+Space");
   }
 
+  async procedureTokenType(): Promise<string> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      if (!m) throw new Error("Monaco is not available");
+      return m.editor.tokenize("SPpaths", "cypher-custom-language")[0]?.[0]?.type ?? "";
+    });
+  }
+
+  async waitForProcedureCatalog(): Promise<void> {
+    await expect.poll(() => this.procedureTokenType()).toMatch(/^function\./);
+  }
+
   async acceptQuerySuggestion(name: string): Promise<void> {
     const target = this.querySuggestion(name);
     await expect(target).toBeVisible();
