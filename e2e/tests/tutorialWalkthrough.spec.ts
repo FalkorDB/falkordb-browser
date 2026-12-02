@@ -1173,8 +1173,8 @@ test.describe("Tutorial", () => {
                 created.add(decodeURIComponent(pathname.split("/")[3]));
             }
         });
-        // Skip's cleanup starts with a graph-list read, so holding it keeps every
-        // DELETE from being sent until the tab is gone.
+        // Skip's cleanup reads the graph list before its first DELETE, so holding
+        // every list read after the click keeps all DELETEs unsent until the tab is gone.
         let leaving = false;
         let release!: () => void;
         const gate = new Promise<void>(resolve => { release = resolve; });
@@ -1208,7 +1208,8 @@ test.describe("Tutorial", () => {
         } finally {
             release();
             await Promise.all(held);
-            // A live graph page polls graph info and can recreate a deleted graph.
+            // Live graph pages poll graph info and can recreate a deleted graph.
+            await page.close();
             await reopened.close();
             for (const name of created) await apiCall.removeGraph(name, "admin");
         }
