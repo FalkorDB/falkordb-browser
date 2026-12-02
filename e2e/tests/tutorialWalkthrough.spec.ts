@@ -1147,11 +1147,70 @@ test.describe("Tutorial", () => {
             await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => oldNames.includes(name)), { timeout: 30000 }).toBe(false);
             await tutorial.clickNextButton();
             await tutorial.waitForStep("Select a Graph");
-            // Replay clears the flag; the late Skip cleanup must not mark the tutorial as seen.
+            // Skip saved the flag when clicked; Replay cleared it, and the late cleanup must not set it again.
             expect(await page.evaluate(() => localStorage.getItem("tutorial"))).not.toBe("false");
         } finally {
             release();
             await Promise.all(routes);
+        }
+    });
+
+    test("@admin closing the tab right after Skip keeps the tutorial dismissed and reclaims its graphs", async ({ page }) => {
+        test.setTimeout(120_000);
+        // Seeded once per profile: an init script that rewrites `tutorial` on every
+        // load would hide whether Skip persisted it.
+        await page.context().addInitScript(() => {
+            if (localStorage.getItem("e2eSeeded")) return;
+            localStorage.removeItem("tutorial");
+            localStorage.setItem("whatsNewSeen", "v9999.0.0");
+            localStorage.setItem("e2eSeeded", "true");
+        });
+        const created = new Set<string>();
+        const trackCreates = (target: Page) => target.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (request.method() === "POST" && pathname.startsWith("/api/graph/tutorial-social-")
+                && getQueryRequestParam(request, "query")?.includes("CREATE")) {
+                created.add(decodeURIComponent(pathname.split("/")[3]));
+            }
+        });
+        // Skip's cleanup starts with a graph-list read, so holding it keeps every
+        // DELETE from being sent until the tab is gone.
+        let leaving = false;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const held: Promise<void>[] = [];
+        await page.route("**/api/graph", route => {
+            if (!leaving || route.request().method() !== "GET") return route.fallback();
+            // The page is closed by then, so releasing the request may fail.
+            const pending = gate.then(() => route.continue()).catch(() => undefined);
+            held.push(pending);
+            return pending;
+        });
+        trackCreates(page);
+        const reopened = await page.context().newPage();
+        trackCreates(reopened);
+        try {
+            await page.goto(urls.graphUrl);
+            await new TutorialPanel(page).waitForStep("Welcome to FalkorDB Browser", 30000);
+            expect(await readOwnedTutorialGraphs(page)).toHaveLength(2);
+            expect(created.size).toBe(2);
+            leaving = true;
+            await page.getByTestId("skipTutorial").click();
+            await expect.poll(() => held.length).toBeGreaterThan(0);
+            await page.close();
+
+            await reopened.goto(urls.graphUrl);
+            await expect(reopened.getByTestId("selectGraph")).toBeVisible({ timeout: 30000 });
+            await expect(reopened.getByTestId("tutorialSpotlight")).toHaveCount(0);
+            expect(await reopened.evaluate(() => localStorage.getItem("tutorial"))).toBe("false");
+            await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => created.has(name)), { timeout: 30000 }).toBe(false);
+            expect(created.size).toBe(2);
+        } finally {
+            release();
+            await Promise.all(held);
+            // A live graph page polls graph info and can recreate a deleted graph.
+            await reopened.close();
+            for (const name of created) await apiCall.removeGraph(name, "admin");
         }
     });
 
