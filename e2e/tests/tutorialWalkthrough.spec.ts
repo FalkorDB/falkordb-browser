@@ -1215,6 +1215,34 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin Skip still cleans up and closes when the dismissal cannot be saved", async ({ page }) => {
+        test.setTimeout(90_000);
+        await page.context().addInitScript(() => {
+            if (localStorage.getItem("e2eSeeded")) return;
+            localStorage.removeItem("tutorial");
+            localStorage.setItem("whatsNewSeen", "v9999.0.0");
+            localStorage.setItem("e2eSeeded", "true");
+            const nativeSetItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function setItem(key: string, value: string) {
+                if (key === "tutorial") throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+                return nativeSetItem.call(this, key, value);
+            };
+        });
+        let names: string[] = [];
+        try {
+            await page.goto(urls.graphUrl);
+            await new TutorialPanel(page).waitForStep("Welcome to FalkorDB Browser", 30000);
+            names = await readOwnedTutorialGraphs(page);
+            expect(names).toHaveLength(2);
+            await page.getByTestId("skipTutorial").click();
+            await expect(page.getByTestId("tutorialSpotlight")).toHaveCount(0);
+            await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => names.includes(name)), { timeout: 30000 }).toBe(false);
+        } finally {
+            await page.close();
+            for (const name of names) await apiCall.removeGraph(name, "admin");
+        }
+    });
+
     test("@admin late tutorial background reads cannot recreate a deleted sample", async ({ page }) => {
         const name = `tutorial-social-demo-${getRandomString("late-read").replaceAll("_", "-")}`;
         await apiCall.runQuery(name, "CREATE (:Mine)");

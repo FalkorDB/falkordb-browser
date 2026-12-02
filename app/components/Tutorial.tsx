@@ -1872,7 +1872,12 @@ function Tutorial({ open, onClose, onLoadDemoGraphs, onCleanupDemoGraphs }: Tuto
         // Saved before cleanup: leaving mid-cleanup must not bring the tutorial back.
         // Replay clears this flag, so a later Replay still wins; the graphs that
         // were not deleted keep their ownership record and are reclaimed next visit.
-        localStorage.setItem("tutorial", "false");
+        try {
+            localStorage.setItem("tutorial", "false");
+        } catch (error) {
+            // Unwritable storage must not stop the cleanup below.
+            console.error("Could not save the tutorial dismissal", error);
+        }
         // Cleanup demo graphs before closing
         if (onCleanupDemoGraphs) {
             await onCleanupDemoGraphs();
