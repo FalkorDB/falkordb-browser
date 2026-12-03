@@ -19,7 +19,7 @@ Stack: TypeScript (strict), React 19, Next.js 16, Tailwind 4, Radix UI, `falkord
 
 | Path | What lives there |
 | --- | --- |
-| `app/` | Routes and UI. `app/providers.tsx` is the large global state provider; `app/api/**` are route handlers; `app/graph`, `app/settings`, `app/login`, `app/monitor`, `app/udf` are pages; `app/components` shared UI; `app/lib` server-side CSV storage helpers |
+| `app/` | Routes and UI. `app/providers.tsx` is the large global state provider; `app/api/**` are route handlers; `app/graph`, `app/settings`, `app/login`, `app/udf` are pages; `app/components` shared UI; `app/lib` server-side CSV storage helpers |
 | `lib/` | Framework-free logic (Cypher errors/suggestions/diagnostics, URL/tab state, connection storage, token storage, rate limiting, …) and `lib/falkordb-cypher/` (grammar tooling; `generated/` is ANTLR output — never hand-edit) |
 | `components/ui/` | shadcn-style primitives (excluded from lint) |
 | `proxy.ts`, `auth.ts` | Next.js proxy (CSP, rate limiting) and auth entry |
