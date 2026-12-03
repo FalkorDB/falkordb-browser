@@ -34,6 +34,7 @@ jobs:
           push: false
           tags: falkordb/falkordb-browser:daily-scan
           load: true
+          no-cache-filters: base,runner
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

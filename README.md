@@ -168,9 +168,13 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
 ### Testing
 
 * **Unit tests** (Node's built-in test runner, no extra tooling): `npm test`
-  Runs the `*.test.ts` suites under `app/` and `lib/`. Gated in CI by the **Build**
+  Runs the `*.test.ts` suites under `app/` and `lib/` and CI script tests. Gated in CI by the **Build**
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
+* **Docker security scans** build the image with a fresh Alpine package upgrade, even
+  when other build layers are cached. For local builds that need current security fixes,
+  use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
+  build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
   `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/clipboard.ts`, …).

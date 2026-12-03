@@ -175,8 +175,15 @@ jobs:
           push: false
           tags: falkordb/falkordb-browser:test
           load: true
+          # Refresh the upgrade and prevent cached runner layers restoring older packages.
+          no-cache-filters: base,runner
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Show installed Alpine package versions
+        run: |
+          docker run --rm --entrypoint /bin/sh falkordb/falkordb-browser:test -c \
+            'cat /etc/alpine-release; apk list --installed | grep -E "^(busybox|busybox-binsh|ssl_client|libcrypto3|libssl3)-[0-9]"'
 
       - name: Run Trivy vulnerability scanner
         id: trivy-scan
