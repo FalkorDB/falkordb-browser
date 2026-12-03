@@ -76,13 +76,13 @@ test("rejects an external callback target even when the response has the same pa
     assert.equal(getPasswordChangeSignOutTarget(target, target, "https://browser.example.test"), undefined);
 });
 
-test("never claims an ACL SAVE error proves changes stayed only in memory", () => {
-    for (const status of ["failed", "unknown"] satisfies AclSaveStatus[]) {
-        const warning = getPasswordChangePersistenceWarning(status);
-        assert.match(warning, /could not confirm/);
-        assert.doesNotMatch(warning, /only in memory/);
-    }
-
+test("distinguishes a rejected ACL save from an unknown outcome", () => {
+    const failed = getPasswordChangePersistenceWarning("failed");
+    const unknown = getPasswordChangePersistenceWarning("unknown");
+    assert.match(failed, /ACL SAVE failed/);
+    assert.doesNotMatch(failed, /only in memory/);
+    assert.match(unknown, /could not confirm/);
+    assert.doesNotMatch(unknown, /only in memory/);
     assert.equal(getPasswordChangePersistenceWarning("saved"), "");
 });
 

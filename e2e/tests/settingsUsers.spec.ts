@@ -179,7 +179,9 @@ test.describe('@Config Settings users tests', () => {
             const handoffReference = `opaque-${username}`;
             const persistenceWarning = aclSaveStatus === "saved"
                 ? ""
-                : "FalkorDB could not confirm whether the ACL changes were saved to disk; they may already be saved.";
+                : aclSaveStatus === "failed"
+                    ? "FalkorDB reported that ACL SAVE failed. Check the server logs and save the ACL configuration again."
+                    : "FalkorDB could not confirm whether the ACL changes were saved to disk; they may already be saved.";
             const settingsUsersPage = await browser.createNewPage(SettingsUsersPage);
             const page = await browser.getPage();
             const updates: unknown[] = [];

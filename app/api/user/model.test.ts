@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { ErrorReply } from "@redis/client";
+import { BlobError, SimpleError, SocketClosedUnexpectedlyError } from "@redis/client";
 import {
   getRoleWithKeys,
   extractKeysFromACL,
@@ -129,20 +129,25 @@ describe("persistAclAfterPasswordChange", () => {
     assert.equal(saves, 1);
   });
 
-  it("reports a Redis ACL SAVE error as an unknown outcome", async () => {
-    const error = new ErrorReply("ERR ACL file is unavailable");
-    let reported: unknown;
-    const status = await persistAclAfterPasswordChange(true, async () => { throw error; }, cause => { reported = cause; });
-    assert.equal(status, "unknown");
-    assert.equal(reported, error);
+  it("reports a database error reply as a failed ACL SAVE", async () => {
+    for (const error of [
+      new SimpleError("ERR This Redis instance is not configured to use an ACL file"),
+      new BlobError("ERR There was an error trying to save the ACLs"),
+    ]) {
+      let reported: unknown;
+      const status = await persistAclAfterPasswordChange(true, async () => { throw error; }, cause => { reported = cause; });
+      assert.equal(status, "failed");
+      assert.equal(reported, error);
+    }
   });
 
   it("reports a transport error as an unknown ACL SAVE outcome", async () => {
-    const error = new Error("Connection closed");
-    let reported: unknown;
-    const status = await persistAclAfterPasswordChange(true, async () => { throw error; }, cause => { reported = cause; });
-    assert.equal(status, "unknown");
-    assert.equal(reported, error);
+    for (const error of [new SocketClosedUnexpectedlyError(), new Error("Unexpected client error")]) {
+      let reported: unknown;
+      const status = await persistAclAfterPasswordChange(true, async () => { throw error; }, cause => { reported = cause; });
+      assert.equal(status, "unknown");
+      assert.equal(reported, error);
+    }
   });
 });
 

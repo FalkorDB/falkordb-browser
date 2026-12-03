@@ -23,9 +23,14 @@ export function getPasswordChangeSignOutTarget(
 }
 
 export function getPasswordChangePersistenceWarning(status: AclSaveStatus): string {
-    return status === "saved"
-        ? ""
-        : "FalkorDB could not confirm whether the ACL changes were saved to disk; they may already be saved.";
+    switch (status) {
+        case "saved":
+            return "";
+        case "failed":
+            return "FalkorDB reported that ACL SAVE failed. Check the server logs and save the ACL configuration again.";
+        case "unknown":
+            return "FalkorDB could not confirm whether the ACL changes were saved to disk; they may already be saved.";
+    }
 }
 
 export function writePasswordChangeNotice(storage: Pick<Storage, "setItem">, status: AclSaveStatus): void {

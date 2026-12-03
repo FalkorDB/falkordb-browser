@@ -12,7 +12,7 @@ The password change invalidates the password in the saved connection. A normal s
 
 ## Mechanism
 
-The self-password PATCH route rejects the literal `"undefined"` password sentinel, updates the ACL, and reports persistence as `saved`, `failed`, or `unknown`. It deletes the old credential record and closes the cached client after the change. Because a Redis error may follow a successful file rename, errors are treated as an unknown outcome and the UI does not claim the password is only in memory.
+The self-password PATCH route rejects the literal `"undefined"` password sentinel, updates the ACL, and reports the ACL SAVE result as `saved` on success, `failed` on a database error reply, or `unknown` when no result can be confirmed. It deletes the old credential record and closes the cached client after the change. The UI reports a failed save without claiming the password is only in memory.
 
 For reauthentication, the route stores the active connection's TLS material in a five-minute server-side handoff record and returns only its opaque reference in an HttpOnly cookie. The login URL carries only endpoint fields. Credentials authorization applies the handoff only on an exact host, port, username, and TLS match, and consumes it only after successful authentication; failed sign-in retains it for retry.
 
@@ -31,6 +31,6 @@ Unit tests cover password validation, ACL result classification, endpoint matchi
 
 ## Risks and deferred
 
-- ACL SAVE errors remain `unknown` unless the server can prove persistence failed.
+- A database error reply reports the ACL SAVE command as `failed`; connection and other unclassified errors remain `unknown`.
 - Expired handoff records remain unusable after five minutes and are cleaned up opportunistically; no background scheduler is added.
 - Passwords, TLS data, and handoff references must remain out of URLs and JavaScript-visible state.

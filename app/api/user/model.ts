@@ -1,3 +1,5 @@
+import { ErrorReply } from "@redis/client";
+
 export interface User {
   username: string;
   role: string;
@@ -109,7 +111,7 @@ export async function persistAclAfterPasswordChange(
     return "saved";
   } catch (error) {
     onError(error);
-    return "unknown";
+    return error instanceof ErrorReply ? "failed" : "unknown";
   }
 }
 
