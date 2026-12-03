@@ -173,7 +173,7 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
 * **Docker security scans** build the image with a fresh Alpine package upgrade, even
   when other build layers are cached. For local builds that need current security fixes,
-  use `docker build --no-cache-filter base -t falkordb-browser .`; an ordinary cached
+  use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
