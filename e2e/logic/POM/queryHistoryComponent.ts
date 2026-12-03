@@ -31,6 +31,15 @@ export default class QueryHistory extends GraphPage {
         return this.page.getByTestId(`queryHistory${query}Fav`);
     }
 
+    public get historyRows(): Locator {
+        return this.historyPanel.getByTestId("queryList").locator(":scope > li");
+    }
+
+    /** The favorite star of the row at `index` in the rendered history list. */
+    public historyRowFavButton(index: number): Locator {
+        return this.historyRows.nth(index).locator('[data-testid$="Fav"]');
+    }
+
     public get historyFavFilter(): Locator {
         return this.historyPanel.getByTestId("queryHistoryFavFilter");
     }

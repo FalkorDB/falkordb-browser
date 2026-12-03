@@ -198,6 +198,22 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("manageGraphs");
   }
 
+  public get graphListRows(): Locator {
+    return this.page.getByTestId("queryList").locator(":scope > li");
+  }
+
+  public get graphListPageButton(): (pageNumber: number) => Locator {
+    return (pageNumber: number) => this.page.getByRole("button", { name: `Page ${pageNumber}`, exact: true });
+  }
+
+  async useAlphabeticalGraphOrder(): Promise<void> {
+    await this.page.addInitScript(() => localStorage.setItem("graphsSortOrder", "a-z"));
+  }
+
+  async pressKey(key: string): Promise<void> {
+    await this.page.keyboard.press(key);
+  }
+
   public get manageContent(): Locator {
     return this.page.getByTestId("manageContent");
   }

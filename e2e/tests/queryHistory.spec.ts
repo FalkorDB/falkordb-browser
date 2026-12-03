@@ -445,6 +445,39 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
+    test(`@admin Tab reaches the row favorite stars after the rows and Shift+Tab returns to the last row`, async () => {
+        const graphName = getRandomString('queryhistory');
+        await apicalls.addGraph(graphName);
+        await withGraphCleanup(apicalls, [graphName], async () => {
+            const tag = getRandomString('tabfav');
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            await graph.runQueries([`RETURN '${tag}-a'`, `RETURN '${tag}-b'`]);
+            await graph.clickQueryHistoryButton();
+            await graph.insertSearchQueryInput(tag);
+            await expect(graph.historyRows).toHaveCount(2);
+            const highlighted = /(?:^| )border-foreground(?: |$)/;
+
+            await expect(graph.historyRows.nth(0)).toHaveClass(highlighted);
+            await graph.pressKey("Tab");
+            await expect(graph.historyRows.nth(1)).toHaveClass(highlighted);
+            await graph.pressKey("Tab");
+            await expect(graph.historyRowFavButton(0)).toBeFocused();
+            await graph.pressKey("Tab");
+            await expect(graph.historyRowFavButton(1)).toBeFocused();
+
+            await graph.pressKey("Shift+Tab");
+            await expect(graph.historyRowFavButton(0)).toBeFocused();
+            await graph.pressKey("Shift+Tab");
+            await expect(graph.historySearchInput).toBeFocused();
+            await expect(graph.historyRows.nth(1)).toHaveClass(highlighted);
+            await graph.pressKey("Shift+Tab");
+            await expect(graph.historySearchInput).toBeFocused();
+            await expect(graph.historyRows.nth(0)).toHaveClass(highlighted);
+        });
+    });
+
     test(`@admin favorite filter shows only favorites and clearing the selected favorite removes the star`, async () => {
         const graphName = getRandomString('queryhistory');
         await apicalls.addGraph(graphName);
