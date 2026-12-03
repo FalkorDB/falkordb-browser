@@ -816,6 +816,7 @@ jobs:
           push: false
           load: true
           tags: falkordb-browser:smoke
+          no-cache-filters: base
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Start FalkorDB core container
@@ -856,6 +857,7 @@ jobs:
           push: false
           load: true
           tags: falkordb-browser:coverage
+          no-cache-filters: base
           cache-from: type=gha
       - name: Start coverage-only browser container
         id: docker-coverage

@@ -175,6 +175,8 @@ jobs:
           push: false
           tags: falkordb/falkordb-browser:test
           load: true
+          # Re-run the base stage's apk upgrade even when the image cache is warm.
+          no-cache-filters: base
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
