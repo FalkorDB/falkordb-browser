@@ -48,7 +48,10 @@ export function buildFalkorDBConnection(user: {
     const auth = user.username && user.password
         ? `${encodeURIComponent(user.username)}:${encodeURIComponent(user.password)}@`
         : "";
-    return `${protocol}${auth}${user.host}:${user.port}`;
+    const host = user.host.includes(":") && !user.host.startsWith("[")
+        ? `[${user.host}]`
+        : user.host;
+    return `${protocol}${auth}${host}:${user.port}`;
 }
 
 function normalizeOrigin(origin: string): string | null {
