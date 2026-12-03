@@ -74,8 +74,12 @@ export default class SettingsBrowserPage extends BasePage {
     return this.page.getByTestId("modelSearch");
   }
 
-  private getModelButton(modelName: string): Locator {
+  getModelButton(modelName: string): Locator {
     return this.page.getByTestId(`selectModel${modelName}`);
+  }
+
+  modelCategory(category: string): Locator {
+    return this.page.getByTestId(`categoryToggle${category}`);
   }
 
   async expectModelAbsent(modelName: string): Promise<void> {
@@ -104,6 +108,14 @@ export default class SettingsBrowserPage extends BasePage {
   // Toast
   public get errorToastDescription(): Locator {
     return this.page.getByTestId("toast-destructive").getByTestId("toast-description");
+  }
+
+  get unsavedSettingsToast(): Locator {
+    return this.page.getByTestId("toast").filter({ hasText: "Your changes will not be saved." });
+  }
+
+  async leaveUnsavedSettings(save: boolean): Promise<void> {
+    await this.unsavedSettingsToast.getByRole("button", { name: save ? "Leave & Save" : "Leave", exact: true }).click();
   }
 
   // Wait for Interactive Methods

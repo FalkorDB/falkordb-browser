@@ -80,6 +80,61 @@ test.describe("Create element panel Tests", () => {
     expect(data[0].n.properties).toEqual({ active: true });
   });
 
+  test(`@admin reject empty and duplicate node labels without losing the draft`, async () => {
+    const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
+    await graph.openNodePanel();
+
+    await graph.openAddLabel();
+    await graph.submitLabel("");
+    await expect(graph.errorDescription).toHaveText("Label cannot be empty");
+    await expect(graph.labelInput).toBeVisible();
+    await expect(graph.labelInput).toHaveValue("");
+    await graph.submitLabel("Person");
+    await expect(graph.label("Person")).toBeVisible();
+
+    await graph.label("Person").hover();
+    await graph.openAddLabel();
+    await graph.submitLabel("Person");
+    await expect(graph.errorDescription).toHaveText("Label already exists");
+    await expect(graph.labelInput).toHaveValue("Person");
+    await expect(graph.label("Person")).toHaveCount(1);
+    await graph.submitLabel("Employee");
+    await expect(graph.label("Employee")).toBeVisible();
+
+    await graph.clickCreate();
+    await expect(graph.panel).toBeHidden();
+    const { data } = await apicalls.runQuery(graphName, "MATCH (n:Person:Employee) RETURN n");
+    expect(data).toHaveLength(1);
+    expect(data[0].n.labels.sort()).toEqual(["Employee", "Person"]);
+  });
+
+  test(`@admin expand and collapse a long draft attribute before creating a node`, async () => {
+    const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
+    const longValue = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+    await graph.openNodePanel();
+    await graph.addAttribute("body", longValue);
+
+    const toggle = graph.attributeValueToggle("body");
+    await expect(toggle).toHaveText("Show more");
+    const collapsedHeight = await graph.attributeValueHeight("body");
+    await graph.clickAttributeValueToggle("body");
+    await expect(toggle).toHaveText("Show less");
+    await expect.poll(() => graph.attributeValueHeight("body")).toBeGreaterThan(collapsedHeight * 2);
+
+    await graph.pressAttributeValueToggle("body", "Enter");
+    await expect(toggle).toHaveText("Show more");
+    await expect.poll(() => graph.attributeValueHeight("body")).toBe(collapsedHeight);
+    await graph.pressAttributeValueToggle("body", "Space");
+    await expect(toggle).toHaveText("Show less");
+    await expect.poll(() => graph.attributeValueHeight("body")).toBeGreaterThan(collapsedHeight * 2);
+
+    await graph.clickCreate();
+    await expect(graph.panel).toBeHidden();
+    const { data } = await apicalls.runQuery(graphName, "MATCH (n) WHERE n.body IS NOT NULL RETURN n.body AS body");
+    expect(data).toHaveLength(1);
+    expect(data[0].body).toBe(longValue);
+  });
+
   test(`@readwrite empty or duplicate attribute keys are rejected`, async () => {
     const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
     await graph.openNodePanel();

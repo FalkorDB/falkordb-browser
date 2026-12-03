@@ -174,6 +174,36 @@ test.describe("Tutorial", () => {
         expect(demoRequests).toEqual([]);
     });
 
+    test("@admin tutorial query example can be copied and reports clipboard errors", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "true");
+            Object.defineProperty(navigator, "clipboard", {
+                configurable: true,
+                value: {
+                    writeText: async (text: string) => {
+                        if (sessionStorage.getItem("rejectTutorialCopy")) throw new Error("Clipboard unavailable");
+                        sessionStorage.setItem("copiedTutorialCode", text);
+                    },
+                },
+            });
+        });
+        await page.goto(urls.graphUrl);
+        await expect(tutorial.stepHeading).toHaveText("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(2);
+        await expect(tutorial.stepHeading).toHaveText("Query Editor");
+        await tutorial.codeCopyButton.click();
+        await expect(tutorial.toast).toContainText("Code copied to clipboard!");
+        expect(await page.evaluate(() => sessionStorage.getItem("copiedTutorialCode")))
+            .toBe("MATCH p=()-[r:KNOWS]-() WHERE r.since > 2018 RETURN p");
+
+        await page.evaluate(() => sessionStorage.setItem("rejectTutorialCopy", "true"));
+        await tutorial.codeCopyButton.click();
+        await expect(tutorial.errorToast).toContainText("Failed to copy code");
+        await tutorial.skip();
+    });
+
     test("@admin re-opening the tutorial does not duplicate the demo data", async () => {
         test.setTimeout(120_000);
 
@@ -436,6 +466,25 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin tutorial canvas forwards wheel zoom without advancing", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(2);
+        await tutorial.waitForStep("Query Editor");
+        await tutorial.waitForTargetOverlay();
+        await tutorial.clickTutorialTarget('[data-testid="editorRun"]');
+        await tutorial.waitForStep("Graph Visualization");
+        await tutorial.waitForCanvasAnimationToEnd();
+        const before = (await tutorial.getCanvasScaling()).scaleX;
+        await tutorial.scrollTutorialCanvas(-200);
+        await expect.poll(async () => (await tutorial.getCanvasScaling()).scaleX).toBeGreaterThan(before);
+        await expect.poll(() => tutorial.getStepTitle()).toBe("Graph Visualization");
+        await tutorial.skip();
+    });
+
     test("@admin a new tutorial heartbeat does not renew failed samples without Web Locks", async () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
@@ -501,6 +550,33 @@ test.describe("Tutorial", () => {
                 expect(message).toMatch(/deleted|empty key/);
             }
         }
+    });
+
+    test("@admin graph styling track selects its demo graph and clears prior results", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+
+        await tutorial.selectTrack(4);
+        await tutorial.waitForStep("Graph Tabs");
+        const demoGraph = await tutorial.getSelectedGraphName();
+        expect(demoGraph).not.toBe("Select Graph");
+        await expect(tutorial.layoutControl).toContainText("Radial");
+
+        await tutorial.selectTrack(1);
+        await tutorial.waitForStep("Graph Info Panel");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
+        await expect(tutorial.layoutControl).toHaveCount(0);
+
+        await tutorial.selectTrack(0);
+        await tutorial.waitForStep("Select a Graph");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.selectTrack(1);
+        await tutorial.waitForStep("Graph Info Panel");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
+        await tutorial.skip();
     });
 
     test("@admin returning to a recovered connection waits for its new cleanup activation", async () => {
@@ -634,6 +710,26 @@ test.describe("Tutorial", () => {
             release();
             await Promise.all(pending);
         }
+    });
+
+    test("@admin a late tutorial target replaces the fallback Next button", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        const restore = await tutorial.temporarilyRemoveGraphSelector();
+        try {
+            await tutorial.selectTrack(0);
+            await tutorial.waitForStep("Select a Graph");
+            await expect(tutorial.nextStepButton).toBeEnabled();
+        } finally {
+            await restore();
+        }
+        await expect(tutorial.nextStepButton).toHaveCount(0);
+        await tutorial.clickTutorialTarget('[data-testid="selectGraph"]');
+        await tutorial.waitForStep("Manage Graphs");
+        await tutorial.skip();
     });
 
     test("@admin ordinary browsing without ownership does not wait for failed discovery", async () => {
@@ -2069,6 +2165,34 @@ test.describe("Tutorial", () => {
             localStorage.getItem("tutorial")
         );
         expect(tutorialFlag).toBe("false");
+    });
+
+    test("@admin tutorial track shortcuts restore the required graph view", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+
+        await tutorial.selectTrack(2);
+        await tutorial.waitForStep("Query Editor");
+        await expect(tutorial.graphTab).toHaveAttribute("data-state", "active");
+        await expect.poll(() => tutorial.renderedRelationships()).toEqual(["KNOWS"]);
+
+        await tutorial.selectTrack(3);
+        await tutorial.waitForStep("Graph View");
+        await expect(tutorial.schemaView).toBeVisible();
+
+        await tutorial.selectTrack(4);
+        await tutorial.waitForStep("Graph Tabs");
+        await expect(tutorial.graphTab).toHaveAttribute("data-state", "active");
+        await expect(tutorial.layoutControl).toContainText("Radial");
+        await expect.poll(() => tutorial.renderedRelationships()).toEqual(["MANAGES"]);
+
+        await tutorial.selectTrack(0);
+        await tutorial.waitForStep("Select a Graph");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.skip();
     });
 
     test("@admin validate that clicking away doesn't dismiss the tutorial", async () => {
