@@ -224,6 +224,34 @@ test.describe("Graph Tests", () => {
     }
   });
 
+  test(`@admin Opening the selector stays open when its refresh auto-selects the only remaining graph`, async () => {
+    const graphNames = [getRandomString("autoSelectOpen"), getRandomString("autoSelectOpen")];
+    try {
+      // Two graphs at load, so nothing is auto-selected before the selector opens.
+      await Promise.all(graphNames.map((name) => apiCall.addGraph(name)));
+      const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+      const page = await browser.getPage();
+      expect(await graph.getSelectedGraphName()).toBe("Select Graph");
+
+      // The server now reports a single graph (as when another client deleted
+      // the rest), so the refresh made by opening the selector auto-selects it.
+      await page.route("**/api/graph", async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        await route.fulfill({ json: { opts: [graphNames[0]] } });
+      });
+      await graph.clickSelect();
+      await expect.poll(() => graph.getSelectedGraphName()).toBe(graphNames[0]);
+      await expect(graph.manage).toBeVisible();
+      await graph.clickManage();
+      await expect(graph.manageTableHeader("Name")).toBeVisible();
+    } finally {
+      await Promise.all(graphNames.map((name) => apiCall.removeGraph(name, "admin")));
+    }
+  });
+
   test(`@admin Change the graphs order -> verify the select list is rendered in that order`, async () => {
     // A shared suffix so the list can be narrowed to these graphs regardless of
     // what else lives on the server.

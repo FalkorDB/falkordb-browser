@@ -114,8 +114,15 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
 
     const { size: manageSize, onResize: onManageResize } = useResizableSize("manageGraphs-size", 750, 493, 400, 300);
 
+    // A refresh can auto-select the only remaining graph while the list is open
+    // (opening it refreshes); that selection was not the user's, so it must not
+    // close the list they just opened.
+    const autoSelectedRef = useRef<string | null>(null);
+
     useEffect(() => {
-        setOpen(false);
+        const autoSelected = autoSelectedRef.current === selectedValue;
+        autoSelectedRef.current = null;
+        if (!autoSelected) setOpen(false);
     }, [selectedValue]);
 
     // GRAPH.LIST carries no creation time, so the chronological orders go by
@@ -185,7 +192,10 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
         if (!unchanged) setOptions(res.opts);
         // Even an unchanged list confirms the graphs after a failed first list.
         markGraphNamesKnown();
-        if (res.autoSelect) setSelectedValue(res.autoSelect);
+        if (res.autoSelect) {
+            autoSelectedRef.current = res.autoSelect;
+            setSelectedValue(res.autoSelect);
+        }
     }, [toast, setIndicator, indicator, setSelectedValue, setOptions, refreshOffloadedGraphs, markGraphNamesKnown]);
 
     const loadMemory = useCallback((opt: string) =>
