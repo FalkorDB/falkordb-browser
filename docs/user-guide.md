@@ -156,6 +156,13 @@ the 60-second fallback.
 Successful database configuration edits offer **Undo**, which restores the immediately
 preceding value, including zero. Load-time configuration values remain read-only.
 
+## Browser settings
+
+**Store latest interactions** accepts whole numbers from 5 to 10. If it is invalid,
+saving shows an error and nothing is saved. Choosing **Leave & Save** when leaving
+with Escape or switching settings tabs keeps you on Browser settings with your
+unsaved changes intact.
+
 ## Personal access tokens
 
 Custom expiration dates use the selected local calendar day, ending at

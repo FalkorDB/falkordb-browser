@@ -35,6 +35,7 @@ import GraphInfoProvider, { type GraphInfoPendingUpdates, type GraphInfoSync } f
 import { GRAPH_OFFLOAD_VERSION_THRESHOLD, MEMORY_USAGE_VERSION_THRESHOLD } from "./utils";
 import ProviderLayout from "./components/ProviderLayout";
 import { DemoLoadOutcome } from "./components/Tutorial";
+import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES } from "@/lib/maxSavedMessages";
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
@@ -802,7 +803,16 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
-    saveSettings: async () => {
+    saveSettings: () => {
+      if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
+        toast({
+          title: "Invalid Input",
+          description: `Please set 'Store latest interactions' between ${MIN_SAVED_MESSAGES} and ${MAX_SAVED_MESSAGES}.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+
       // Save settings to local storage
       localStorage.setItem("runDefaultQuery", newRunDefaultQuery.toString());
       localStorage.setItem("timeout", newTimeout.toString());
@@ -859,6 +869,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         title: "Settings saved",
         description: "Your settings have been saved.",
       });
+      return true;
     },
     resetSettings: () => {
       setNewRunDefaultQuery(runDefaultQuery);

@@ -2,6 +2,7 @@ import { expect, test } from "../infra/coverage";
 import configuredUrls from "../config/urls.json";
 import HeaderComponent from "../logic/POM/headerComponent";
 import SettingsBrowserPage from "../logic/POM/settingsBrowserPage";
+import SettingsTabsPage from "../logic/POM/settingsTabsPage";
 
 const baseUrl = process.env.E2E_BASE_URL ?? configuredUrls.localHost;
 
@@ -30,3 +31,47 @@ for (const save of [false, true]) {
         await expect.poll(() => settings.getShowPropertyKeyPrefixState()).toBe(save ? !original : original);
     });
 }
+
+test.describe("@admin Leave & Save with an invalid 'Store latest interactions' value", () => {
+    test.beforeEach(async ({ page }) => {
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "false");
+            localStorage.setItem("whatsNewSeen", "v9999.0.0");
+        });
+        await page.goto(`${baseUrl}/graph`);
+        await new HeaderComponent(page).clickOnSettingsBtn();
+    });
+
+    test("Escape stays on settings and keeps the other unsaved changes", async ({ page }) => {
+        const settings = new SettingsBrowserPage(page);
+        await settings.expandUserExperienceSection();
+        const original = await settings.getShowPropertyKeyPrefixState();
+        await settings.clickShowPropertyKeyPrefixSwitch();
+        await settings.expandChatSection();
+        await settings.fillMaxSavedMessages(3);
+
+        await page.keyboard.press("Escape");
+        await settings.leaveUnsavedSettings(true);
+
+        await expect(settings.invalidMaxSavedMessagesToast).toBeVisible();
+        await expect(page).toHaveURL(/\/settings/);
+        await expect.poll(() => settings.getShowPropertyKeyPrefixState()).toBe(!original);
+        expect(await settings.getMaxSavedMessagesValue()).toBe("3");
+        expect(await page.evaluate(() => localStorage.getItem("showPropertyKeyPrefix"))).not.toBe(String(!original));
+    });
+
+    test("switching tabs stays on Browser and does not store the invalid value", async ({ page }) => {
+        const settings = new SettingsBrowserPage(page);
+        const tabs = new SettingsTabsPage(page);
+        await settings.expandChatSection();
+        await settings.fillMaxSavedMessages(3);
+
+        await tabs.clickConfigurationsTab();
+        await settings.leaveUnsavedSettings(true);
+
+        await expect(settings.invalidMaxSavedMessagesToast).toBeVisible();
+        expect(await tabs.getCurrentTabText()).toBe("> Browser");
+        expect(await settings.getMaxSavedMessagesValue()).toBe("3");
+        expect(await page.evaluate(() => localStorage.getItem("maxSavedMessages"))).not.toBe("3");
+    });
+});

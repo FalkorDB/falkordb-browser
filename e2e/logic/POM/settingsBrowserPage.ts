@@ -114,6 +114,10 @@ export default class SettingsBrowserPage extends BasePage {
     return this.page.getByTestId("toast").filter({ hasText: "Your changes will not be saved." });
   }
 
+  get invalidMaxSavedMessagesToast(): Locator {
+    return this.page.getByTestId("toast-destructive").filter({ hasText: "'Store latest interactions' between 5 and 10" });
+  }
+
   async leaveUnsavedSettings(save: boolean): Promise<void> {
     await this.unsavedSettingsToast.getByRole("button", { name: save ? "Leave & Save" : "Leave", exact: true }).click();
   }
