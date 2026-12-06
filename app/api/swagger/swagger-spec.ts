@@ -3083,7 +3083,7 @@ const swaggerSpec = {
                         aclSaveStatus: {
                           type: "string",
                           enum: ["saved", "failed", "unknown"],
-                          description: "When reauthentication is required, reports the ACL SAVE result: saved on success, failed on a database error reply, or unknown when the outcome could not be confirmed"
+                          description: "When reauthentication is required, reports the ACL SAVE result: saved on success, failed on a database error reply, or unknown when the outcome could not be confirmed and the server may have completed the save"
                         },
                         reauthenticationConnection: {
                           type: "object",

@@ -86,6 +86,18 @@ test("distinguishes a rejected ACL save from an unknown outcome", () => {
     assert.equal(getPasswordChangePersistenceWarning("saved"), "");
 });
 
+test("warns and preserves an unknown notice for malformed API statuses", (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    for (const json of ["{}", '{"aclSaveStatus":"future-status"}']) {
+        const response: { aclSaveStatus: AclSaveStatus } = JSON.parse(json);
+        const storage = new MemoryStorage();
+        assert.match(getPasswordChangePersistenceWarning(response.aclSaveStatus), /could not confirm/);
+        writePasswordChangeNotice(storage, response.aclSaveStatus);
+        assert.equal(consumePasswordChangeNotice(storage), "unknown");
+    }
+    assert.equal(errors.mock.callCount(), 2);
+});
+
 test("keeps the password reauthentication target for manual logout without allowing external redirects", () => {
     const storage = new MemoryStorage();
     const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";

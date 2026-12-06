@@ -244,6 +244,9 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   `:latest` to surface drift early without blocking pull requests.
 * **Lint**: `npm run lint`
 * **End-to-end tests** (Playwright): `npm run test:e2e`
+  The TLS reauthentication test requires a dedicated application server whose output is
+  captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
+  with `--workers=1`; it checks the server-side cause of rejected TLS credentials.
   The Firefox settings project depends on the Chromium settings project because both
   mutate server-wide configuration. Selecting Firefox also runs Chromium first; do not
   bypass this dependency when both projects share a server.

@@ -580,6 +580,7 @@ jobs:
       - name: Run TLS tests
         env:
           SKIP_SERVER_IDENTITY_CHECK: "true"
+          E2E_AUTH_SERVER_LOG: nextjs.log
         run: |
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
           NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" npm start > nextjs.log 2>&1 &

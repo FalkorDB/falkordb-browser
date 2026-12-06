@@ -28,12 +28,16 @@ export function getPasswordChangePersistenceWarning(status: AclSaveStatus): stri
             return "";
         case "failed":
             return "FalkorDB reported that ACL SAVE failed. Check the server logs and save the ACL configuration again.";
-        case "unknown":
+        default:
             return "FalkorDB could not confirm whether the ACL changes were saved to disk; they may already be saved.";
     }
 }
 
 export function writePasswordChangeNotice(storage: Pick<Storage, "setItem">, status: AclSaveStatus): void {
+    if (status !== "saved" && status !== "failed" && status !== "unknown") {
+        console.error("Invalid password-change notice; treating the ACL save outcome as unknown.");
+        status = "unknown";
+    }
     storage.setItem(PASSWORD_CHANGE_NOTICE_KEY, status);
 }
 

@@ -1,5 +1,5 @@
 import test, { expect } from "@playwright/test";
-import { readFile, writeFile } from 'fs/promises';
+import { open, readFile, stat, writeFile } from 'fs/promises';
 import path from 'path';
 import { createClient } from "@redis/client";
 import urls from '../config/urls.json';
@@ -463,8 +463,11 @@ test.describe(`@tls TLS Login tests`, () => {
         expect(urlPath(login.getCurrentURL())).not.toBe(urlPath(urls.graphUrl));
     });
 
-    test(`reuses saved client TLS material after a password change`, async ({ playwright }) => {
+    test(`reuses saved client TLS material after a password change`, async ({ playwright }, testInfo) => {
         const origin = new URL(urls.loginUrl).origin;
+        const serverLog = process.env.E2E_AUTH_SERVER_LOG;
+        if (!serverLog) throw new Error("E2E_AUTH_SERVER_LOG must name the dedicated application server log");
+        if (testInfo.config.workers !== 1) throw new Error("The TLS reauthentication test requires --workers=1");
         const username = `reauth_${crypto.randomUUID().replaceAll("-", "")}`;
         const initialPassword = `Initial!${crypto.randomUUID()}`;
         const endpoint = { host: "localhost", port: 6381, username, tls: true };
@@ -520,6 +523,26 @@ test.describe(`@tls TLS Login tests`, () => {
             return clients.filter(client => client.user === username).length;
         };
 
+        const expectTlsFailure = async (
+            tlsMaterial: { ca?: string; cert?: string; key?: string } | undefined,
+            expectedError: RegExp,
+        ) => {
+            const offset = (await stat(serverLog)).size;
+            expect((await signIn(password, false, endpoint, tlsMaterial))?.user).toBeUndefined();
+            await expect.poll(async () => {
+                const file = await open(serverLog, "r");
+                try {
+                    const size = (await file.stat()).size;
+                    const buffer = Buffer.alloc(Math.max(0, size - offset));
+                    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
+                    return buffer.subarray(0, bytesRead).toString("utf8").split("\n")
+                        .find(line => line.startsWith("FalkorDB Client Connect Error")) ?? "";
+                } finally {
+                    await file.close();
+                }
+            }).toMatch(expectedError);
+        };
+
         let testError: unknown;
         try {
             await test.step("establish the temporary user's mTLS connection", async () => {
@@ -572,12 +595,12 @@ test.describe(`@tls TLS Login tests`, () => {
                 return handoffCookie.value;
             });
 
-            await test.step("honor replacement TLS files and reject an incomplete client pair", async () => {
+            await test.step("reject invalid replacement TLS files and incomplete client credentials", async () => {
                 const invalidMaterial = Buffer.from("invalid certificate material").toString("base64");
-                expect((await signIn(password, false, endpoint, { ca: invalidMaterial }))?.user).toBeUndefined();
-                expect((await signIn(password, false, endpoint, { cert: invalidMaterial, key: invalidMaterial }))?.user).toBeUndefined();
-                expect((await signIn(password, false, endpoint, { cert }))?.user).toBeUndefined();
-                expect((await signIn(password, false, endpoint, { key }))?.user).toBeUndefined();
+                await expectTlsFailure({ ca: invalidMaterial }, /self-signed certificate|unable to (?:get|verify)/i);
+                await expectTlsFailure({ cert: invalidMaterial, key: invalidMaterial }, /PEM routines.*no start line/i);
+                await expectTlsFailure({ cert }, /Client certificate and client key must be provided together/);
+                await expectTlsFailure({ key }, /Client certificate and client key must be provided together/);
                 expect((await request.storageState()).cookies.some(
                     cookie => cookie.name === REAUTHENTICATION_HANDOFF_COOKIE && cookie.value === handoffCookieValue,
                 )).toBe(true);
