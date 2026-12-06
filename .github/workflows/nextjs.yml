@@ -175,6 +175,8 @@ jobs:
           push: false
           tags: falkordb/falkordb-browser:test
           load: true
+          # Re-run the Alpine package upgrade; a cached layer can restore vulnerable packages.
+          no-cache-filters: base,runner
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
