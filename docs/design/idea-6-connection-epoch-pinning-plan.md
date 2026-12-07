@@ -28,6 +28,13 @@ control when restoration may finish.
 The delayed-discovery and create-dialog scenarios in `e2e/tests/graphTabs.spec.ts`
 cover this bootstrap window as well as loss of readiness during restoration.
 
+Overlapping session discovery may pin the same connection more than once. A pin
+owned by the same connection ID, epoch, and switch ticket preserves the pending
+bootstrap marker and does not invalidate graph reads. A changed owner still
+invalidates them, and a failed pin releases only its own discovery ownership.
+The repeated-bootstrap scenario in `e2e/tests/graphOperationRace.spec.ts` covers
+the graph-list race.
+
 `lib/utils.ts`
 - `_activeConnectionId` — injected as `X-Connection-Id` by `securedFetch`, `uploadFileWithProgress`,
   `getSSEGraphResult`, `getMetaStats`, `getMemoryUsage`. A request **snapshots** it **synchronously

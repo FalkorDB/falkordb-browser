@@ -247,6 +247,47 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   The TLS reauthentication test requires a dedicated application server whose output is
   captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
   with `--workers=1`; it checks the server-side cause of rejected TLS credentials.
+  It also requires a disposable strict-mTLS FalkorDB on port 6381 using the CA and client
+  certificates in `tls/`. This port is also used by the ACL-persistence fixture below, so
+  run the fixtures separately. Use a disposable checkout without an existing `tls/`
+  directory or `redis-mtls.conf`, and check ports 6381 and 3000 are free before starting.
+  To create the certificates and server as CI does:
+  ```bash
+  mkdir -p tls
+  docker run --rm -d --name falkordb-tls-certs -e TLS=1 \
+    -v "$PWD/tls:/var/lib/falkordb/tls" falkordb/falkordb:v4.18.10
+  # Wait for "Ready to accept connections tls" in `docker logs falkordb-tls-certs`.
+  docker stop falkordb-tls-certs
+  sudo chown -R "$(id -u):$(id -g)" tls
+  cat > redis-mtls.conf <<'EOF'
+  protected-mode no
+  tls-port 6379
+  port 0
+  tls-cert-file /var/lib/falkordb/tls/redis.crt
+  tls-key-file /var/lib/falkordb/tls/redis.key
+  tls-ca-cert-file /var/lib/falkordb/tls/ca.crt
+  tls-auth-clients yes
+  EOF
+  docker run -d --rm --name falkordb-mtls -p 127.0.0.1:6381:6379 \
+    -v "$PWD/redis-mtls.conf:/var/lib/falkordb/data/redis.conf" \
+    -v "$PWD/tls:/var/lib/falkordb/tls" \
+    -e REDIS_ARGS=/var/lib/falkordb/data/redis.conf falkordb/falkordb:v4.18.10
+  ```
+  Wait for the server to accept TLS connections, build the app with `npm run build`, then
+  start a dedicated app with the usual local authentication configuration and run the
+  reauthentication test:
+  ```bash
+  SKIP_SERVER_IDENTITY_CHECK=true ./node_modules/.bin/next start > nextjs.log 2>&1 &
+  app_pid=$!
+  # Wait for the app on localhost:3000 before running Playwright.
+  E2E_AUTH_SERVER_LOG="$PWD/nextjs.log" SKIP_SERVER_IDENTITY_CHECK=true \
+    npx playwright test --workers=1 --project="[TLS - Chromium]" --project="[TLS - Firefox]" \
+    -g "reuses saved client TLS material after a password change"
+  kill "$app_pid"
+  docker stop falkordb-mtls
+  ```
+  Disable the server identity check only for this disposable test fixture. The TLS keys
+  are private; do not commit them.
   The Firefox settings project depends on the Chromium settings project because both
   mutate server-wide configuration. Selecting Firefox also runs Chromium first; do not
   bypass this dependency when both projects share a server.
