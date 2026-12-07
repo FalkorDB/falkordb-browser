@@ -1,4 +1,3 @@
-/* eslint-disable no-await-in-loop */
 import { Locator, expect } from "@playwright/test";
 import BasePage from "@/e2e/infra/ui/basePage";
 import {
@@ -1017,6 +1016,14 @@ export default class SettingsBrowserPage extends BasePage {
   async addCaptionKey(key: string): Promise<void> {
     await this.captionKeyInput.fill(key);
     await this.addCaptionKeyBtn.click();
+  }
+
+  captionExactMatchSwitch(key: string): Locator {
+    return this.page.getByRole("switch", { name: `Toggle exact match for ${key}` });
+  }
+
+  get emptyCaptionKeysMessage(): Locator {
+    return this.page.getByText("No caption keys added. Add keys to display them on the nodes.");
   }
 
   async getCaptionKeys(): Promise<string[]> {
