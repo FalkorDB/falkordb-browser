@@ -114,11 +114,22 @@ jobs:
         run: |
           # Semver-compatible fixes only; breaking upgrades are left to review.
           npm audit fix --package-lock-only --ignore-scripts || true
+          npm audit --package-lock-only --audit-level=high --omit=dev > audit.txt 2>&1 || true
+          # Keep the whole report; cut only if it would overflow the PR body
+          # (65,536 chars), and say so explicitly.
+          MAX=50000
           {
             echo 'remaining<<AUDIT_EOF'
-            npm audit --package-lock-only --audit-level=high --omit=dev 2>&1 | tail -n 40 || true
+            if [ "$(wc -c < audit.txt)" -gt "$MAX" ]; then
+              head -c "$MAX" audit.txt
+              echo
+              echo "... [truncated: report is $(wc -l < audit.txt) lines; run 'npm audit --omit=dev' on this branch for the full list]"
+            else
+              cat audit.txt
+            fi
             echo 'AUDIT_EOF'
           } >> "$GITHUB_OUTPUT"
+          rm -f audit.txt
 
       - name: Refresh Node base image digest
         run: |
