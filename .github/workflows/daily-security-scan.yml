@@ -132,6 +132,7 @@ jobs:
           rm -f audit.txt
 
       - name: Refresh Node base image digest
+        id: base-image
         run: |
           # OS-level findings are usually fixed by rebuilding the base image.
           # Re-pin node:<tag> in the Dockerfile to its current digest.
@@ -141,10 +142,18 @@ jobs:
             exit 0
           fi
           TAG=${IMAGE%@*}
-          DIGEST=$(docker buildx imagetools inspect "$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
-          if [ -n "$DIGEST" ]; then
-            sed -i "s|${IMAGE}|${TAG}@${DIGEST}|g" Dockerfile
+          # A failed lookup must not pass silently, but it shouldn't block the
+          # npm fixes either: warn on the run and note it in the PR body.
+          if ! RAW=$(docker buildx imagetools inspect "$TAG" --format '{{json .Manifest.Digest}}'); then
+            RAW=""
           fi
+          DIGEST=$(printf '%s' "$RAW" | tr -d '"')
+          if ! printf '%s' "$DIGEST" | grep -qE '^sha256:[0-9a-f]{64}$'; then
+            echo "::warning title=Base image not refreshed::Could not resolve a digest for ${TAG}; the Dockerfile keeps its current pin."
+            echo "note=**Warning:** the \`${TAG}\` digest lookup failed, so the base image was **not** refreshed. Re-pin it by hand." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sed -i "s|${IMAGE}|${TAG}@${DIGEST}|g" Dockerfile
 
       - name: Open or update fix PR
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
@@ -168,6 +177,8 @@ jobs:
             This PR applies the fixes that can be made automatically:
             - `npm audit fix` (semver-compatible upgrades only, lockfile-only)
             - re-pinning the Node base image in the `Dockerfile` to its latest digest
+
+            ${{ steps.base-image.outputs.note }}
 
             Anything that still needs a breaking upgrade, an `overrides` entry, or a change outside this repo (e.g. the text-to-cypher image) has to be fixed by hand.
 
