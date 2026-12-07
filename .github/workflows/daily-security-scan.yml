@@ -21,6 +21,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Scheduled runs start from the default branch (staging); scan what is released from main.
+          ref: main
           persist-credentials: false
 
       - name: Set up Docker Buildx
