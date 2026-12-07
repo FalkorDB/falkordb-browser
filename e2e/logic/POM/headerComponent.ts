@@ -4,6 +4,22 @@ import { interactWhenVisible, waitForElementToNotBeVisible, waitForURL } from "@
 import urls from '../../config/urls.json'
 
 export default class HeaderComponent extends BasePage {
+    public get deploymentStatus(): Locator {
+        return this.page.getByRole("status", { name: /Deployment type:/ });
+    }
+
+    public deploymentButton(address: string): Locator {
+        return this.page.getByRole("button", { name: address, exact: true });
+    }
+
+    public get deploymentDetails(): Locator {
+        return this.page.getByRole("dialog");
+    }
+
+    public get copyDeploymentButton(): Locator {
+        return this.page.getByRole("button", { name: "Copy deployment info" });
+    }
+
     private get falkorDBLogo(): Locator {
         return this.page.getByLabel("FalkorDB");
     }
