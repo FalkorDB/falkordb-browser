@@ -1,6 +1,6 @@
 # Coverage is measured over every source file (.github/scripts/coverage-report.mjs
 # decides which), by every kind of test, each uploaded under its own flag:
-#   unit     node --test unit tests              (Build workflow)
+#   unit     node --test app/lib/components and coverage-tooling tests (Build workflow)
 #   smoke    node --test smoke tests vs FalkorDB (Build workflow)
 #   e2e      Playwright, browser and server side (Playwright Tests workflow)
 #   desktop  Electron shell tests                (Desktop app workflow)

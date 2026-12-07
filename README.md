@@ -168,7 +168,7 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
 ### Testing
 
 * **Unit tests** (Node's built-in test runner, no extra tooling): `npm test`
-  Runs the `*.test.ts` suites under `app/` and `lib/`. Gated in CI by the **Build**
+  Runs the `*.test.ts` suites under `app/`, `lib/`, and `components/`, plus the coverage-tooling tests under `.github/scripts/`. Gated in CI by the **Build**
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**

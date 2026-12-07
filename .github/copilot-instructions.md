@@ -69,7 +69,7 @@ Rules for every change:
    ones, **before the test globs** (Node stops reading options at the first glob, so a trailing
    one is silently treated as a test pattern), once it reaches 100% lines/branches/functions.
    Check that the file shows up in the coverage table.
-4. **Unit tests** live next to the source as `<name>.test.ts`; relative imports of TS files
+4. **Unit tests** in `app/`, `lib/`, and `components/` live next to the source as `<name>.test.ts`; relative imports of TS files
    include the `.ts` extension (`import { x } from "./graphTabs.ts"`) because `node --test`
    runs the TS directly. Use `describe/it` or `test`, `mock` from `node:test`; no extra test
    framework. Files must not import anything that needs the bundler (`@/` aliases, CSS, `next/*`)
