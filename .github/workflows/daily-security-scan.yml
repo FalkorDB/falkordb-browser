@@ -18,9 +18,9 @@ jobs:
   security-scan:
     runs-on: ubuntu-latest
     outputs:
-      # True only when Trivy itself failed (fixable HIGH/CRITICAL findings),
-      # not when checkout, build or upload failed.
-      vulns_found: ${{ steps.trivy-scan.outcome == 'failure' }}
+      # True only when Trivy reported fixable HIGH/CRITICAL findings, not when
+      # checkout, build, the scanner itself or the upload failed.
+      vulns_found: ${{ steps.trivy-scan.outcome == 'failure' && steps.check-sarif.outputs.findings != '0' && steps.check-sarif.outputs.findings != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,9 +72,12 @@ jobs:
         run: |
           if [ -f trivy-results.sarif ]; then
             echo "sarif_exists=true" >> "$GITHUB_OUTPUT"
+            FINDINGS=$(jq '[.runs[].results[]] | length' trivy-results.sarif 2>/dev/null || echo 0)
           else
             echo "sarif_exists=false" >> "$GITHUB_OUTPUT"
+            FINDINGS=0
           fi
+          echo "findings=${FINDINGS}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Trivy results to GitHub Security tab
         if: always() && steps.check-sarif.outputs.sarif_exists == 'true'
