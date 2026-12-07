@@ -16,32 +16,6 @@ let activeConnectionId: string | null = null;
 // results, so a switch (including A→B→A, where the id repeats) is still detected.
 let connectionEpoch = 0;
 
-export type DiscoveryPinOwner = { id: string; epoch: number; switchTicket: number };
-
-export function decideDiscoveryPin(input: {
-  currentId: string | null;
-  sessionId: string | null | undefined;
-  targetId: string;
-  epoch: number;
-  switchTicket: number;
-  owner: DiscoveryPinOwner | null;
-}): { invalidate: boolean; bootstrap: "set" | "clear" | "preserve" } {
-  const bootstrap = input.currentId === null && input.sessionId === input.targetId;
-  const repeat = input.currentId === input.targetId
-    && input.owner?.id === input.targetId
-    && input.owner.epoch === input.epoch
-    && input.owner.switchTicket === input.switchTicket;
-  if (repeat) return { invalidate: false, bootstrap: "preserve" };
-  return { invalidate: !bootstrap, bootstrap: bootstrap ? "set" : "clear" };
-}
-
-export function releaseDiscoveryPinOwner(
-  current: DiscoveryPinOwner | null,
-  failed: DiscoveryPinOwner,
-): DiscoveryPinOwner | null {
-  return current === failed ? null : current;
-}
-
 export function setActiveConnectionIdGlobal(id: string | null) {
   // Bump only when switching AWAY from an already-established connection (the old
   // id is non-null). The initial null→id establishment on every page load is not

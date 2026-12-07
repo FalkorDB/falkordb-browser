@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Request, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Route } from "@playwright/test";
 import type { FalkorDBCanvas, ForceGraphConfig } from "@falkordb/canvas";
 import type { SessionConnection } from "@/app/components/provider";
 import { getRandomString } from "../infra/utils";
@@ -37,110 +37,6 @@ test.describe("Graph operation race conditions", () => {
 
   test.afterEach(async () => {
     await browser.closeBrowser();
-  });
-
-  test("@admin a repeated bootstrap pin does not discard the only graph list", async () => {
-    const graphName = getRandomString("bootstrap-list");
-    const graphReceived = Promise.withResolvers<void>();
-    const graphDelivered = Promise.withResolvers<void>();
-    const firstPin = Promise.withResolvers<void>();
-    const laterSessionGet = Promise.withResolvers<Request>();
-    const repeatedDiscovery = Promise.withResolvers<void>();
-    const repeatedPin = Promise.withResolvers<void>();
-    const releaseOneSessionGet = Promise.withResolvers<void>();
-    const releaseOtherSessionGets = Promise.withResolvers<void>();
-    const releaseGraphs = Promise.withResolvers<void>();
-    const releaseAdditionalGraphs = Promise.withResolvers<void>();
-    const releasePins = Promise.withResolvers<void>();
-    const pins: string[] = [];
-    let sessionGets = 0;
-    let capturedGraph = false;
-    let repeatedPinSeen = false;
-
-    await apiCall.addGraph(graphName);
-    try {
-      const graph = await browser.createNewPage(GraphPage);
-      const page = await browser.getPage();
-      await page.route("**/api/connections", async route => {
-        if (route.request().method() === "GET" && pins.length > 0) {
-          repeatedDiscovery.resolve();
-          await graphReceived.promise;
-        }
-        return route.continue();
-      });
-      await page.route("**/api/auth/session**", async route => {
-        if (route.request().method() === "GET") {
-          sessionGets += 1;
-          if (sessionGets === 2) {
-            laterSessionGet.resolve(route.request());
-            await releaseOneSessionGet.promise;
-          } else if (sessionGets > 2) {
-            await releaseOtherSessionGets.promise;
-          }
-        }
-        if (route.request().method() === "POST") {
-          const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
-          if (body.data?.activeConnectionId) {
-            pins.push(body.data.activeConnectionId);
-            if (pins.length === 1) firstPin.resolve();
-            if (pins.length === 2) {
-              repeatedPinSeen = true;
-              repeatedPin.resolve();
-            }
-            await releasePins.promise;
-          }
-        }
-        return route.continue();
-      });
-      await page.route("**/api/graph", async route => {
-        if (route.request().method() !== "GET") return route.continue();
-        const beforeRepeatedPin = !repeatedPinSeen;
-        const response = await route.fetch();
-        expect(response.status()).toBe(200);
-        const payload = await response.json() as { opts: string[] };
-        expect(payload.opts.includes(graphName)).toBe(true);
-        const firstGraph = !capturedGraph
-          && pins.length > 0
-          && route.request().headers()["x-connection-id"] === pins[0];
-        if (firstGraph) {
-          capturedGraph = true;
-          graphReceived.resolve();
-        }
-        await (beforeRepeatedPin ? releaseGraphs.promise : releaseAdditionalGraphs.promise);
-        await route.fulfill({ response });
-        if (firstGraph) graphDelivered.resolve();
-      });
-      await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
-      await firstPin.promise;
-      const gatedSessionRequest = await laterSessionGet.promise;
-      const sessionResponse = page.waitForResponse(response => response.request() === gatedSessionRequest);
-      releaseOneSessionGet.resolve();
-      const deliveredSessionResponse = await sessionResponse;
-      expect(deliveredSessionResponse.status()).toBe(200);
-      expect(await deliveredSessionResponse.finished()).toBeNull();
-      await repeatedDiscovery.promise;
-      await graphReceived.promise;
-      await repeatedPin.promise;
-      expect(pins[1]).toBe(pins[0]);
-      releaseGraphs.resolve();
-      await graphDelivered.promise;
-      await expect(page.getByTestId("selectGraph")).toBeEnabled();
-      releaseAdditionalGraphs.resolve();
-      releasePins.resolve();
-      releaseOtherSessionGets.resolve();
-      await graph.selectGraphByName(graphName);
-    } finally {
-      releaseOneSessionGet.resolve();
-      releaseOtherSessionGets.resolve();
-      releaseGraphs.resolve();
-      releaseAdditionalGraphs.resolve();
-      releasePins.resolve();
-      graphReceived.resolve();
-      const page = await browser.getPage();
-      await page.unrouteAll({ behavior: "wait" });
-      await browser.closeBrowser();
-      await apiCall.removeGraph(graphName);
-    }
   });
 
   test("@admin a held expansion cannot overwrite another tab or cancel its restore", async () => {
