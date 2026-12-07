@@ -17,6 +17,10 @@ concurrency:
 jobs:
   security-scan:
     runs-on: ubuntu-latest
+    outputs:
+      # True only when Trivy itself failed (fixable HIGH/CRITICAL findings),
+      # not when checkout, build or upload failed.
+      vulns_found: ${{ steps.trivy-scan.outcome == 'failure' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +89,7 @@ jobs:
   # automatically and open (or update) a single PR into staging.
   auto-fix:
     needs: security-scan
-    if: needs.security-scan.result == 'failure'
+    if: failure() && needs.security-scan.outputs.vulns_found == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,7 +147,7 @@ jobs:
             Dockerfile
           commit-message: "fix(security): apply fixes for daily security scan findings"
           title: "fix(security): apply fixes for daily security scan findings"
-          labels: security
+          labels: dependencies
           body: |
             The [daily security scan](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) of `main` found HIGH/CRITICAL vulnerabilities with available fixes.
 
