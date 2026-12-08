@@ -1,5 +1,6 @@
 /* eslint-disable no-await-in-loop */
 import { Locator } from "playwright";
+import { expect } from "@playwright/test";
 import {
   interactWhenVisible,
   waitForElementToBeVisible,
@@ -114,34 +115,53 @@ export default class TutorialPanel extends GraphPage {
   }
 
   /**
-   * Click the tutorial overlay on a target element by forwarding a click event.
-   * The tutorial creates an overlay div at z-40 covering the target element.
-   * We locate that overlay and click it, which the tutorial system forwards.
+   * The centre of a tutorial target, once a pointer event there reaches it.
+   * Uses .first() to mirror document.querySelector when the selector matches
+   * several elements (e.g. all 15 preset color buttons). The step panel slides
+   * to its new place over 300 ms and can pass over the target meanwhile; an
+   * event that lands on the panel is lost, so wait until the panel has settled
+   * and the point is clear.
    */
-  async clickTutorialTarget(selector: string): Promise<void> {
-    // Wait for the target element to exist first.
-    // Use .first() to mirror document.querySelector behaviour when the selector
-    // matches multiple elements (e.g. all 15 preset color buttons).
+  private async reachableCenter(selector: string): Promise<{ x: number; y: number }> {
     const target = this.page.locator(selector).first();
     await waitForElementToBeVisible(target);
-    // The tutorial overlay sits on z-index:40 over the target element.
-    // Click the actual center of the target element's bounding box.
-    const box = await target.boundingBox();
-    if (!box) throw new Error(`Target ${selector} has no bounding box`);
-    await this.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    let center = { x: 0, y: 0 };
+    await expect.poll(async () => {
+      const box = await target.boundingBox();
+      if (!box) return false;
+      center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      return this.page.evaluate(({ selector: sel, x, y }) => {
+        const panel = document.querySelector(".fixed.bg-background h3")?.closest(".fixed");
+        if (panel?.getAnimations().some(animation => animation.playState === "running")) return false;
+        const hit = document.elementFromPoint(x, y);
+        // The forwarding overlay sits over the target; passthrough steps let events reach it directly.
+        return !!hit && (hit.matches('[data-tutorial-overlay="true"][style*="z-index: 51"]')
+          || !!document.querySelector(sel)?.contains(hit));
+      }, { selector, ...center });
+    }, { message: `Tutorial target ${selector} never became reachable` }).toBe(true);
+    return center;
+  }
+
+  /** Click a tutorial target; the overlay over it forwards the click. */
+  async clickTutorialTarget(selector: string): Promise<void> {
+    const { x, y } = await this.reachableCenter(selector);
+    await this.page.mouse.click(x, y);
   }
 
   /**
    * Perform a mousedown on the tutorial target element.
    */
   async mousedownTutorialTarget(selector: string): Promise<void> {
-    const target = this.page.locator(selector).first();
-    await waitForElementToBeVisible(target);
-    const box = await target.boundingBox();
-    if (!box) throw new Error(`Target ${selector} has no bounding box`);
-    await this.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const { x, y } = await this.reachableCenter(selector);
+    await this.page.mouse.move(x, y);
     await this.page.mouse.down();
     await this.page.mouse.up();
+  }
+
+  /** Move the pointer onto a tutorial target once and leave it resting there. */
+  async restPointerOnTutorialTarget(selector: string): Promise<void> {
+    const { x, y } = await this.reachableCenter(selector);
+    await this.page.mouse.move(x, y);
   }
 
   /**
@@ -156,12 +176,7 @@ export default class TutorialPanel extends GraphPage {
     nextStepTitle?: string,
     expectVisibleSelector?: string
   ): Promise<void> {
-    const target = this.page.locator(selector).first();
-    await waitForElementToBeVisible(target);
-    const box = await target.boundingBox();
-    if (!box) throw new Error(`Target ${selector} has no bounding box`);
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
+    const { x: cx, y: cy } = await this.reachableCenter(selector);
     const expected = expectVisibleSelector
       ? this.page.locator(expectVisibleSelector).first()
       : null;
