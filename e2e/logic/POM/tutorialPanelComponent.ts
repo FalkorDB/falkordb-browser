@@ -144,6 +144,15 @@ export default class TutorialPanel extends GraphPage {
     await this.page.mouse.up();
   }
 
+  /** Move the pointer onto a tutorial target once and leave it resting there. */
+  async restPointerOnTutorialTarget(selector: string): Promise<void> {
+    const target = this.page.locator(selector).first();
+    await waitForElementToBeVisible(target);
+    const box = await target.boundingBox();
+    if (!box) throw new Error(`Target ${selector} has no bounding box`);
+    await this.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  }
+
   /**
    * Hover over a tutorial target element to trigger pointermove/pointerenter.
    * Keeps firing pointermove events (needed to open Radix hover submenus) but

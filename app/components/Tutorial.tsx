@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { Copy, CornerDownLeft, CornerDownRight, CornerLeftDown, CornerRightDown } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { cn, Tab, GraphRef } from "@/lib/utils";
+import { whenConditionMet } from "@/lib/whenConditionMet";
 import type { LayoutMode } from "@falkordb/canvas";
 import { Graph } from "@/app/api/graph/model";
 import { GraphContext, PanelContext, ForceGraphContext } from "./provider";
@@ -1313,9 +1314,8 @@ function TutorialPortal({
                     }
 
                     const condition = tutorialSteps[step].advanceCondition!;
-                    const advanceHandler = () => {
+                    const advance = () => {
                         if (advancePendingRef.current) return;
-                        if (!condition()) return;
                         advancePendingRef.current = true;
                         advanceCancelledRef.current = false;
                         advanceRaf1Ref.current = window.requestAnimationFrame(() => {
@@ -1339,10 +1339,19 @@ function TutorialPortal({
                             });
                         });
                     };
+                    // The move that opens the sub-menu reaches this listener before
+                    // Radix renders the content, and a pointer resting on the item
+                    // sends no further moves — so wait for the content instead.
+                    let stopWaiting: (() => void) | null = null;
+                    const advanceHandler = () => {
+                        if (advancePendingRef.current || stopWaiting) return;
+                        stopWaiting = whenConditionMet(document.body, condition, advance);
+                    };
                     element.addEventListener('pointermove', advanceHandler);
 
                     return () => {
                         clearAdvance();
+                        stopWaiting?.();
                         disabledObserver.disconnect();
                         element.removeEventListener('pointermove', advanceHandler);
                         // Don't restore dimmed siblings here — the keep-alive owns them

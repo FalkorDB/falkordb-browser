@@ -2199,6 +2199,27 @@ test.describe("Tutorial", () => {
         await tutorial.skip();
     });
 
+    test("@admin a pointer resting on Tree advances once its directions open", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        // The step panel covers the layout control at the default viewport.
+        await browser.setPageToFullScreen();
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(3);
+        await tutorial.waitForStep("Graph View");
+        await tutorial.clickTutorialTarget('[data-testid="graphTab"]');
+        await tutorial.waitForStep("Open Layout Dropdown");
+        await tutorial.clickTutorialTarget('[data-testid="layoutControl"]');
+        await tutorial.waitForStep("Hover Tree");
+        // Radix opens the sub-menu on a timer after the move, so no later move
+        // arrives once its directions are on screen.
+        await tutorial.restPointerOnTutorialTarget('[data-testid="layoutTreeSub"]');
+        await tutorial.waitForStep("Select Tree Direction");
+        await tutorial.skip();
+    });
+
     test("@admin validate that clicking away doesn't dismiss the tutorial", async () => {
         const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
         await tutorial.changeLocalStorage("true");
