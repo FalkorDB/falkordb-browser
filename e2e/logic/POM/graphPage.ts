@@ -214,6 +214,14 @@ export default class GraphPage extends BasePage {
     await this.page.keyboard.press(key);
   }
 
+  /** Blurs the graph search, then focuses it again without a key press (as when the window regains focus). */
+  async blurAndRefocusSearch(): Promise<void> {
+    const search = this.search();
+    await search.blur();
+    await expect(search).not.toBeFocused();
+    await search.focus();
+  }
+
   public get manageContent(): Locator {
     return this.page.getByTestId("manageContent");
   }

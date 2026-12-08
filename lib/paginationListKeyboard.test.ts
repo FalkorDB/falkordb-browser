@@ -15,6 +15,11 @@ describe("getSearchKeyHoverIndex", () => {
         ["ArrowUp stays on the first row", "ArrowUp", false, 0, 3, 0],
         ["ArrowUp keeps no highlight", "ArrowUp", false, -1, 3, -1],
         ["other keys are not handled", "Enter", false, 1, 3, undefined],
+        ["ArrowUp steps back from the last row when the list shrank under the highlight", "ArrowUp", false, 5, 2, 0],
+        ["ArrowDown settles on the last row when the list shrank under the highlight", "ArrowDown", false, 5, 2, 1],
+        ["Tab leaves a list that shrank under the highlight", "Tab", false, 5, 2, undefined],
+        ["Shift+Tab steps back from the last row when the list shrank under the highlight", "Tab", true, 5, 2, 0],
+        ["ArrowDown keeps no highlight in an empty list", "ArrowDown", false, 0, 0, -1],
     ];
 
     for (const [name, key, shiftKey, hoverIndex, itemCount, expected] of cases) {

@@ -17,10 +17,17 @@ test.describe("Graph selector keyboard navigation", () => {
   });
 
   test.afterEach(async () => {
-    await browser.closeBrowser();
-    for (const name of created.splice(0)) {
-      const { message } = await api.removeGraph(name, "admin");
-      if (!message.includes("deleted")) throw new Error(`Failed to remove ${name}: ${message}`);
+    try {
+      await browser.closeBrowser();
+    } finally {
+      // Attempt every removal, so one failure does not leak the graphs after it.
+      const names = created.splice(0);
+      const results = await Promise.allSettled(names.map((name) => api.removeGraph(name, "admin")));
+      const failures = results.flatMap((result, index) => {
+        if (result.status === "rejected") return [`${names[index]}: ${String(result.reason)}`];
+        return /deleted|empty key/i.test(result.value.message) ? [] : [`${names[index]}: ${result.value.message}`];
+      });
+      if (failures.length > 0) throw new Error(`Failed to remove graphs: ${failures.join("; ")}`);
     }
   });
 
@@ -75,5 +82,37 @@ test.describe("Graph selector keyboard navigation", () => {
     await expect(rows[1]).toHaveClass(HIGHLIGHTED);
     await graph.pressKey("Enter");
     await expect.poll(() => graph.getSelectedGraphName()).toBe(names[1]);
+  });
+
+  test("@admin Focus returning to the search without Shift+Tab highlights the first row", async () => {
+    const prefix = getRandomString("keynavrefocus");
+    const names = [`${prefix}_a`, `${prefix}_b`];
+    for (const name of names) {
+      await api.addGraph(name);
+      created.push(name);
+    }
+
+    const graph = await browser.createNewPage(GraphPage);
+    await graph.useAlphabeticalGraphOrder();
+    await browser.setPageToFullScreen();
+    await browser.navigateTo(urls.graphUrl);
+    await graph.clickSelect();
+    await graph.fillSearch(prefix);
+    await expect(graph.graphListRows).toHaveCount(names.length);
+    const rows = names.map((name) => graph.selectItem("Graph", name));
+    const search = graph.search();
+
+    await expect(rows[0]).toHaveClass(HIGHLIGHTED);
+    await graph.pressKey("Tab");
+    await expect(rows[1]).toHaveClass(HIGHLIGHTED);
+    await graph.pressKey("Tab");
+    await expect(graph.graphListPageButton(1)).toBeFocused();
+    await graph.pressKey("Shift+Tab");
+    await expect(search).toBeFocused();
+    await expect(rows[1]).toHaveClass(HIGHLIGHTED);
+
+    await graph.blurAndRefocusSearch();
+    await expect(search).toBeFocused();
+    await expect(rows[0]).toHaveClass(HIGHLIGHTED);
   });
 });

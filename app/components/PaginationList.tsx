@@ -298,11 +298,18 @@ export default function PaginationList<T extends Item>({ list, onClick, onDouble
 
                         if (e.key === "Enter") {
                             e.preventDefault();
-                            onClick(items[hoverIndex], e);
+                            // No row is highlighted (empty list, or one that shrank under the highlight).
+                            const item = items[hoverIndex];
+                            if (item !== undefined) onClick(item, e);
                         }
                     }}
                     onFocus={() => setHoverIndex(getFocusHoverIndex(backwardTabRef.current, items.length))}
-                    onBlur={() => setHoverIndex(-1)}
+                    onBlur={() => {
+                        // A later refocus that no Shift+Tab caused (e.g. returning to the window)
+                        // must not land on the last row.
+                        backwardTabRef.current = false;
+                        setHoverIndex(-1);
+                    }}
                 />
                 {isLoading && <Loader2 data-testid={`${label}SearchLoading`} className="w-4 h-4 animate-spin duration-[infinite]" />}
             </div>
