@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { claimDiscoveryPin, decideDiscoveryPin, getConnectionEpoch, setActiveConnectionIdGlobal, settleDiscoveryPin } from "./active-connection.ts";
+import {
+  decideDiscoveryPin, getConnectionEpoch, setActiveConnectionIdGlobal, settleDiscoveryPin, startDiscoveryPin,
+  type DiscoveryPins,
+} from "./active-connection.ts";
 
 test("repeated owned pin keeps the pending reset marker without invalidating graph reads", () => {
   const owner = { id: "b", epoch: 0, switchTicket: 0 };
@@ -51,55 +54,112 @@ test("switch tickets, epoch changes and different targets invalidate old discove
   }
 });
 
-const pin = { id: "a", epoch: 2, switchTicket: 1 };
+const fresh = (): DiscoveryPins => ({ owner: null, pending: 0, session: null });
+const pinA = { id: "a", epoch: 3, switchTicket: 1 };
+// After A, discovery pins B: A→B bumps the epoch.
+const pinB = { id: "b", epoch: 4, switchTicket: 1 };
 
-test("a newer failed repeat pin waits for an older pending pin that then succeeds", () => {
-  const older = claimDiscoveryPin(null, false, pin);
-  const newer = claimDiscoveryPin(older, true, pin);
-  assert.equal(newer, older);
-  assert.deepEqual(settleDiscoveryPin(newer, newer, false), { owner: newer, rollback: false });
-  assert.deepEqual(settleDiscoveryPin(newer, older, true), { owner: newer, rollback: false });
+test("a repeat that fails first does not unpin an older pin that then succeeds", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinA);
+  startDiscoveryPin(pins, pinA);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinA), undefined);
+  assert.equal(settleDiscoveryPin(pins, pins, "a", pinA), undefined);
   assert.deepEqual(decideDiscoveryPin({
-    currentId: "a", sessionId: "a", targetId: "a", epoch: 2, switchTicket: 1, owner: newer,
+    currentId: "a", sessionId: "a", targetId: "a", epoch: 3, switchTicket: 1, owner: pins.owner,
   }), { invalidate: false, bootstrap: "preserve" });
 });
 
-test("an older failed pin cannot undo a newer pending repeat; the last failure rolls back for a fresh retry", () => {
-  const older = claimDiscoveryPin(null, false, pin);
-  const newer = claimDiscoveryPin(older, true, pin);
-  assert.deepEqual(settleDiscoveryPin(newer, older, false), { owner: newer, rollback: false });
-  assert.deepEqual(settleDiscoveryPin(newer, newer, false), { owner: null, rollback: true });
+test("an older failure waits for a pending repeat; when every update fails it unpins for a fresh retry", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinA);
+  startDiscoveryPin(pins, pinA);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinA), undefined);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinA), null);
+  assert.equal(pins.owner, null);
   assert.deepEqual(decideDiscoveryPin({
-    currentId: "a", sessionId: "a", targetId: "a", epoch: 2, switchTicket: 1, owner: null,
+    currentId: "a", sessionId: "a", targetId: "a", epoch: 3, switchTicket: 1, owner: pins.owner,
   }), { invalidate: true, bootstrap: "clear" });
 });
 
-test("a repeat failing after an adopted pin does not roll back", () => {
-  const older = claimDiscoveryPin(null, false, pin);
-  const newer = claimDiscoveryPin(older, true, pin);
-  assert.deepEqual(settleDiscoveryPin(newer, older, true), { owner: newer, rollback: false });
-  assert.deepEqual(settleDiscoveryPin(newer, newer, false), { owner: newer, rollback: false });
+test("a lone failed pin unpins, or follows the connection a declining session still names", () => {
+  for (const [reported, target] of [[null, null], ["s", "s"]] as const) {
+    const pins = fresh();
+    startDiscoveryPin(pins, pinB);
+    assert.equal(settleDiscoveryPin(pins, pins, reported, pinB), target);
+  }
 });
 
-test("a superseded pin never rolls back or releases its successor", () => {
-  const older = claimDiscoveryPin(null, false, pin);
-  const successor = claimDiscoveryPin(older, false, { ...pin, id: "b" });
-  assert.notEqual(successor, older);
-  assert.deepEqual(successor, { ...pin, id: "b", pending: 1, adopted: false });
-  assert.deepEqual(settleDiscoveryPin(successor, older, false), { owner: successor, rollback: false });
-  assert.deepEqual(settleDiscoveryPin(null, claimDiscoveryPin(null, true, pin), false), { owner: null, rollback: false });
+test("a different-target pin that fails first hands the id to an older pin that then succeeds", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinA);
+  startDiscoveryPin(pins, pinB);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinB), undefined);
+  assert.equal(settleDiscoveryPin(pins, pins, "a", pinB), "a");
+  assert.deepEqual(pins.owner, { id: "a", epoch: 5, switchTicket: 1 });
+});
+
+test("a different-target pin failing after an older pin succeeded keeps the adopted connection", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinA);
+  startDiscoveryPin(pins, pinB);
+  assert.equal(settleDiscoveryPin(pins, pins, "a", pinB), undefined);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinB), "a");
+});
+
+test("an older success followed by a declined response follows the session the decline names", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinB);
+  startDiscoveryPin(pins, pinB);
+  assert.equal(settleDiscoveryPin(pins, pins, "b", pinB), undefined);
+  assert.equal(settleDiscoveryPin(pins, pins, "a", pinB), "a");
+  assert.deepEqual(pins.owner, { id: "a", epoch: 5, switchTicket: 1 });
+});
+
+test("an older success followed by an update that returned no session keeps the pin", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinB);
+  startDiscoveryPin(pins, pinB);
+  assert.equal(settleDiscoveryPin(pins, pins, "b", pinB), undefined);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinB), undefined);
+});
+
+test("a manual switch during the update keeps the id the switch set", () => {
+  for (const now of [{ id: "m", epoch: 5, switchTicket: 2 }, { id: "b", epoch: 4, switchTicket: 2 }]) {
+    const pins = fresh();
+    startDiscoveryPin(pins, pinB);
+    assert.equal(settleDiscoveryPin(pins, pins, null, now), undefined);
+  }
+});
+
+test("pins replaced by a sign-out ignore late settles", () => {
+  const stale = fresh();
+  startDiscoveryPin(stale, pinA);
+  const current = fresh();
+  startDiscoveryPin(current, pinA);
+  assert.equal(settleDiscoveryPin(current, stale, null, pinA), undefined);
+  assert.equal(stale.pending, 1);
+  assert.equal(current.pending, 1);
+});
+
+test("a new batch forgets the session the previous one reported", () => {
+  const pins = fresh();
+  startDiscoveryPin(pins, pinA);
+  assert.equal(settleDiscoveryPin(pins, pins, "a", pinA), undefined);
+  startDiscoveryPin(pins, pinA);
+  assert.equal(settleDiscoveryPin(pins, pins, null, pinA), null);
 });
 
 test("an unpin invalidates a surviving discovery owner by epoch before retry", () => {
   setActiveConnectionIdGlobal(null);
   setActiveConnectionIdGlobal("a");
-  const owner = claimDiscoveryPin(null, false, { id: "a", epoch: getConnectionEpoch(), switchTicket: 0 });
-  const survivingOwner = settleDiscoveryPin(owner, claimDiscoveryPin(owner, true, owner), false).owner;
+  const pins = fresh();
+  startDiscoveryPin(pins, { id: "a", epoch: getConnectionEpoch(), switchTicket: 0 });
   setActiveConnectionIdGlobal(null);
   setActiveConnectionIdGlobal("a");
   assert.deepEqual(decideDiscoveryPin({
     currentId: "a", sessionId: "a", targetId: "a", epoch: getConnectionEpoch(),
-    switchTicket: 0, owner: survivingOwner,
+    switchTicket: 0, owner: pins.owner,
   }), { invalidate: true, bootstrap: "clear" });
   setActiveConnectionIdGlobal(null);
 });

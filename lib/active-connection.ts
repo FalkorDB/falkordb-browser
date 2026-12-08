@@ -16,14 +16,18 @@ let activeConnectionId: string | null = null;
 // results, so a switch (including A→B→A, where the id repeats) is still detected.
 let connectionEpoch = 0;
 
-// Repeat pins join the owner they repeat, so a rollback waits for every pin in
-// the group: any of them succeeding means the session adopted `id`.
-export type DiscoveryPinOwner = {
-  id: string;
-  epoch: number;
-  switchTicket: number;
+export type DiscoveryPin = { id: string; epoch: number; switchTicket: number };
+
+// Discovery pins in flight together. Every settled update can move the JWT, so
+// the active ID is reconciled only once none is pending, and then to the
+// connection the last update to report a session named: not to whichever pin
+// happened to succeed or fail last.
+export type DiscoveryPins = {
+  // The latest pin (or reconciled id): what a repeat pin must match.
+  owner: DiscoveryPin | null;
   pending: number;
-  adopted: boolean;
+  // Last session connection an update reported; null when none did.
+  session: string | null;
 };
 
 export function decideDiscoveryPin(input: {
@@ -32,7 +36,7 @@ export function decideDiscoveryPin(input: {
   targetId: string;
   epoch: number;
   switchTicket: number;
-  owner: Pick<DiscoveryPinOwner, "id" | "epoch" | "switchTicket"> | null;
+  owner: DiscoveryPin | null;
 }): { invalidate: boolean; bootstrap: "set" | "clear" | "preserve" } {
   const bootstrap = input.currentId === null && input.sessionId === input.targetId;
   const repeat = input.currentId === input.targetId
@@ -43,34 +47,39 @@ export function decideDiscoveryPin(input: {
   return { invalidate: !bootstrap, bootstrap: bootstrap ? "set" : "clear" };
 }
 
-/** A repeat pin joins `current`; any other pin starts a new owner group. */
-export function claimDiscoveryPin(
-  current: DiscoveryPinOwner | null,
-  repeat: boolean,
-  pin: Pick<DiscoveryPinOwner, "id" | "epoch" | "switchTicket">,
-): DiscoveryPinOwner {
-  if (repeat && current) {
-    current.pending += 1;
-    return current;
-  }
-  return { ...pin, pending: 1, adopted: false };
+export function startDiscoveryPin(pins: DiscoveryPins, pin: DiscoveryPin): void {
+  if (pins.pending === 0) pins.session = null;
+  pins.pending += 1;
+  pins.owner = pin;
 }
 
 /**
- * Records that one pin of `pin`'s group settled. Rolls back only when the
- * group still owns the pin and its last pending pin failed without any pin of
- * the group having been adopted; the owner is then released so a retry
- * invalidates as a fresh pin.
+ * Records that one of `pins` settled, `reported` being the session connection
+ * its update returned (the target on success, the unchanged connection when
+ * the server declined, null when no session came back). Returns the id to pin
+ * once no update is pending, or undefined to leave the id alone: while another
+ * update may still move the JWT, after a reset replaced `pins`, after any
+ * other switch moved the id, or when the id already matches the session.
+ * With no reported session it returns null: unpin and let the JWT answer.
  */
 export function settleDiscoveryPin(
-  current: DiscoveryPinOwner | null,
-  pin: DiscoveryPinOwner,
-  adopted: boolean,
-): { owner: DiscoveryPinOwner | null; rollback: boolean } {
-  pin.pending -= 1;
-  if (adopted) pin.adopted = true;
-  if (current !== pin || pin.adopted || pin.pending > 0) return { owner: current, rollback: false };
-  return { owner: null, rollback: true };
+  current: DiscoveryPins,
+  pins: DiscoveryPins,
+  reported: string | null,
+  now: { id: string | null; epoch: number; switchTicket: number },
+): string | null | undefined {
+  if (current !== pins) return undefined;
+  pins.pending -= 1;
+  if (reported !== null) pins.session = reported;
+  // Set by this pin's start; it is cleared only when nothing is pending.
+  const owner = pins.owner!;
+  if (pins.pending > 0 || owner.epoch !== now.epoch || owner.switchTicket !== now.switchTicket
+    || pins.session === now.id) return undefined;
+  const target = pins.session;
+  // The epoch still matches the latest pin, so the id is that pin's: moving it
+  // to the target is a switch, which bumps the epoch once.
+  pins.owner = target === null ? null : { id: target, epoch: now.epoch + 1, switchTicket: now.switchTicket };
+  return target;
 }
 
 export function setActiveConnectionIdGlobal(id: string | null) {

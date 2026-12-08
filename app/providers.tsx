@@ -7,8 +7,8 @@ import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, pr
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
-import switchSessionConnection from "@/lib/connection-switch";
-import { claimDiscoveryPin, decideDiscoveryPin, settleDiscoveryPin, type DiscoveryPinOwner } from "@/lib/active-connection";
+import switchSessionConnection, { ConnectionSwitchRejectedError } from "@/lib/connection-switch";
+import { decideDiscoveryPin, settleDiscoveryPin, startDiscoveryPin, type DiscoveryPins } from "@/lib/active-connection";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -670,7 +670,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const sessionSyncedRef = useRef(false);
   const prevActiveConnectionIdRef = useRef<string | null>(null);
   const sameConnectionBootstrapRef = useRef<{ id: string; epoch: number } | null>(null);
-  const discoveryPinOwnerRef = useRef<DiscoveryPinOwner | null>(null);
+  const discoveryPinsRef = useRef<DiscoveryPins>({ owner: null, pending: 0, session: null });
 
   // ── Graph-operation ownership guards (see docs/design/idea-6-connection-epoch-pinning-plan.md) ──────────────────────
   // contextGen: "what connection + graph the UI represents" — bumped on a
@@ -2230,7 +2230,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         setAdditionalConnections([]);
         setActiveConnectionId(null);
         setActiveConnectionIdGlobal(null);
-        discoveryPinOwnerRef.current = null;
+        discoveryPinsRef.current = { owner: null, pending: 0, session: null };
         sessionSyncedRef.current = false;
       }
       return;
@@ -2243,10 +2243,11 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     // Everything session-derived -- role, host, storage prefix -- comes from the
     // JWT, so a failed sync must not leave the id pinned to a connection the
-    // session never learned about. Unpin instead and let the JWT answer. A
-    // session that resolves without adopting the id counts as a failure too:
-    // the server declined the switch, so the prefix still describes the other
-    // connection.
+    // session never learned about. Once no discovery update is pending, the id
+    // follows the connection the last session response named, or unpins and
+    // lets the JWT answer when none came back. A session that resolves without
+    // adopting the id counts as a failure too: the server declined the switch,
+    // so the prefix still describes the other connection.
     const pinAndSync = async (id: string) => {
       const decision = decideDiscoveryPin({
         currentId: getActiveConnectionIdGlobal(),
@@ -2254,7 +2255,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         targetId: id,
         epoch: getConnectionEpoch(),
         switchTicket: switchTicketRef.current,
-        owner: discoveryPinOwnerRef.current,
+        owner: discoveryPinsRef.current.owner,
       });
       // null → B bumps no epoch, so reads under the session's connection must
       // still be invalidated before the prefix moves.
@@ -2265,31 +2266,32 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setActiveConnectionId(id);
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
-      const owner = claimDiscoveryPin(discoveryPinOwnerRef.current, decision.bootstrap === "preserve", {
-        id, epoch: pinnedEpoch, switchTicket: switchTicketRef.current,
-      });
-      discoveryPinOwnerRef.current = owner;
+      const pins = discoveryPinsRef.current;
+      startDiscoveryPin(pins, { id, epoch: pinnedEpoch, switchTicket: switchTicketRef.current });
       // Capture the JWT identity before updateSession can adopt a different id.
       if (decision.bootstrap !== "preserve") {
         sameConnectionBootstrapRef.current = decision.bootstrap === "set" ? { id, epoch: pinnedEpoch } : null;
       }
+      let reported: string | null = id;
       try {
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {
-        const settled = settleDiscoveryPin(discoveryPinOwnerRef.current, owner, false);
-        discoveryPinOwnerRef.current = settled.owner;
-        // Undo only our own pin, and only once no repeat of it is pending or
-        // was adopted. A switch started during the await has already moved
-        // the id on and is waiting for the reset effect to release its gate
-        // slot; clearing the id here makes that effect see A→null→B, and it
-        // skips both transitions, so the gate never reopens.
-        if (settled.rollback && getConnectionEpoch() === pinnedEpoch) {
-          setActiveConnectionId(null);
-          setActiveConnectionIdGlobal(null);
-        }
+        reported = error instanceof ConnectionSwitchRejectedError ? error.adopted : null;
         throw error;
+      } finally {
+        // A switch started during the await has already moved the id on and is
+        // waiting for the reset effect to release its gate slot; moving the id
+        // here would make that effect see A→null→B and skip both transitions,
+        // so the gate never reopens. The epoch and switch-ticket checks in
+        // settleDiscoveryPin leave such an id alone.
+        const target = settleDiscoveryPin(discoveryPinsRef.current, pins, reported, {
+          id: getActiveConnectionIdGlobal(), epoch: getConnectionEpoch(), switchTicket: switchTicketRef.current,
+        });
+        if (target !== undefined) {
+          setActiveConnectionId(target);
+          setActiveConnectionIdGlobal(target);
+        }
       }
-      settleDiscoveryPin(discoveryPinOwnerRef.current, owner, true);
     };
 
     (async () => {

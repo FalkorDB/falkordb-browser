@@ -242,14 +242,21 @@ different connection, `pinAndSync` bumps `contextGen` and supersedes in-flight g
 (`supersedeGraphLists`) first: `null → B` bumps no epoch, so a tab query restored, or a graph list read,
 under the session's connection would otherwise commit into B's state.
 Discovery can run again while session synchronization is in flight. A repeat pin avoids superseding
-graph-list reads only when the previous discovery pin still matches the active ID, connection epoch,
-and switch ticket. It preserves the current bootstrap marker, including its absence after consumption;
-only the original same-session bootstrap can create one. A new target or invalidated ownership retains
-the original reset and invalidation behavior. A repeat pin joins the owner it repeats
-(`claimDiscoveryPin`), and a failed pin rolls back the active ID only when that owner is still current,
-none of its pins was adopted and none is still pending (`settleDiscoveryPin`): an older failure cannot
-undo a newer pending pin, and a newer failure cannot undo an older pin that later succeeds. Session
-updates and their ordering are unchanged.
+graph-list reads only when the previous discovery pin (or the id it was reconciled to, below) still
+matches the active ID, connection epoch, and switch ticket. It preserves the current bootstrap marker,
+including its absence after consumption; only the original same-session bootstrap can create one. A new
+target or invalidated ownership retains the original reset and invalidation behavior.
+A settled pin does not decide the active ID by its own outcome: every session response can move the
+JWT, so `settleDiscoveryPin` (`lib/active-connection.ts`) waits until no discovery update is pending,
+whatever its target, and then sets the active ID to the connection the last session response named (a
+successful update names its target; a declined one, via `ConnectionSwitchRejectedError.adopted`, the
+connection the JWT kept). If no response returned a session (network error, a 500, or next-auth
+skipping an update while another is loading), it unpins and lets the JWT answer. So neither an older nor
+a newer failure, for the same or a different target, unpins a connection a later response confirmed,
+and a declined response after a successful one does not leave the id on a connection the session no
+longer names. It leaves the id alone when it already matches, when a manual switch moved it or began
+during the update (connection epoch or switch ticket changed), or when sign-out replaced the
+pin state. Session updates and their ordering are unchanged.
 Restored tabs additionally wait for the saved query timeout (`lib/timeoutInitialization.ts`), keyed on the session's user and
 connection details plus the storage prefix's connection, so a reload never re‑runs them with
 `timeout=0`.

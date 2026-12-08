@@ -22,6 +22,7 @@ test("rejects when the session still names the previous connection", async () =>
         (error: unknown) => {
             assert.ok(error instanceof ConnectionSwitchRejectedError);
             assert.match((error as Error).message, /still on a/);
+            assert.equal((error as ConnectionSwitchRejectedError).adopted, "a");
             return true;
         }
     );
@@ -30,7 +31,7 @@ test("rejects when the session still names the previous connection", async () =>
 test("rejects when the session names no connection at all", async () => {
     await assert.rejects(
         () => switchSessionConnection(async () => null, "b"),
-        ConnectionSwitchRejectedError
+        (error: unknown) => error instanceof ConnectionSwitchRejectedError && error.adopted === null
     );
 });
 

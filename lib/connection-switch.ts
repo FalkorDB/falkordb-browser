@@ -17,12 +17,17 @@ export type SessionUpdater = (data: {
 }) => Promise<unknown>;
 
 export class ConnectionSwitchRejectedError extends Error {
+  // The connection the resolved session still names; null when no session
+  // came back (the update failed or was skipped), so the JWT did not move.
+  readonly adopted: string | null;
+
   constructor(requested: string, adopted: string | null) {
     super(
       `Session did not adopt connection ${requested}` +
       (adopted ? ` (still on ${adopted})` : " (no active connection)")
     );
     this.name = "ConnectionSwitchRejectedError";
+    this.adopted = adopted;
   }
 }
 
