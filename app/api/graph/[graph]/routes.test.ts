@@ -378,25 +378,27 @@ test("count endpoints report unexpected session failures as an SSE server error"
     }
 });
 
-test("info route selects each supported metadata query and read-only executor", async () => {
+test("info route runs each supported metadata query read-only for every role", async () => {
     const cases = [
-        ["(function)", "CALL dbms.procedures() YIELD name as info", "query"],
-        ["(property key)", "CALL db.propertyKeys() YIELD propertyKey as info", "query"],
-        ["(label)", "CALL db.labels() YIELD label as info", "roQuery"],
-        ["(relationship type)", "CALL db.relationshipTypes() YIELD relationshipType as info", "query"],
+        ["(function)", "CALL dbms.procedures() YIELD name as info"],
+        ["(property key)", "CALL db.propertyKeys() YIELD propertyKey as info"],
+        ["(label)", "CALL db.labels() YIELD label as info"],
+        ["(relationship type)", "CALL db.relationshipTypes() YIELD relationshipType as info"],
     ] as const;
 
-    for (const [type, query, mode] of cases) {
-        const state = harness({ role: type === "(label)" ? "Read-Only" : "Admin" });
-        const response = await info.GET(
-            request(`graph-one/info?type=${encodeURIComponent(type)}`),
-            routeParams(),
-        );
+    for (const role of ["Admin", "Read-Only"]) {
+        for (const [type, query] of cases) {
+            const state = harness({ role });
+            const response = await info.GET(
+                request(`graph-one/info?type=${encodeURIComponent(type)}`),
+                routeParams(),
+            );
 
-        assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), { result: { data: [{ info: "value" }] } });
-        assert.deepEqual(state.selectedGraphIds, ["graph-one"]);
-        assert.deepEqual(state.graphCalls, [{ mode, query }]);
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), { result: { data: [{ info: "value" }] } });
+            assert.deepEqual(state.selectedGraphIds, ["graph-one"]);
+            assert.deepEqual(state.graphCalls, [{ mode: "roQuery", query }], `${role} ${type}`);
+        }
     }
 });
 
@@ -426,7 +428,7 @@ test("info route passes through authentication responses and reports query failu
     assert.equal(queryResponse.status, 400);
     assert.deepEqual(await queryResponse.json(), { message: "metadata query failed" });
     assert.deepEqual(queryState.graphCalls, [{
-        mode: "query",
+        mode: "roQuery",
         query: "CALL db.labels() YIELD label as info",
     }]);
 });

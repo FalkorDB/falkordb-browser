@@ -1440,8 +1440,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         .filter((value): value is string => typeof value === "string");
     }
 
-    const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
-    const result = await securedFetch(`/api/graph/${prepareArg(name)}/info?type=${prepareArg(type)}${readOnlyParam}`, {
+    const result = await securedFetch(`/api/graph/${prepareArg(name)}/info?type=${prepareArg(type)}`, {
       method: "GET",
     }, gToast, gInd, cid);
 

@@ -307,8 +307,7 @@ export default function Page() {
                 .filter((value): value is string => typeof value === "string");
         }
 
-        const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
-        const result = await securedFetch(`/api/graph/${prepareArg(graphName)}/info?type=${prepareArg(type)}${readOnlyParam}`, {
+        const result = await securedFetch(`/api/graph/${prepareArg(graphName)}/info?type=${prepareArg(type)}`, {
             method: "GET",
             signal: options?.signal,
         }, toast, setIndicator, options?.connectionId);

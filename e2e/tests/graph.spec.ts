@@ -309,6 +309,24 @@ test.describe("Graph Tests", () => {
     }
   });
 
+  test(`@admin Remove graph via API -> read its info via API -> validate graph stays removed`, async () => {
+    // The editor and Graph Info panel fetch metadata per graph, so a request can
+    // reach the server just after the graph was deleted; it must not recreate it.
+    const graphName = getRandomString("graph");
+    await apiCall.addGraph(graphName);
+    try {
+      await apiCall.removeGraph(graphName, "admin");
+      for (const type of ["(function)", "(property key)", "(label)", "(relationship type)"] as const) {
+        expect((await apiCall.getGraphInfo(graphName, type)).status).toBe(400);
+      }
+      expect((await apiCall.getGraphs("admin")).opts).not.toContain(graphName);
+    } finally {
+      if ((await apiCall.getGraphs("admin")).opts.includes(graphName)) {
+        await apiCall.removeGraph(graphName, "admin");
+      }
+    }
+  });
+
   test(`@admin Add graph via UI -> remove graph via API -> Verify graph removal in UI`, async () => {
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     const graphName1 = getRandomString("graph");

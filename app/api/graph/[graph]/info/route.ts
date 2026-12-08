@@ -1,6 +1,6 @@
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { NextRequest, NextResponse } from "next/server";
-import { getCorsHeaders, resolveGraphReadOnly } from "../../../utils";
+import { getCorsHeaders } from "../../../utils";
 
 // eslint-disable-next-line import/prefer-default-export
 export async function GET(
@@ -14,7 +14,7 @@ export async function GET(
       return session;
     }
 
-    const { client, user } = session;
+    const { client } = session;
     const { graph: graphId } = await params;
     const type = request.nextUrl.searchParams.get("type") as
       | "(function)"
@@ -22,7 +22,6 @@ export async function GET(
       | "(label)"
       | "(relationship type)"
       | null;
-    const isReadOnly = resolveGraphReadOnly(request, user.role, graphId);
 
     try {
       const getQuery = () => {
@@ -40,11 +39,9 @@ export async function GET(
         }
       };
 
-      const graph = client.selectGraph(graphId);
-
-      const result = isReadOnly
-          ? await graph.roQuery(getQuery())
-          : await graph.query(getQuery());
+      // Always read-only: a writable GRAPH.QUERY on a missing key creates an
+      // empty graph, so a metadata read racing a delete would resurrect the graph.
+      const result = await client.selectGraph(graphId).roQuery(getQuery());
 
       return NextResponse.json({ result }, { status: 200, headers: getCorsHeaders(request) });
     } catch (error) {
