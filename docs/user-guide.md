@@ -163,5 +163,9 @@ Custom expiration dates use the selected local calendar day, ending at
 23:59:59.999 in the browser's timezone, including daylight-saving transitions.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
-On desktop, token revocation controls leave room for the support widget.
-The desktop chat panel also sits above the widget so its send button remains accessible.
+
+## Support widget
+
+On desktop, the floating support widget does not cover controls: token revocation
+controls leave room for it, and the chat panel sits above it so its send button stays
+reachable.

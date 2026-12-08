@@ -216,10 +216,10 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   missing recordings or recorder errors fail collection, even when server coverage exists.
   Original script responses are captured in case Chromium loses a source during
   navigation; a source missing from both the recording and its response fails collection.
-  Server-only test jobs do not require or launch a browser. The updated gate waits for all
-  12 shard uploads (6 shards × 2 server lines) plus the TLS, cluster and stateless uploads,
-  and the Docker upload
-  when the workflow declares it, not just an `e2e` flag from one job.
+  Server-only test jobs do not require or launch a browser. For each server line (4.x and
+  6.x) the updated gate waits for the smoke upload, all six shard uploads and the TLS,
+  cluster and stateless uploads, plus the Docker upload when the workflow declares it,
+  not just an `e2e` or `smoke` flag from one job.
   It waits up to 15 minutes for required uploads to appear
   and finish processing before reporting missing names. Docker is required only
   when the measured commit's workflow declares Docker coverage; reruns of older
@@ -243,11 +243,13 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   `FALKORDB_SMOKE=1`, and **fail** (rather than skipping) if that is set but no server is
   reachable. Run locally with:
   ```bash
-  docker run -d -p 6379:6379 falkordb/falkordb:v4.22.5
+  docker run -d --rm --name falkordb-4x -p 6379:6379 falkordb/falkordb:v4.22.5
   FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke
+  docker rm -f falkordb-4x
 
-  docker run -d -p 6379:6379 falkordb/falkordb:6.2.1
+  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.2.1
   FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke
+  docker rm -f falkordb-6x
   ```
   The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
   testing. A 6.x tag has no `v` prefix; a 4.x tag does.
