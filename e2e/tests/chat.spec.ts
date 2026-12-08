@@ -130,16 +130,10 @@ test.describe("Chat Feature Tests", () => {
       await chat.selectGraphByName(graphName);
       await chat.openChat();
       await chat.fillChatInput("Who is Alice?");
-      await page.evaluate(() => {
-        const widget = document.createElement("div");
-        Object.assign(widget.style, {
-          position: "fixed", right: "24px", bottom: "24px",
-          width: "68px", height: "68px", zIndex: "9999",
-        });
-        document.body.appendChild(widget);
-      });
+      await chat.simulateSupportWidgetOverlay();
 
-      await chat.chatSendButton.click({ timeout: 5000 });
+      // Playwright refuses to click a button another element covers.
+      await chat.clickChatSendButton();
       expect(await chat.getNotificationErrorToast()).toBe(true);
     } finally {
       await apiCall.removeGraph(graphName);

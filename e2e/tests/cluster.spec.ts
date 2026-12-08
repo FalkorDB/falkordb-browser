@@ -182,8 +182,8 @@ test.describe("Cluster Functionality Tests", () => {
         expect((await deleteGraph()).ok()).toBe(true);
         deleted = true;
       } finally {
-        // Best effort after a failure, so the original error is the one reported.
-        if (!deleted) await deleteGraph();
+        // Soft after a failure: the original error stays reported and a leaked graph is listed too.
+        if (!deleted) expect.soft((await deleteGraph()).ok(), `remove graph ${graphName}`).toBe(true);
       }
     });
 
@@ -219,11 +219,16 @@ test.describe("Cluster Functionality Tests", () => {
       const graphUrl = (graphName: string) => `${urls.api.graphUrl}${encodeURIComponent(graphName)}`;
       const created = new Set<string>();
       try {
-        await Promise.all(graphNames.map(async (graphName) => {
+        // Settle every create before asserting, so the cleanup sees each graph that was made.
+        const creates = await Promise.allSettled(graphNames.map(async (graphName) => {
           const response = await page.request.post(graphUrl(graphName), { headers: ORIGIN });
-          expect(response.ok(), await response.text()).toBe(true);
-          created.add(graphName);
+          if (response.ok()) created.add(graphName);
+          return response;
         }));
+        for (const create of creates) {
+          if (create.status === "rejected") throw create.reason;
+          expect(create.value.ok(), await create.value.text()).toBe(true);
+        }
 
         const listed = await page.request.get(urls.api.graphUrl);
         expect(listed.ok()).toBe(true);
@@ -231,7 +236,8 @@ test.describe("Cluster Functionality Tests", () => {
       } finally {
         const deleted = await Promise.all([...created].map((graphName) =>
           page.request.delete(graphUrl(graphName), { headers: ORIGIN })));
-        expect(deleted.map((response) => response.ok())).toEqual([...created].map(() => true));
+        // Soft, so a failed cleanup is listed without replacing the body's error.
+        expect.soft(deleted.map((response) => response.ok())).toEqual([...created].map(() => true));
       }
 
       const remaining = (await (await page.request.get(urls.api.graphUrl)).json() as { opts: string[] }).opts;
