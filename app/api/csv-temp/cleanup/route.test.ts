@@ -1,10 +1,18 @@
-import test, { after } from "node:test";
+import test, { type TestContext, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest } from "next/server.js";
+
+// Replaces process.env for one test. t.mock.property would do this, but it needs
+// Node 24.3 and package.json allows any Node 24.
+function replaceEnv(t: TestContext, env: NodeJS.ProcessEnv): void {
+    const original = process.env;
+    process.env = env;
+    t.after(() => { process.env = original; });
+}
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const storageModule = "data:text/javascript,export function getCsvStorageProvider() { return globalThis.__cleanupRouteStorage; }";
@@ -42,7 +50,7 @@ const request = (method: string, headers: Record<string, string> = {}) =>
 after(() => { delete globalThis.__cleanupRouteStorage; });
 
 test("cleanup fails closed when no secret is configured", async (t) => {
-    t.mock.property(process, "env", { NODE_ENV: "test" });
+    replaceEnv(t, { NODE_ENV: "test" });
     globalThis.__cleanupRouteStorage = { cleanupExpired: async () => assert.fail("must not access storage") };
     const response = await GET(request("GET"));
     assert.equal(response.status, 503);
@@ -50,7 +58,7 @@ test("cleanup fails closed when no secret is configured", async (t) => {
 });
 
 test("cleanup rejects invalid credentials without touching storage", async (t) => {
-    t.mock.property(process, "env", { NODE_ENV: "test", CSV_TEMP_CLEANUP_SECRET: "test-cleanup-secret" });
+    replaceEnv(t, { NODE_ENV: "test", CSV_TEMP_CLEANUP_SECRET: "test-cleanup-secret" });
     globalThis.__cleanupRouteStorage = { cleanupExpired: async () => assert.fail("must not access storage") };
     const response = await POST(request("POST", { "x-csv-cleanup-secret": "wrong" }));
     assert.equal(response.status, 401);
@@ -58,7 +66,7 @@ test("cleanup rejects invalid credentials without touching storage", async (t) =
 });
 
 test("GET cron and POST cleanup pass the configured expiry cutoff to storage", async (t) => {
-    t.mock.property(process, "env", {
+    replaceEnv(t, {
         NODE_ENV: "test", CSV_TEMP_CLEANUP_SECRET: "test-cleanup-secret", CRON_SECRET: "test-cron-secret", CSV_TEMP_TTL_SECONDS: "60",
     });
     t.mock.method(Date, "now", () => 1_000_000);
@@ -79,7 +87,7 @@ test("GET cron and POST cleanup pass the configured expiry cutoff to storage", a
 });
 
 test("cleanup reports storage failures without exposing internal details", async (t) => {
-    t.mock.property(process, "env", { NODE_ENV: "test", CSV_TEMP_CLEANUP_SECRET: "test-cleanup-secret" });
+    replaceEnv(t, { NODE_ENV: "test", CSV_TEMP_CLEANUP_SECRET: "test-cleanup-secret" });
     const log = t.mock.method(console, "error", () => {});
     globalThis.__cleanupRouteStorage = { cleanupExpired: async () => { throw new Error("private storage details"); } };
     const response = await POST(request("POST", { "x-csv-cleanup-secret": "test-cleanup-secret" }));

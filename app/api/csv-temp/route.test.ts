@@ -7,6 +7,14 @@ import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
 import { hashOwner, isValidCsvKey } from "../../lib/csv-key.ts";
 
+// Replaces process.env for one test. t.mock.property would do this, but it needs
+// Node 24.3 and package.json allows any Node 24.
+function replaceEnv(t: TestContext, env: NodeJS.ProcessEnv): void {
+    const original = process.env;
+    process.env = env;
+    t.after(() => { process.env = original; });
+}
+
 type Session = NextResponse | { user: { id: string; role: string } };
 type CsvUploadFixture = {
     session: Session;
@@ -84,7 +92,7 @@ after(() => {
 });
 
 function configure(t: TestContext): CsvUploadFixture {
-    t.mock.property(process, "env", {
+    replaceEnv(t, {
         ...process.env,
         CSV_TEMP_SIGNING_SECRET: "csv-temp-upload-route-test-secret",
     });

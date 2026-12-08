@@ -8,6 +8,14 @@ import { NextRequest, NextResponse } from "next/server.js";
 import type { CsvDirectUploadRequest, CsvDirectUploadTarget, CsvStorageMode } from "../../../lib/csv-storage.ts";
 import { hashOwner, isValidCsvKey } from "../../../lib/csv-key.ts";
 
+// Replaces process.env for one test. t.mock.property would do this, but it needs
+// Node 24.3 and package.json allows any Node 24.
+function replaceEnv(t: TestContext, env: NodeJS.ProcessEnv): void {
+    const original = process.env;
+    process.env = env;
+    t.after(() => { process.env = original; });
+}
+
 type Fixture = {
     session: NextResponse | { user: { id: string; role: string } };
     mode: CsvStorageMode;
@@ -56,7 +64,7 @@ const request = (body: string, query = "") => new NextRequest(`http://localhost/
 const json = (body: unknown) => JSON.stringify(body);
 
 function configure(t: TestContext): Fixture {
-    t.mock.property(process, "env", { NODE_ENV: "test", CSV_TEMP_SIGNING_SECRET: "test-signing-secret", CSV_MAX_FILE_SIZE_MB: "1" });
+    replaceEnv(t, { NODE_ENV: "test", CSV_TEMP_SIGNING_SECRET: "test-signing-secret", CSV_MAX_FILE_SIZE_MB: "1" });
     const fixture: Fixture = { session: { user: { id: "owner-1", role: "Admin" } }, mode: "s3", provider: {} };
     globalThis.__directCsvFixture = fixture;
     return fixture;

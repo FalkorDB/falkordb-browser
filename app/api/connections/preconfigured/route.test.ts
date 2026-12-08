@@ -1,9 +1,17 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+
+// Replaces process.env for one test. t.mock.property would do this, but it needs
+// Node 24.3 and package.json allows any Node 24.
+function replaceEnv(t: TestContext, env: NodeJS.ProcessEnv): void {
+    const original = process.env;
+    process.env = env;
+    t.after(() => { process.env = original; });
+}
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 registerHooks({
@@ -33,7 +41,7 @@ const request = (origin?: string) => new Request("http://localhost/api/connectio
 });
 
 test("reports no configured connection with no-store headers", async (t) => {
-    t.mock.property(process, "env", { NODE_ENV: "test" });
+    replaceEnv(t, { NODE_ENV: "test" });
     const response = await GET(request());
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { configured: false, autoConnect: false });
@@ -42,7 +50,7 @@ test("reports no configured connection with no-store headers", async (t) => {
 });
 
 test("prefills a manual connection without exposing credentials or certificates", async (t) => {
-    t.mock.property(process, "env", {
+    replaceEnv(t, {
         NODE_ENV: "test",
         FALKORDB_HOST: "database.example",
         FALKORDB_PORT: "6380",
@@ -61,7 +69,7 @@ test("prefills a manual connection without exposing credentials or certificates"
 });
 
 test("hides connection details on auto-connect and warns without logging the password", async (t) => {
-    t.mock.property(process, "env", {
+    replaceEnv(t, {
         NODE_ENV: "test",
         FALKORDB_HOST: "database.example", FALKORDB_USERNAME: "operator", FALKORDB_PASSWORD: "test-password",
     });
@@ -76,7 +84,7 @@ test("hides connection details on auto-connect and warns without logging the pas
 });
 
 test("rejects malformed configuration without exposing the invalid value", async (t) => {
-    t.mock.property(process, "env", { NODE_ENV: "test", FALKORDB_HOST: "database.example", FALKORDB_PORT: "invalid-port" });
+    replaceEnv(t, { NODE_ENV: "test", FALKORDB_HOST: "database.example", FALKORDB_PORT: "invalid-port" });
     t.mock.method(console, "error", () => {});
     const response = await GET(request());
     assert.equal(response.status, 500);
