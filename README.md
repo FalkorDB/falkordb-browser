@@ -165,7 +165,8 @@ Agent rules (coverage bar, docs and design-doc upkeep, PR readiness including re
 review thread) live in [`.github/copilot-instructions.md`](./.github/copilot-instructions.md),
 shared with Claude Code through [`CLAUDE.md`](./CLAUDE.md); path-specific rules are in
 `.github/instructions/`. PR readiness needs the [superpowers](https://github.com/obra/superpowers)
-plugin (install commands in the instructions). Design plans are in [`docs/design/`](./docs/design/README.md).
+plugin: `.claude/settings.json` enables it for Claude Code in this repository, and agents
+install it themselves when it is missing (commands in the instructions). Design plans are in [`docs/design/`](./docs/design/README.md).
 
 ### Testing
 
