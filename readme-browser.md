@@ -27,7 +27,7 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
 - **Cypher query editor (Monaco)**
   - Editor-style experience for writing Cypher.
   - Keyboard shortcuts include:
-    - Run: `Enter` (and `Cmd/Ctrl + Enter` in the query-history editor)
+    - Run: `Enter` or `Cmd/Ctrl + Enter`, in both the main and query-history editors
     - Insert newline: `Shift + Enter`
   - Includes Cypher keyword/function completion (based on the Browser’s built-in lists).
 - **Results views**

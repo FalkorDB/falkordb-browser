@@ -8,21 +8,20 @@ import { getQueryRequestParam, getRandomString } from "../infra/utils";
 
 /**
  * Runs `body`, then removes `graphs` (read after `body`, so it may add to the list).
- * removeGraph resolves with the HTTP status instead of throwing on error responses, so check it;
- * a leak fails the test only when the body passed, so cleanup never replaces the test's own error.
+ * removeGraph resolves with the HTTP status instead of throwing on error responses, so check it.
+ * The check is soft: a leak always fails the test, and when the body failed too it is reported
+ * next to the body's own error instead of replacing it.
  */
 async function withGraphCleanup(apicalls: ApiCalls, graphs: string[], body: () => Promise<void>): Promise<void> {
-    let bodyFailed = true;
     try {
         await body();
-        bodyFailed = false;
     } finally {
         const results = await Promise.allSettled(graphs.map((name) => apicalls.removeGraph(name, "admin")));
         const failures = results.flatMap((result, index) => {
             if (result.status === "rejected") return [`${graphs[index]}: ${String(result.reason)}`];
             return result.value.status >= 400 ? [`${graphs[index]}: HTTP ${result.value.status}`] : [];
         });
-        if (failures.length > 0 && !bodyFailed) throw new Error(`Failed to remove graph(s): ${failures.join("; ")}`);
+        expect.soft(failures, "graphs that cleanup failed to remove").toEqual([]);
     }
 }
 
