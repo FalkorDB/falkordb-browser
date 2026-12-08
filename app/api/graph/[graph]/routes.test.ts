@@ -402,7 +402,7 @@ test("info route selects each supported metadata query and read-only executor", 
 
 test("info route rejects missing and unknown metadata types without querying", async (t) => {
     t.mock.method(console, "error", () => {});
-    for (const [url, message] of [["graph-one/info", "Type is required"], ["graph-one/info?type=(unknown)", "Invalid Type"]]) {
+    for (const [url, message] of [["graph-one/info", "Type is required"], ["graph-one/info?type=", "Invalid Type"], ["graph-one/info?type=(unknown)", "Invalid Type"]]) {
         const state = harness();
         const response = await info.GET(request(url), routeParams());
 

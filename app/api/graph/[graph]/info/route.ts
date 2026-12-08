@@ -36,7 +36,7 @@ export async function GET(
           case "(relationship type)":
             return "CALL db.relationshipTypes() YIELD relationshipType as info";
           default:
-            throw new Error(type ? "Invalid Type" : "Type is required");
+            throw new Error(type === null ? "Type is required" : "Invalid Type");
         }
       };
 
