@@ -212,14 +212,14 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
    **If the plugin is missing, install it yourself without asking** (the maintainers decided
    this review is required; never skip it or substitute another review):
    - Claude Code: the repository's `.claude/settings.json` enables
-     `superpowers@claude-plugins-official`, so a session in this repo offers to install it.
-     Otherwise run `claude plugin install superpowers@claude-plugins-official --scope user`
-     (or `/plugin install superpowers@claude-plugins-official`), then reload plugins or start
-     a new session so the skills load.
+     `superpowers@claude-plugins-official` but does not install it. If it is missing, run
+     `claude plugin install superpowers@claude-plugins-official --scope project`, then run
+     `/reload-plugins` or start a new session so the skills load.
    - Copilot CLI: `copilot plugin marketplace add obra/superpowers-marketplace`, then
      `copilot plugin install superpowers@superpowers-marketplace`.
 
-   Ask the user only if the installation itself fails; do not skip this step silently.
+   Ask the user only if the installation fails or the skills still do not load after a reload;
+   do not skip this step silently.
 5. **In the last round, watch CI to the end.** After the final push, wait for every check to
    finish (`gh pr checks <PR> --watch`) and confirm they all pass, then re-check the threads one
    more time: a late review or a red check starts another round.
