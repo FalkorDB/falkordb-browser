@@ -53,7 +53,16 @@ test("@admin overlapping sync for the same connection preserves the graph list",
   });
 
   try {
-    await page.goto(urls.graphUrl);
+    const [connectionInfo, memoryInfo] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === "/api/connection-info"),
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/info" && url.searchParams.get("section") === "memory";
+      }),
+      page.goto(urls.graphUrl),
+    ]);
+    expect(connectionInfo.ok()).toBe(true);
+    expect(memoryInfo.ok()).toBe(true);
     await expect(graph.memoryValue).toBeVisible();
     releaseDiscovery();
     await expect.poll(() => updates).toBe(1);
