@@ -828,7 +828,9 @@ test.describe("Tutorial", () => {
         expect(creations).toEqual([]);
         expect(await page.evaluate(key => localStorage.getItem(key), badKey)).toBe("not-json");
         await page.evaluate(key => localStorage.removeItem(key), badKey);
-        await page.reload();
+        // Not a reload: with one user graph on the shared DB the app selects it and
+        // writes ?graph= into the URL, and a share link holds the tutorial back.
+        await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
         await page.getByTestId("skipTutorial").click();
         await expect(page.getByTestId("tutorialSpotlight")).toHaveCount(0, { timeout: 30000 });
@@ -1815,7 +1817,9 @@ test.describe("Tutorial", () => {
             const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
             await browser.setPageToFullScreen();
             await tutorial.changeLocalStorage("true");
-            await tutorial.refreshPage();
+            // A reload would keep any ?graph= the app wrote for an auto-selected graph,
+            // and a share link holds the tutorial back.
+            await browser.navigateTo(urls.graphUrl);
             await tutorial.waitForStep("Welcome to FalkorDB Browser");
             await tutorial.skip();
 
