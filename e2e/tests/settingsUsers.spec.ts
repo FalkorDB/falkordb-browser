@@ -273,16 +273,16 @@ test.describe('@Config Settings users tests', () => {
                     await settingsUsersPage.closeUserForm();
                     expect(await settingsUsersPage.isEditUserFormNotVisible()).toBe(true);
                     await expect(page).toHaveURL(url => url.pathname === new URL(urls.settingsUrl).pathname);
-                    await page.getByTestId("logoutButton").click();
-                    await page.getByTestId("logoutConfirm").click();
+                    const header = new HeaderComponent(page);
+                    await header.openLogoutDialog();
+                    await header.confirmLogout();
                     if (manualLogoutFailsOnce) {
                         await expect(page).toHaveURL(url => url.pathname === new URL(urls.settingsUrl).pathname);
                         if (!sessionStorageUnavailable) {
                             expect(await page.evaluate(key => window.sessionStorage.getItem(key), PASSWORD_CHANGE_LOGOUT_TARGET_KEY))
                                 .toBe(`/login?host=${connection.host}&port=${connection.port}&username=${username}&tls=true&signedOut=true`);
                         }
-                        await expect(page.getByTestId("logoutConfirm")).toBeVisible();
-                        await page.getByTestId("logoutConfirm").click();
+                        await header.confirmLogout();
                     }
                     await expect(page).toHaveURL(url => url.pathname === "/login"
                         && url.searchParams.get("host") === connection.host
