@@ -245,8 +245,11 @@ Discovery can run again while session synchronization is in flight. A repeat pin
 graph-list reads only when the previous discovery pin still matches the active ID, connection epoch,
 and switch ticket. It preserves the current bootstrap marker, including its absence after consumption;
 only the original same-session bootstrap can create one. A new target or invalidated ownership retains
-the original reset and invalidation behavior. A failed pin only rolls back the active ID if that
-attempt still owns it; an older failure cannot undo a newer pending pin. Session updates and their ordering are unchanged.
+the original reset and invalidation behavior. A repeat pin joins the owner it repeats
+(`claimDiscoveryPin`), and a failed pin rolls back the active ID only when that owner is still current,
+none of its pins was adopted and none is still pending (`settleDiscoveryPin`): an older failure cannot
+undo a newer pending pin, and a newer failure cannot undo an older pin that later succeeds. Session
+updates and their ordering are unchanged.
 Restored tabs additionally wait for the saved query timeout (`lib/timeoutInitialization.ts`), keyed on the session's user and
 connection details plus the storage prefix's connection, so a reload never re‑runs them with
 `timeout=0`.

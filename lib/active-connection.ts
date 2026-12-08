@@ -16,7 +16,15 @@ let activeConnectionId: string | null = null;
 // results, so a switch (including A→B→A, where the id repeats) is still detected.
 let connectionEpoch = 0;
 
-export type DiscoveryPinOwner = { id: string; epoch: number; switchTicket: number };
+// Repeat pins join the owner they repeat, so a rollback waits for every pin in
+// the group: any of them succeeding means the session adopted `id`.
+export type DiscoveryPinOwner = {
+  id: string;
+  epoch: number;
+  switchTicket: number;
+  pending: number;
+  adopted: boolean;
+};
 
 export function decideDiscoveryPin(input: {
   currentId: string | null;
@@ -24,7 +32,7 @@ export function decideDiscoveryPin(input: {
   targetId: string;
   epoch: number;
   switchTicket: number;
-  owner: DiscoveryPinOwner | null;
+  owner: Pick<DiscoveryPinOwner, "id" | "epoch" | "switchTicket"> | null;
 }): { invalidate: boolean; bootstrap: "set" | "clear" | "preserve" } {
   const bootstrap = input.currentId === null && input.sessionId === input.targetId;
   const repeat = input.currentId === input.targetId
@@ -35,11 +43,34 @@ export function decideDiscoveryPin(input: {
   return { invalidate: !bootstrap, bootstrap: bootstrap ? "set" : "clear" };
 }
 
-export function releaseDiscoveryPinOwner(
+/** A repeat pin joins `current`; any other pin starts a new owner group. */
+export function claimDiscoveryPin(
   current: DiscoveryPinOwner | null,
-  failed: DiscoveryPinOwner,
-): DiscoveryPinOwner | null {
-  return current === failed ? null : current;
+  repeat: boolean,
+  pin: Pick<DiscoveryPinOwner, "id" | "epoch" | "switchTicket">,
+): DiscoveryPinOwner {
+  if (repeat && current) {
+    current.pending += 1;
+    return current;
+  }
+  return { ...pin, pending: 1, adopted: false };
+}
+
+/**
+ * Records that one pin of `pin`'s group settled. Rolls back only when the
+ * group still owns the pin and its last pending pin failed without any pin of
+ * the group having been adopted; the owner is then released so a retry
+ * invalidates as a fresh pin.
+ */
+export function settleDiscoveryPin(
+  current: DiscoveryPinOwner | null,
+  pin: DiscoveryPinOwner,
+  adopted: boolean,
+): { owner: DiscoveryPinOwner | null; rollback: boolean } {
+  pin.pending -= 1;
+  if (adopted) pin.adopted = true;
+  if (current !== pin || pin.adopted || pin.pending > 0) return { owner: current, rollback: false };
+  return { owner: null, rollback: true };
 }
 
 export function setActiveConnectionIdGlobal(id: string | null) {

@@ -8,7 +8,7 @@ import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, 
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
-import { decideDiscoveryPin, releaseDiscoveryPinOwner, type DiscoveryPinOwner } from "@/lib/active-connection";
+import { claimDiscoveryPin, decideDiscoveryPin, settleDiscoveryPin, type DiscoveryPinOwner } from "@/lib/active-connection";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -2265,7 +2265,9 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setActiveConnectionId(id);
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
-      const owner = { id, epoch: pinnedEpoch, switchTicket: switchTicketRef.current };
+      const owner = claimDiscoveryPin(discoveryPinOwnerRef.current, decision.bootstrap === "preserve", {
+        id, epoch: pinnedEpoch, switchTicket: switchTicketRef.current,
+      });
       discoveryPinOwnerRef.current = owner;
       // Capture the JWT identity before updateSession can adopt a different id.
       if (decision.bootstrap !== "preserve") {
@@ -2274,18 +2276,20 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       try {
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {
-        const ownsPin = discoveryPinOwnerRef.current === owner;
-        discoveryPinOwnerRef.current = releaseDiscoveryPinOwner(discoveryPinOwnerRef.current, owner);
-        // Undo only our own pin. A switch started during the await has already
-        // moved the id on and is waiting for the reset effect to release its
-        // gate slot; clearing the id here makes that effect see A→null→B, and
-        // it skips both transitions, so the gate never reopens.
-        if (ownsPin && getConnectionEpoch() === pinnedEpoch) {
+        const settled = settleDiscoveryPin(discoveryPinOwnerRef.current, owner, false);
+        discoveryPinOwnerRef.current = settled.owner;
+        // Undo only our own pin, and only once no repeat of it is pending or
+        // was adopted. A switch started during the await has already moved
+        // the id on and is waiting for the reset effect to release its gate
+        // slot; clearing the id here makes that effect see A→null→B, and it
+        // skips both transitions, so the gate never reopens.
+        if (settled.rollback && getConnectionEpoch() === pinnedEpoch) {
           setActiveConnectionId(null);
           setActiveConnectionIdGlobal(null);
         }
         throw error;
       }
+      settleDiscoveryPin(discoveryPinOwnerRef.current, owner, true);
     };
 
     (async () => {
