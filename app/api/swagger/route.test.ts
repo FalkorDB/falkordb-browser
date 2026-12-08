@@ -1,18 +1,11 @@
 import assert from "node:assert/strict";
-import test, { type TestContext, after } from "node:test";
+import test, { after } from "node:test";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import swaggerSpec from "./swagger-spec.ts";
-
-// Replaces process.env for one test. t.mock.property would do this, but it needs
-// Node 24.3 and package.json allows any Node 24.
-function replaceEnv(t: TestContext, env: NodeJS.ProcessEnv): void {
-    const original = process.env;
-    process.env = env;
-    t.after(() => { process.env = original; });
-}
+import replaceEnv from "../test-env.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const swaggerSpecUrl = new URL("./swagger-spec.ts", import.meta.url).href;

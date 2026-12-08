@@ -21,7 +21,7 @@ export async function GET(
       | "(property key)"
       | "(label)"
       | "(relationship type)"
-      | undefined;
+      | null;
     const isReadOnly = resolveGraphReadOnly(request, user.role, graphId);
 
     try {

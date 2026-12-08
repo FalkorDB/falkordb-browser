@@ -340,3 +340,16 @@ test("POST reports credential storage failures", async (t) => {
     assert.equal(storeResponse.status, 500);
     assert.deepEqual(await storeResponse.json(), { message: "Failed to store token" });
 });
+
+test("POST answers an unexpected failure with a generic 500", async (t) => {
+    const consoleError = t.mock.method(console, "error", () => {});
+    const failure = new Error("secret store unreadable");
+
+    const { connectionAttempts } = harness({ secretError: failure });
+    const response = await POST(postRequest("{}"));
+
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { message: "Internal server error" });
+    assert.deepEqual(consoleError.mock.calls.map((call) => call.arguments), [["Token generation error:", failure]]);
+    assert.equal(connectionAttempts.length, 0);
+});
