@@ -205,10 +205,21 @@ jobs:
           # 1 ms timeouts) on the shared database, which empties or times out
           # any query another project runs meanwhile. Run them only afterwards,
           # with their own results and report folders so neither run wipes the other's.
+          # --no-deps reuses the auth files the first run's setup project wrote.
+          # Their serial groups leave some shards with no settings test, hence
+          # --pass-with-no-tests; the listing check fails the job if the
+          # project selects no test at all.
+          if ! npx playwright test --list --no-deps \
+            --grep-invert "@tls|@cluster" \
+            --project="[Admin: Settings - Chromium]" | grep -Eq '^Total: [1-9][0-9]* tests? in'; then
+            echo "::error::The [Admin: Settings - Chromium] project selects no tests"
+            status=1
+          fi
           PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/settings \
             npx playwright test \
             --grep-invert "@tls|@cluster" \
             --project="[Admin: Settings - Chromium]" \
+            --no-deps \
             --shard=${{ matrix.shard }}/6 \
             --workers=3 \
             --output=test-results/settings \
