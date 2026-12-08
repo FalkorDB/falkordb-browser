@@ -539,6 +539,8 @@ test("adding a label to an unlabeled node removes its empty category", async () 
     assert.deepEqual(selected.labels, [""]);
 
     await graph.addLabel("Person", selected);
+    // Let any work addLabel left pending finish, so it cannot restore the empty category.
+    await new Promise((resolve) => { setImmediate(resolve); });
 
     assert.deepEqual(selected.labels, ["Person"]);
     assert.equal(graph.LabelsMap.has(""), false);
