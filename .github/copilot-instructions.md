@@ -57,8 +57,8 @@ That is the floor; your own bar is **95%** for the lines you change.
 Rules for every change:
 
 1. **Every behavior change ships with meaningful tests** that fail without it. Aim for
-   100% of touched lines and at least 95% Codecov patch coverage; the current enforced
-   floor is 85%. Check the finalized `coverage/patch` result when available, and explain
+   100% of touched lines; Codecov patch coverage must reach at least 95% (the enforced
+   floor is 85%). Check the finalized `coverage/patch` result when available, and explain
    uncovered lines or unavailable coverage rather than claiming the target was met.
    Do not game coverage (no assertion-free tests or coverage-ignore directives to dodge real logic).
 2. **Put logic where it is testable.** Extract decisions out of `.tsx` components and
