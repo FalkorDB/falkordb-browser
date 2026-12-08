@@ -122,6 +122,17 @@ async function streamToDisk(
       if (!terminalError) terminalError = { error, status };
     };
 
+    // An oversized file fails the upload, so stop reading the request there
+    // instead of draining the rest of the body through the parser.
+    let source: Readable | null = null;
+    let aborted = false;
+    const rejectTooLarge = () => {
+      recordError(413, "File is too large.");
+      if (aborted) return;
+      aborted = true;
+      source?.destroy();
+    };
+
     // Resolve only once busboy has closed AND any in-flight store has settled, so
     // a late partsLimit/filesLimit/fieldsLimit or parse error isn't missed by
     // returning success the moment the file stream ends.
@@ -209,7 +220,7 @@ async function streamToDisk(
       let sizeLimitHit = false;
       fileStream.on("limit", () => {
         sizeLimitHit = true;
-        recordError(413, "File is too large.");
+        rejectTooLarge();
       });
       storePending = true;
       fs.promises
@@ -231,7 +242,7 @@ async function streamToDisk(
               bytesWritten += chunk.length;
               if (bytesWritten > sizeLimit) {
                 sizeLimitHit = true;
-                recordError(413, "File is too large.");
+                rejectTooLarge();
               }
               callback(null, sizeLimitHit ? undefined : chunk);
             },
@@ -293,11 +304,10 @@ async function streamToDisk(
     // Use pipeline (not a bare .pipe) so errors on the source stream — e.g. a
     // client disconnect mid-upload — are handled instead of being silently
     // dropped or surfacing as an unhandled 'error' event.
-    pipeline(
-      Readable.fromWeb(body as NodeReadableStream<Uint8Array>),
-      busboy
-    ).catch((err: unknown) => {
-      console.error("Upload stream error:", err);
+    source = Readable.fromWeb(body as NodeReadableStream<Uint8Array>);
+    pipeline(source, busboy).catch((err: unknown) => {
+      // An abort for an oversized file already recorded its 413.
+      if (!aborted) console.error("Upload stream error:", err);
       recordError(400, parseUploadErrorMessage(err));
       busboyClosed = true;
       settleIfReady();

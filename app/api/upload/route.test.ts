@@ -161,6 +161,40 @@ test("an oversized stream is rejected and removed after writing has started", { 
     assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
 });
 
+test("an oversized upload stops reading the request at the limit", { timeout: 15_000 }, async () => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    const before = new Set(await fs.readdir(uploadDir));
+    const boundary = "upload-abort-test";
+    const encoder = new TextEncoder();
+    const head = encoder.encode(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="huge.cypher"\r\nContent-Type: text/plain\r\n\r\n`);
+    const chunk = new Uint8Array(64 * 1024).fill(97);
+    const total = 10 * MAX_FILE_SIZE;
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+            if (sent === 0) controller.enqueue(head);
+            if (sent >= total) {
+                controller.enqueue(encoder.encode(`\r\n--${boundary}--\r\n`));
+                controller.close();
+                return;
+            }
+            controller.enqueue(chunk);
+            sent += chunk.length;
+        },
+    });
+    const response = await POST(new NextRequest("http://localhost/api/upload", {
+        method: "POST",
+        headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+        body,
+        duplex: "half",
+    }));
+
+    assert.equal(response.status, 413);
+    assert.equal((await response.json()).error, "File is too large.");
+    assert.ok(sent < 2 * MAX_FILE_SIZE, `read ${sent} bytes of a ${total}-byte upload`);
+    assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
+});
+
 test("a file exactly at the size limit is stored in full", async () => {
     const content = "a".repeat(MAX_FILE_SIZE);
     const response = await POST(requestWithFile("maximum.cypher", "text/plain", content));
