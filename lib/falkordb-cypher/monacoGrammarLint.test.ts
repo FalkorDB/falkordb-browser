@@ -71,7 +71,6 @@ describe("Monaco grammar integration", () => {
     const model = {
       uri: { toString: () => "test://removed-model" },
       getValue: () => "MATCH (n RETURN n",
-      isDisposed: () => true,
     } as monaco.editor.ITextModel;
     currentModel = model;
     const editor = {
@@ -90,6 +89,35 @@ describe("Monaco grammar integration", () => {
     currentModel = null;
     onChange();
     subscription.dispose();
+    assert.deepEqual(getGrammarDiagnostics(model), []);
+  });
+
+  it("skips marker cleanup on a model Monaco already disposed but still drops its diagnostics", () => {
+    const markerCalls: monaco.editor.IMarkerData[][] = [];
+    const model = {
+      uri: { toString: () => "test://disposed-model" },
+      getValue: () => "MATCH (n RETURN n",
+      isDisposed: () => true,
+    } as monaco.editor.ITextModel;
+    const editor = {
+      getModel: () => model,
+      onDidChangeModelContent: () => ({ dispose() {} }),
+    } as unknown as monaco.editor.IStandaloneCodeEditor;
+    const monacoInstance = {
+      MarkerSeverity: { Error: 8 },
+      editor: {
+        setModelMarkers: (_model: monaco.editor.ITextModel, _owner: string, value: monaco.editor.IMarkerData[]) => {
+          markerCalls.push(value);
+        },
+      },
+    } as Monaco;
+
+    const subscription = attachGrammarLinting(monacoInstance, editor, createFalkorCypherEngine(), () => {});
+    assert.equal(markerCalls.length, 1);
+    assert.ok(getGrammarDiagnostics(model).length > 0);
+
+    subscription.dispose();
+    assert.equal(markerCalls.length, 1);
     assert.deepEqual(getGrammarDiagnostics(model), []);
   });
 

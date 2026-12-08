@@ -156,7 +156,7 @@ test("API rate limiting falls back to X-Real-IP and then unknown", async () => {
     assert.equal(unknownSecond.status, 429);
 });
 
-test("rate-limit cleanup removes expired entries without waiting", async (t) => {
+test("rate-limit timestamps expire once the window has passed", async (t) => {
     setRateLimits("1", "0");
     const path = "/api/cleanup";
     const headers = { "x-forwarded-for": "203.0.113.84" };

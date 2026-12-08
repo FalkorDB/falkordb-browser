@@ -1,6 +1,28 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { setActiveConnectionIdGlobal, uploadFileWithProgress, type ToastFn } from "./utils.ts";
+import { registerHooks } from "node:module";
+import type { ToastFn } from "./utils.ts";
+
+declare global {
+  var __uploadTestSignOut: ((options?: { callbackUrl?: string }) => Promise<void>) | undefined;
+}
+
+// Replace next-auth's signOut so the session-invalid path can be observed.
+const utilsUrl = new URL("./utils.ts", import.meta.url).href;
+const testSignOutModule = `data:text/javascript,${encodeURIComponent(
+  "export function signOut(options) { return globalThis.__uploadTestSignOut(options); }",
+)}`;
+globalThis.__uploadTestSignOut = async () => {};
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === utilsUrl && specifier === "next-auth/react") {
+      return { url: testSignOutModule, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { setActiveConnectionIdGlobal, uploadFileWithProgress } = await import("./utils.ts");
 
 class FakeXMLHttpRequest {
   static latest: FakeXMLHttpRequest;
@@ -85,6 +107,25 @@ describe("uploadFileWithProgress", () => {
       assert.equal(toasts[0].rawMessage, "Upload rejected");
       assert.deepEqual(indicators, expectedIndicators);
     }
+  });
+
+  it("signs out without a toast when the server marks the session invalid", async () => {
+    const signOutCalls: ({ callbackUrl?: string } | undefined)[] = [];
+    // Rejecting resets the module's in-flight guard, so later tests can sign out again.
+    globalThis.__uploadTestSignOut = async (options) => { signOutCalls.push(options); throw new Error("test sign-out"); };
+    const indicators: string[] = [];
+    const toasts: Parameters<ToastFn>[0][] = [];
+    const result = uploadFileWithProgress("/api/upload", file(), (toast) => toasts.push(toast), (value) => indicators.push(value));
+    const xhr = FakeXMLHttpRequest.latest;
+    xhr.status = 401;
+    xhr.responseHeaders.set("X-Session-Invalid", "1");
+    xhr.responseText = '{"message":"Expired"}';
+    xhr.onload?.();
+
+    assert.deepEqual(await result, { ok: false, status: 401, body: '{"message":"Expired"}' });
+    assert.deepEqual(signOutCalls, [{ callbackUrl: "/login" }]);
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(indicators, ["offline"]);
   });
 
   it("reports network errors and timeouts", async () => {

@@ -119,15 +119,15 @@ test("rejects malformed element requests before running queries", async (t) => {
     t.mock.method(console, "error", () => {});
     const calls = session();
     const cases = [
-        [route.POST, { type: "node", label: [], attributes: [] }],
-        [route.POST, { type: false, label: ["R"], attributes: [], selectedNodes: [{ id: 1 }] }],
-        [route.POST, { type: false, label: [], attributes: [], selectedNodes: [{ id: 1 }, { id: 2 }] }],
-        [route.DELETE, { type: "node" }],
+        [route.POST, { type: "node", label: [], attributes: [] }, /^type: Invalid input/],
+        [route.POST, { type: false, label: ["R"], attributes: [], selectedNodes: [{ id: 1 }] }, /^Selected nodes are required$/],
+        [route.POST, { type: false, label: [], attributes: [], selectedNodes: [{ id: 1 }, { id: 2 }] }, /^Label is required$/],
+        [route.DELETE, { type: "node" }, /^type: Invalid input/],
     ] as const;
-    for (const [handler, body] of cases) {
+    for (const [handler, body, message] of cases) {
         const response = await handler(request(handler === route.POST ? "POST" : "DELETE", body), params);
         assert.equal(response.status, 400);
-        assert.equal(typeof (await response.json()).message, "string");
+        assert.match((await response.json()).message, message);
     }
     assert.equal(calls.length, 0);
 });
@@ -200,17 +200,17 @@ test("updates and deletes properties for nodes and relationships", async () => {
 test("rejects invalid labels and properties without running queries", async () => {
     const calls = session();
     const attempts = [
-        () => label.POST(request("POST", { label: "" }), params),
-        () => label.DELETE(request("DELETE", { label: "" }), params),
-        () => attribute.POST(request("POST", { type: true, value: "not a date", valueType: "date" }), attributeParams),
-        () => attribute.DELETE(request("DELETE", { type: "node" }), attributeParams),
-        () => attribute.POST(request("POST", { type: true, value: "x" }, "?propertyKey="), attributeParams),
-        () => attribute.DELETE(request("DELETE", { type: true }, "?propertyKey="), attributeParams),
-    ];
-    for (const attempt of attempts) {
+        [() => label.POST(request("POST", { label: "" }), params), "label: Label cannot be empty"],
+        [() => label.DELETE(request("DELETE", { label: "" }), params), "label: Label cannot be empty"],
+        [() => attribute.POST(request("POST", { type: true, value: "not a date", valueType: "date" }), attributeParams), 'value: Expected the format 2025-09-15 for valueType "date"'],
+        [() => attribute.DELETE(request("DELETE", { type: "node" }), attributeParams), "type: Invalid Type"],
+        [() => attribute.POST(request("POST", { type: true, value: "x" }, "?propertyKey="), attributeParams), "Property key must not be empty"],
+        [() => attribute.DELETE(request("DELETE", { type: true }, "?propertyKey="), attributeParams), "Property key must not be empty"],
+    ] as const;
+    for (const [attempt, message] of attempts) {
         const response = await attempt();
         assert.equal(response.status, 400);
-        assert.equal(typeof (await response.json()).message, "string");
+        assert.equal((await response.json()).message, message);
     }
     assert.deepEqual(calls, []);
 });

@@ -99,6 +99,7 @@ describe("pickCommittedChatApiKey", () => {
 
 test("persists selected chat key ids only under the active connection scope", (t) => {
   const storage = configureBrowserStorage(t);
+  storage.setItem("selectedChatApiKeyId", "legacy-id");
 
   persistSelectedChatApiKeyId("selected-id");
 

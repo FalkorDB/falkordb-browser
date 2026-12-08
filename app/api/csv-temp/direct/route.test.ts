@@ -21,6 +21,7 @@ declare global {
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient() { return globalThis.__directCsvFixture.session; }";
 const storageModule = "data:text/javascript,export function getResolvedCsvStorageMode() { return globalThis.__directCsvFixture.mode; } export function getCsvStorageProvider() { return globalThis.__directCsvFixture.provider; }";
+const graphUploadModule = "data:text/javascript,export let CSV_UPLOAD_ENABLED = true; export function setCsvUploadEnabled(enabled) { CSV_UPLOAD_ENABLED = enabled; }";
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -29,7 +30,7 @@ registerHooks({
             if (specifier === "@/app/lib/csv-storage") return { url: storageModule, shortCircuit: true };
             if (specifier === "@/app/lib/csv-key") return nextResolve(new URL("../../../lib/csv-key.ts", import.meta.url).href, context);
             if (specifier === "@/app/lib/csv-temp-config") return nextResolve(new URL("../../../lib/csv-temp-config.ts", import.meta.url).href, context);
-            if (specifier === "@/lib/graphUpload") return nextResolve(new URL("../../../../lib/graphUpload.ts", import.meta.url).href, context);
+            if (specifier === "@/lib/graphUpload") return { url: graphUploadModule, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier.startsWith(".") && !specifier.endsWith(".ts")) return nextResolve(`${specifier}.ts`, context);
         }
@@ -48,6 +49,7 @@ registerHooks({
 });
 
 const { POST } = await import("./route.ts");
+const { setCsvUploadEnabled } = await import(graphUploadModule);
 const request = (body: string, query = "") => new NextRequest(`http://localhost/api/csv-temp/direct${query}`, {
     method: "POST", body, headers: { origin: "http://localhost", "content-type": "application/json" },
 });
@@ -61,6 +63,18 @@ function configure(t: TestContext): Fixture {
 }
 
 after(() => { Reflect.deleteProperty(globalThis, "__directCsvFixture"); });
+
+test("rejects uploads while CSV upload is disabled, before authenticating", async (t) => {
+    const fixture = configure(t);
+    const denied = NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    fixture.session = denied;
+    setCsvUploadEnabled(false);
+    t.after(() => setCsvUploadEnabled(true));
+
+    const response = await POST(request("{}"));
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { message: "CSV upload is temporarily disabled." });
+});
 
 test("passes through authentication failures and rejects read-only uploads", async (t) => {
     const fixture = configure(t);

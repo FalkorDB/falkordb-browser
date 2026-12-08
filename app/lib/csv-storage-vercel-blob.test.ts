@@ -20,7 +20,8 @@ registerHooks({
 
 const { VercelBlobCsvStorage } = await import("./csv-storage-vercel-blob.ts");
 const OWNER = "a".repeat(32);
-const KEY = "11111111-1111-4111-8111-111111111111";
+// Hex letters, so the upper-cased key below exercises key normalization.
+const KEY = "abcdef12-3456-4abc-8def-abcdef123456";
 const PATHNAME = `coverage/csv/${OWNER}-${KEY}.csv`;
 
 test("store, public read, and delete use the exact owner-scoped blob", async (t) => {

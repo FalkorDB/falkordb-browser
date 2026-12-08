@@ -90,6 +90,7 @@ function request(origin = "https://browser.example"): NextRequest {
     });
 }
 
+// The base environment serves local uploads over plain http://, which FalkorDB refuses.
 test("GET reports trusted session capabilities without requiring a database connection", async (t) => {
     const fixture = configure(t);
 
@@ -141,19 +142,25 @@ test("GET reports cloud uploads as usable while honoring the file URI setting", 
     assert.equal(fixture.sessionCalls, 1);
 });
 
-test("GET disables local uploads when they would produce an unreadable HTTP URL", async (t) => {
-    const fixture = configure(t, {
-        CSV_LOCAL_LOAD_URI_MODE: "http",
-        CSV_SERVE_BASE_URL: "http://files.example",
-        LOAD_CSV_FILE_URI: "false",
-    });
+for (const { name, env, expected } of [
+    {
+        name: "enables local uploads served over HTTPS",
+        env: { CSV_LOCAL_LOAD_URI_MODE: "http", CSV_SERVE_BASE_URL: "https://files.example" },
+        expected: { uploadEnabled: true, fileUriSupported: true },
+    },
+    {
+        name: "disables local file:// uploads when file URIs are turned off",
+        env: { CSV_LOCAL_LOAD_URI_MODE: "file", LOAD_CSV_FILE_URI: "false" },
+        expected: { uploadEnabled: false, fileUriSupported: false },
+    },
+]) {
+    test(`GET ${name}`, async (t) => {
+        const fixture = configure(t, env);
 
-    const response = await GET(request());
+        const response = await GET(request());
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {
-        uploadEnabled: false,
-        fileUriSupported: false,
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), expected);
+        assert.equal(fixture.sessionCalls, 1);
     });
-    assert.equal(fixture.sessionCalls, 1);
-});
+}

@@ -947,7 +947,7 @@ describe("API URL normalization", () => {
 });
 
 describe("securedFetch session invalidation", () => {
-  it("awaits sign-out completion when the server marks the session invalid", async () => {
+  it("starts one sign-out while it is in flight and retries after it fails", async () => {
     const originalFetch = globalThis.fetch;
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
     const signOut = installDeferredSignOut();
@@ -965,13 +965,15 @@ describe("securedFetch session invalidation", () => {
       });
     };
 
+    const fetchInvalidSession = () => securedFetch(
+      "/api/graph/demo",
+      {},
+      (toast) => { toasts.push(toast.title); },
+      (state) => { indicators.push(state); },
+    );
+
     try {
-      const response = await securedFetch(
-        "/api/graph/demo",
-        {},
-        (toast) => { toasts.push(toast.title); },
-        (state) => { indicators.push(state); },
-      );
+      const response = await fetchInvalidSession();
 
       assert.equal(response.status, 401);
       assert.deepEqual(toasts, []);
@@ -980,8 +982,16 @@ describe("securedFetch session invalidation", () => {
       const attempt = signOut.attempt;
       assert.ok(attempt);
       assert.deepEqual(attempt.options, { callbackUrl: "/login" });
+
+      await fetchInvalidSession();
+      assert.equal(signOut.attempts, 1, "a second invalid response must not start another sign-out");
+
       attempt.reject(new Error("sign-out unavailable"));
       await assert.rejects(attempt.completion, /sign-out unavailable/);
+      await fetchInvalidSession();
+      assert.equal(signOut.attempts, 2, "a failed sign-out must not block the next one");
+      assert.deepEqual(toasts, []);
+      assert.deepEqual(indicators, ["offline", "offline", "offline"]);
     } finally {
       if (signOut.attempt) {
         signOut.attempt.reject(new Error("test cleanup"));
@@ -1373,7 +1383,7 @@ describe("getSSEGraphResult error handling", () => {
     }
   });
 
-  it("awaits sign-out completion when an EventSource reports an invalid session", async () => {
+  it("starts sign-out when an EventSource reports an invalid session", async () => {
     const mock = installMockEventSource();
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
     const signOut = installDeferredSignOut();

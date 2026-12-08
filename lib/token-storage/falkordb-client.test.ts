@@ -323,14 +323,16 @@ test("closing the PAT client is safe without a connection and clears a closed co
 
 test("closing the PAT client logs close failures and retains the connection", async (t) => {
   clearTokenDatabaseEnvironment(t);
-  t.mock.method(console, "error", () => {});
+  const consoleError = t.mock.method(console, "error", () => {});
   const fake = createMockClient();
   mockConnection(t, fake);
   await getPATFalkorDBClient();
-  fake.state.closeError = new Error("close failed");
+  const closeError = new Error("close failed");
+  fake.state.closeError = closeError;
 
   await closePATFalkorDBClient();
   assert.equal(fake.state.closeCalls, 1);
+  assert.deepEqual(consoleError.mock.calls.map((call) => call.arguments), [["Error closing PAT FalkorDB connection:", closeError]]);
   assert.equal(await getPATFalkorDBClient(), fake.client);
   assert.equal(fake.state.closeCalls, 1);
 });

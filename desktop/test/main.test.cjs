@@ -16,6 +16,7 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
     const children = [];
     const privateDirs = [];
     let quitCalls = 0;
+    let nextPort = 43210;
     app.isPackaged = false;
     app.getPath = () => "/test/user-data";
     app.requestSingleInstanceLock = () => lock;
@@ -57,7 +58,7 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
                 children.push(child);
                 queueMicrotask(() => {
                     if (children.length <= exitsBeforeListening) child.emit("exit", 1);
-                    else child.emit("message", { type: "listening", port: 43210 });
+                    else child.emit("message", { type: "listening", port: options.env.port });
                 });
                 return child;
             },
@@ -66,7 +67,7 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
     const shell = {
         HOST: "127.0.0.1",
         buildServerEnv: (_env, options) => options,
-        choosePort: async () => 43210,
+        choosePort: async () => nextPort++,
         ensurePrivateDir: (dir) => privateDirs.push(dir),
         isAppUrl,
         isExternalWebUrl,
@@ -144,7 +145,10 @@ test("startup retries a child exit before the server starts", async (t) => {
     const session = launch(t, { exitsBeforeListening: 2 });
     await nextTurn();
     assert.equal(session.children.length, 3);
+    // Each attempt picks a fresh port, and the window opens on the one that started.
+    assert.deepEqual(session.children.map((child) => child.options.env.port), [43210, 43211, 43212]);
     assert.equal(session.windows.length, 1);
+    assert.equal(session.windows[0].url, "http://127.0.0.1:43212");
     assert.equal(session.quitCalls, 0);
     session.app.emit("before-quit");
     assert.equal(session.children[2].killed, true);

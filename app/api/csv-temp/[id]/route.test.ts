@@ -153,8 +153,11 @@ test("GET rejects invalid keys, owners, and signatures without opening local fil
     const invalidOwner = new URL(signedRequest(owner, key).url);
     invalidOwner.searchParams.set("o", "../user");
     const ownerResponse = await GET(new NextRequest(invalidOwner), params(key));
+    // Keep the valid, unexpired timestamp and swap one signature character so the
+    // request fails the HMAC comparison rather than the expiry check.
     const invalidToken = new URL(signedRequest(owner, key).url);
-    invalidToken.searchParams.set("t", "1.invalid");
+    const [expMs, signature] = invalidToken.searchParams.get("t")!.split(".");
+    invalidToken.searchParams.set("t", `${expMs}.${signature[0] === "0" ? "1" : "0"}${signature.slice(1)}`);
     const tokenResponse = await GET(new NextRequest(invalidToken), params(key));
 
     assert.equal(invalidKey.status, 404);
@@ -233,8 +236,8 @@ test("DELETE blocks read-only sessions and rejects invalid keys without deleting
 
 test("DELETE removes only the authenticated owner's normalized CSV key", async (t) => {
     const fixture = configure(t);
-    const normalizedKey = "11111111-1111-4111-8111-111111111111";
-    const mixedCaseKey = `  ${normalizedKey.toUpperCase()}  `;
+    const normalizedKey = "abcdef12-3456-4abc-8def-abcdef123456";
+    const mixedCaseKey = `  ${normalizedKey.slice(0, 18).toUpperCase()}${normalizedKey.slice(18)}  `;
 
     const response = await DELETE(
         request(mixedCaseKey, "DELETE"),

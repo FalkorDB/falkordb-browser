@@ -203,6 +203,7 @@ test("POST rejects sessions without an active connection", async () => {
     const response = await POST(request());
 
     assert.equal(response.status, 401);
+    assert.equal(response.headers.get("X-Session-Invalid"), "1");
     assert.deepEqual(await response.json(), {
         message: "No active connection. Please sign in again.",
         code: "SESSION_INVALID",
@@ -214,6 +215,7 @@ test("POST rejects missing or unusable connection records", async () => {
     harness({ record: null });
     const missingResponse = await POST(request());
     assert.equal(missingResponse.status, 401);
+    assert.equal(missingResponse.headers.get("X-Session-Invalid"), "1");
     assert.deepEqual(await missingResponse.json(), {
         message: "No active connection. Please sign in again.",
         code: "SESSION_INVALID",
@@ -222,6 +224,7 @@ test("POST rejects missing or unusable connection records", async () => {
     harness({ record: connectionRecord({ user_id: "different-session" }) });
     const wrongOwnerResponse = await POST(request());
     assert.equal(wrongOwnerResponse.status, 401);
+    assert.equal(wrongOwnerResponse.headers.get("X-Session-Invalid"), "1");
     assert.deepEqual(await wrongOwnerResponse.json(), {
         message: "No active connection. Please sign in again.",
         code: "SESSION_INVALID",
@@ -230,6 +233,7 @@ test("POST rejects missing or unusable connection records", async () => {
     harness({ record: connectionRecord({ kind: "pat" }) });
     const patResponse = await POST(request());
     assert.equal(patResponse.status, 401);
+    assert.equal(patResponse.headers.get("X-Session-Invalid"), "1");
 });
 
 test("POST reports session and storage lookup failures", async (t) => {

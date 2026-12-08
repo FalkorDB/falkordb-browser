@@ -87,27 +87,29 @@ test("verifyCsvCapability rejects a different owner/key, expiry, tamper, or secr
     }
 });
 
-test("hashOwner accepts each configured secret fallback and rejects missing secrets", () => {
+test("hashOwner uses the signing-secret fallbacks in priority order and rejects missing secrets", () => {
     const secretNames = ["CSV_TEMP_SIGNING_SECRET", "ENCRYPTION_KEY", "NEXTAUTH_SECRET", "AUTH_SECRET"] as const;
     const originalSecrets = secretNames.map((name) => process.env[name]);
+    const setOnly = (names: readonly string[]) => {
+        for (const name of secretNames) delete process.env[name];
+        for (const name of names) process.env[name] = `${name}-unit-test-secret`;
+    };
 
     try {
-        for (const name of secretNames) {
-            delete process.env[name];
-        }
-
+        setOnly([]);
         assert.throws(() => hashOwner("user-123"), /A signing secret .* is required/);
 
-        const hashes = [];
-        for (const name of secretNames.slice(1)) {
-            for (const secretName of secretNames) {
-                delete process.env[secretName];
-            }
-            process.env[name] = `${name}-unit-test-secret`;
-            hashes.push(hashOwner("user-123"));
+        const hashes = new Set<string>();
+        for (let index = 0; index < secretNames.length; index += 1) {
+            setOnly([secretNames[index]]);
+            const expected = hashOwner("user-123");
+            hashes.add(expected);
+            // With every lower-priority secret also set, this one still decides the hash.
+            setOnly(secretNames.slice(index));
+            assert.equal(hashOwner("user-123"), expected, secretNames[index]);
         }
 
-        assert.equal(new Set(hashes).size, secretNames.length - 1);
+        assert.equal(hashes.size, secretNames.length);
     } finally {
         for (let index = 0; index < secretNames.length; index += 1) {
             const name = secretNames[index];

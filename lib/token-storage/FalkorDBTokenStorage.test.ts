@@ -199,10 +199,10 @@ test("isTokenActive reports whether a matching unexpired token exists", async (t
   const { calls, storage } = configureStorage(t, [{ data: [{ token_id: "token-1" }] }, { data: [] }, {}]);
 
   assert.equal(await storage.isTokenActive("hash"), true);
-  assert.equal(await storage.isTokenActive("expired-hash"), false);
+  assert.equal(await storage.isTokenActive("unmatched-hash"), false);
   assert.equal(await storage.isTokenActive("missing-data"), false);
   assert.match(calls[0].query, /t\.expires_at = -1 OR t\.expires_at > \$now/);
-  assert.deepEqual(calls.map(({ params }) => params.token_hash), ["hash", "expired-hash", "missing-data"]);
+  assert.deepEqual(calls.map(({ params }) => params.token_hash), ["hash", "unmatched-hash", "missing-data"]);
   assert.equal(typeof calls[0].params.now, "number");
 });
 

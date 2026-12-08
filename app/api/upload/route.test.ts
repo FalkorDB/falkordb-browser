@@ -72,6 +72,8 @@ test("valid Cypher upload is written under the authenticated user's directory", 
 });
 
 test("read-only and unauthenticated requests are rejected before storing files", async () => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    const before = new Set(await fs.readdir(uploadDir));
     const readOnly = requestWithFile("input.cypher", "text/plain", "RETURN 1");
     readOnly.headers.set("x-test-role", "Read-Only");
     const denied = await POST(readOnly);
@@ -80,6 +82,7 @@ test("read-only and unauthenticated requests are rejected before storing files",
     const unauthorized = requestWithFile("input.cypher", "text/plain", "RETURN 1");
     unauthorized.headers.set("x-test-denied", "yes");
     assert.equal((await POST(unauthorized)).status, 401);
+    assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
 });
 
 test("invalid types, malformed multipart and missing file fields return client errors", async () => {
@@ -226,6 +229,8 @@ test("a content-validation failure removes the finalized upload before returning
 });
 
 test("multipart uploads reject additional files and text fields", async () => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    const before = new Set(await fs.readdir(uploadDir));
     const forms = [new FormData(), new FormData()];
     forms[0].append("file", new File(["RETURN 1"], "first.cypher", { type: "text/plain" }));
     forms[0].append("file", new File(["RETURN 2"], "second.cypher", { type: "text/plain" }));
@@ -236,4 +241,10 @@ test("multipart uploads reject additional files and text fields", async () => {
         assert.equal(response.status, 400);
         assert.equal((await response.json()).error, error);
     }
+    // The stored first file is removed without being awaited, so wait for it to go.
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+        if ((await fs.readdir(uploadDir)).length === before.size) break;
+        await new Promise((resolve) => { setImmediate(resolve); });
+    }
+    assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
 });

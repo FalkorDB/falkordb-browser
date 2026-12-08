@@ -210,7 +210,7 @@ test("profile query failures are returned as bad requests", async (t) => {
     assert.equal(log.mock.callCount(), 1);
 });
 
-test("authentication responses pass through without selecting a graph", async () => {
+test("authentication responses pass through unchanged", async () => {
     const authResponse = NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     globalThis.__graphProfileRouteTest = {
         async getClient() {

@@ -44,12 +44,13 @@ describe("Cypher completion candidates", () => {
   });
 
   it("resolves completion context using the caret line and 0-based column", () => {
-    const text = "MATCH (n)\nRETURN n";
+    // Line 1 ends with a space so its end-of-line caret (column 10) follows a complete pattern.
+    const text = "MATCH (n) \nRETURN n";
     const returnCandidates = collectCandidates(text, { line: 2, column: 8 }, schema);
     assert.ok(returnCandidates.some(({ label, kind }) => label === "my.fn()" && kind === "function"));
     assert.ok(returnCandidates.some(({ label, kind }) => label === "DISTINCT" && kind === "keyword"));
 
-    const patternCandidates = collectCandidates(text, { line: 1, column: 11 }, schema);
+    const patternCandidates = collectCandidates(text, { line: 1, column: 10 }, schema);
     assert.ok(patternCandidates.some(({ label, kind }) => label === "WHERE" && kind === "keyword"));
     assert.ok(patternCandidates.every(({ kind }) => kind === "keyword"));
   });

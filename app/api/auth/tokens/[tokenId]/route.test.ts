@@ -174,14 +174,16 @@ test("GET returns token details to its owner on the same endpoint", async () => 
 });
 
 test("GET normalizes empty hosts to localhost when checking ownership", async () => {
-    harness({
-        user: { role: "Member", username: "alice", host: "", port: 6380 },
-        token: tokenRecord({ host: "" }),
-    });
+    for (const [userHost, tokenHost] of [["", "localhost"], ["localhost", ""]]) {
+        harness({
+            user: { role: "Member", username: "alice", host: userHost, port: 6380 },
+            token: tokenRecord({ host: tokenHost }),
+        });
 
-    const response = await GET(request(), context());
+        const response = await GET(request(), context());
 
-    assert.equal(response.status, 200);
+        assert.equal(response.status, 200, `user host ${JSON.stringify(userHost)}, token host ${JSON.stringify(tokenHost)}`);
+    }
 });
 
 test("GET allows an administrator for the same endpoint", async () => {
