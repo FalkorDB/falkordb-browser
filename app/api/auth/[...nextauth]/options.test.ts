@@ -949,7 +949,8 @@ test("getClient rejects pre-binding bearer tokens with the renewal message", asy
     });
 });
 
-test("getClient falls back to the cookie session for a session JWT in the bearer header", async () => {
+test("getClient falls back to the cookie session for a session JWT in the bearer header", async (t) => {
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
     const current = reset();
     current.headers = new Headers({ Authorization: "Bearer session-jwt" });
     current.jwtPayload = { sub: "session-1", bv: 2 };
@@ -1136,6 +1137,7 @@ test("getClient fails closed on Token DB list failure even with an active cached
 });
 
 test("getClient refuses a healthy cached socket when its Token DB row is missing", async (t) => {
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
     t.mock.method(console, "warn", () => {});
     const current = reset();
     current.jwtToken = {
