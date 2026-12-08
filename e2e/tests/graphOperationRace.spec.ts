@@ -117,7 +117,7 @@ test.describe("Graph operation race conditions", () => {
       await repeatedDiscovery.promise;
       await graphReceived.promise;
       await repeatedPin.promise;
-      expect(pins[1] === pins[0]).toBe(true);
+      expect(pins[1]).toBe(pins[0]);
       releaseGraphs.resolve();
       releaseAdditionalGraphs.resolve();
       releasePins.resolve();
