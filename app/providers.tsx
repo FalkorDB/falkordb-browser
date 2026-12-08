@@ -40,7 +40,7 @@ import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta,
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
 import { reconcilePendingQueryHistoryProfileUpdates, updateQueryHistoryProfile, type QueryHistoryProfileUpdate } from "./graph/queryHistoryProfile";
-import { TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
+import { TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, isTutorialShowing, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
 
 /**
  * A live snapshot of everything the graph view is showing.
@@ -2900,8 +2900,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // An open tutorial is remounted (keyed by its activation) so it loads its
     // own samples here instead of walking the new server through the old ones.
     // The old server's samples stay recorded there for its next recovery.
-    const tutorialActivation = tutorialActivationRef.current;
-    if (tutorialActivation.open && tutorialClosingActivationRef.current !== tutorialActivation) {
+    if (isTutorialShowing(tutorialActivationRef.current, tutorialClosingActivationRef.current)) {
       tutorialConnectionRef.current = null;
       setUserGraphsBeforeTutorial([]);
       setUserGraphBeforeTutorial("");
@@ -3018,9 +3017,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         if (!isCurrentConnection()) return remaining;
         supersedeGraphRefreshes();
         if (requested.includes(graphNameRef.current) && !refreshed.names.includes(graphNameRef.current)) handleSetGraphName("");
-        setGraphNames(refreshed.opts);
-        graphNamesPublishedRef.current = true;
-        setGraphNamesLoaded(true);
+        // A tutorial still on screen (e.g. retrying a cancelled setup) keeps the
+        // user's list deferred; its close, or the refresh after it, publishes it.
+        if (!isTutorialShowing(tutorialActivationRef.current, tutorialClosingActivationRef.current)) {
+          setGraphNames(refreshed.opts);
+          graphNamesPublishedRef.current = true;
+          setGraphNamesLoaded(true);
+        }
       }
     } catch (error) {
       console.error("Could not publish the refreshed graph list after tutorial cleanup", error);

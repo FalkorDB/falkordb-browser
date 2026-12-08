@@ -1277,7 +1277,9 @@ test.describe("@admin Graph tabs", () => {
         const page = await browser.getPage();
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled({ timeout: 15000 });
         await tutorial.changeLocalStorage("true");
-        await page.reload();
+        // Not a reload: with one user graph on the shared DB the app selects it and
+        // writes ?graph= into the URL, and a share link holds the tutorial back.
+        await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
         // The tutorial defers the user's graph list until it closes.
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");

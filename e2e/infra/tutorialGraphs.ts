@@ -4,6 +4,9 @@ import { parseTutorialDemoOwnership, tutorialDemoOwnershipKey } from "../../lib/
 // The tutorial sample graphs this page's tab created, read from its ownership
 // records, so teardown can delete them when a test fails before Skip/Finish.
 export async function readOwnedTutorialGraphs(page: Page): Promise<string[]> {
+    // A page that never opened the app (a test that skipped first) has no
+    // storage to read: about:blank denies access to it.
+    if (!page.url().startsWith("http")) return [];
     const { ownerId, records } = await page.evaluate(() => {
         const ownerId = sessionStorage.getItem("tutorialDemoOwnerId");
         if (!ownerId) return { ownerId: null, records: [] };
