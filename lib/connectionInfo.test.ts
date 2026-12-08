@@ -9,7 +9,7 @@ describe("parseInfoField", () => {
     });
 
     it("matches the field name literally and only at a line start", () => {
-        assert.equal(parseInfoField("ab:1\r\n", "a.b"), undefined);
+        assert.equal(parseInfoField("axb:1\r\n", "a.b"), undefined);
         assert.equal(parseInfoField("master_port:1\r\nport:2\r\n", "port"), "2");
     });
 

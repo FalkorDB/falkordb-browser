@@ -16,18 +16,16 @@ function fakeGraph() {
 }
 
 describe("readGraphInfo", () => {
-    for (const [type, procedure] of [
-        ["(function)", "dbms.procedures()"],
-        ["(property key)", "db.propertyKeys()"],
-        ["(label)", "db.labels()"],
-        ["(relationship type)", "db.relationshipTypes()"],
+    for (const [type, query] of [
+        ["(function)", "CALL dbms.procedures() YIELD name RETURN name AS info"],
+        ["(property key)", "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS info"],
+        ["(label)", "CALL db.labels() YIELD label RETURN label AS info"],
+        ["(relationship type)", "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType AS info"],
     ] as const) {
         it(`reads ${type} with GRAPH.RO_QUERY so a deleted graph is never recreated`, async () => {
             const { graph, calls, result } = fakeGraph();
             assert.equal(await readGraphInfo(graph, type), result);
-            assert.equal(calls.length, 1);
-            assert.equal(calls[0].method, "roQuery");
-            assert.match(calls[0].query, new RegExp(`^CALL ${procedure.replace(/[.()]/g, "\\$&")} YIELD \\w+ RETURN \\w+ AS info$`));
+            assert.deepEqual(calls, [{ method: "roQuery", query }]);
         });
     }
 });
