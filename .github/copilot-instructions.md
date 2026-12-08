@@ -215,8 +215,14 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
 5. **In the last round, watch CI to the end.** After the final push, wait for every check to
    finish (`gh pr checks <PR> --watch`) and confirm they all pass, then re-check the threads one
    more time: a late review or a red check starts another round.
-6. Human review requests are addressed the same way.
-7. The PR template checklist is complete (tests, docs, design docs, superpowers review).
+6. **The PR template checklist is ticked** for every item above: tests, docs, design docs, code
+   quality, AI threads after 3 rounds, superpowers review, CI. Tick each one as soon as it is
+   true, and keep the checklist current after every round.
+7. **Human review never blocks the agent.** Items 1–6 are the agent's work: finish all of them
+   without waiting for a human, then report the PR as ready for human review. Human review is
+   a separate, last step owned by the maintainers, and its checklist item is the only one the
+   agent leaves unticked. When a human does comment, handle those threads like AI threads (fix
+   or answer, then resolve), and redo items 1–6 for the new commits.
 
 List review threads (act on those with `isResolved: false`) with:
 `gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{databaseId author{login} body path}}}}}}}' -f o=FalkorDB -f r=falkordb-browser -F n=<PR>`
