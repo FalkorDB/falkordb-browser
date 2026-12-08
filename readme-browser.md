@@ -27,7 +27,7 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
 - **Cypher query editor (Monaco)**
   - Editor-style experience for writing Cypher.
   - Keyboard shortcuts include:
-    - Run: `Enter` (and `Cmd/Ctrl + Enter` in the query-history editor)
+    - Run: `Enter` or `Cmd/Ctrl + Enter`, in both the main and query-history editors
     - Insert newline: `Shift + Enter`
   - Includes Cypher keyword/function completion (based on the Browser’s built-in lists).
 - **Results views**
@@ -111,6 +111,7 @@ The `/settings` area includes multiple sections:
 - **Users** (Admin)
   - List users and adjust roles.
   - Add and delete users.
+  - Changing your own password signs you out and prefills the database connection. Existing TLS material is retained server-side in a five-minute, HttpOnly handoff, so enter only the new password; TLS secrets and the handoff reference are not placed in the URL or browser-readable page state. If automatic sign-out fails, sign out manually to continue with the same connection details. If you switch to another connection before the change completes, you stay signed in to it and a warning names the closed connection to add again with the new password. If FalkorDB rejects the ACL save, a warning says it failed; if the save cannot be confirmed (for example, the connection drops), the warning says it may already be saved.
 - **Personal Access Tokens**
   - Generate tokens (with optional expiration).
   - Tokens are shown once at creation (copy-to-clipboard UX).
@@ -147,6 +148,8 @@ With an OpenAI, Groq, xAI, Ollama or LM Studio model configured in Settings:
 1. Open **Query History**.
 2. Filter by graph, search, and select a previous query.
 3. Review **Metadata / Explain / Profile**.
+4. Press **Ctrl+Enter** (or **Cmd+Enter** on macOS) to run a query in the
+   history or main editor. The shortcut remains available after closing history.
 
 ### 4) Export a graph
 1. Open graph management.
