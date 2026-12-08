@@ -17,10 +17,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  FALKORDB_4X_IMAGE: falkordb/falkordb:v4.22.5
-  FALKORDB_6X_IMAGE: falkordb/falkordb:6.2.1
-
 jobs:
   # Build job
   build:

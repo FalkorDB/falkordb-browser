@@ -20,6 +20,9 @@ concurrency:
 
 env:
   ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY || 'a3f5d8c2b7e4f1a0c9d6e8b2f5a7c3d1e9f2a4b8c6d3e7f1a5b9c2d8e4f0a6b3' }}
+  # Pinned server images for steps that start containers. Job `services` cannot
+  # read `env`, so the smoke and shard services repeat these tags as literals
+  # (as does drift-canary.yml for 4.x): bump every copy together.
   FALKORDB_4X_IMAGE: falkordb/falkordb:v4.22.5
   FALKORDB_6X_IMAGE: falkordb/falkordb:6.2.1
 
