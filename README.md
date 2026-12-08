@@ -274,10 +274,12 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
     -e REDIS_ARGS=/var/lib/falkordb/data/redis.conf falkordb/falkordb:v4.18.10
   ```
   Wait for the server to accept TLS connections, build the app with `npm run build`, then
-  start a dedicated app with the usual local authentication configuration and run the
-  reauthentication test:
+  start a dedicated app with its own throwaway authentication and encryption secrets (the app
+  requires `NEXTAUTH_SECRET` and a 64-hex-character `ENCRYPTION_KEY`, and a disposable
+  checkout has no `.env.local`) and run the reauthentication test:
   ```bash
-  SKIP_SERVER_IDENTITY_CHECK=true ./node_modules/.bin/next start > nextjs.log 2>&1 &
+  NEXTAUTH_SECRET="$(openssl rand -hex 32)" ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+    SKIP_SERVER_IDENTITY_CHECK=true ./node_modules/.bin/next start > nextjs.log 2>&1 &
   app_pid=$!
   # Wait for the app on localhost:3000 before running Playwright.
   E2E_AUTH_SERVER_LOG="$PWD/nextjs.log" SKIP_SERVER_IDENTITY_CHECK=true \
