@@ -183,7 +183,16 @@ jobs:
       - name: Show installed Alpine package versions
         run: |
           docker run --rm --entrypoint /bin/sh falkordb/falkordb-browser:test -c \
-            'cat /etc/alpine-release; apk list --installed | grep -E "^(busybox|busybox-binsh|ssl_client|libcrypto3|libssl3)-[0-9]"'
+            'set -e
+            cat /etc/alpine-release
+            packages=$(apk list --installed)
+            if printf "%s\n" "$packages" | grep -E "^(busybox|busybox-binsh|ssl_client|libcrypto3|libssl3)-[0-9]"; then
+              :
+            else
+              status=$?
+              if [ "$status" -ne 1 ]; then exit "$status"; fi
+              echo "Warning: no matching Alpine packages found" >&2
+            fi'
 
       - name: Run Trivy vulnerability scanner
         id: trivy-scan
