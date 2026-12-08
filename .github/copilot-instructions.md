@@ -46,14 +46,14 @@ npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/gener
 Desktop / mobile: `cd desktop && npm test` / `cd mobile && npm test` (also `npm run lint`).
 Before opening a PR run at least `npm run lint`, `npx tsc --noEmit` and `npm run test:coverage`.
 
-## Testing and coverage — the bar is ≥ 95% (CI currently enforces 80%)
+## Testing and coverage — the bar is ≥ 95% (CI enforces 85%)
 
 CI measures coverage over **every source file** (`app/`, `lib/`, `components/`, `auth.ts`,
 `proxy.ts`, desktop and mobile shells; not tests, `.d.ts` or `lib/falkordb-cypher/generated/`)
 across unit, smoke, e2e, desktop and mobile tests, merged by Codecov. Branch protection
-currently requires **80%** for the whole codebase (`coverage/project`) **and** for the lines a PR
+requires **85%** for the whole codebase (`coverage/project`) **and** for the lines a PR
 changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage-gate.mjs`.
-The intended CI floor is **85%**; your own bar is **95%** for the lines you change.
+That is the floor; your own bar is **95%** for the lines you change.
 The coverage gate checks each FalkorDB matrix leg's job and upload separately and
 recognizes older non-matrix workflows.
 
