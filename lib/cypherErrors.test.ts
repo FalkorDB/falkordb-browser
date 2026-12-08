@@ -54,6 +54,23 @@ const RECOGNIZED_SAMPLES: Array<{ message: string; id: string; needle: string }>
     { message: "Failed reading CSV header row", id: "csv-header-read-failed", needle: "FIELDTERMINATOR" },
   ];
 
+// Frozen live 6.2.1 messages for every drift case with a 6.x-specific expectation
+// (produced by the drift-case query, or by `query6` when set).
+const SIX_X_SAMPLES: Array<{ message: string; id: string; query?: string }> = [
+  { message: "Unknown function 'db.nope'", id: "procedure-not-registered", query: "CALL db.nope()" },
+  { message: "Delete type mismatch, expecting either Node or Relationship.", id: "delete-invalid-target" },
+  {
+    message: "Invalid input 'RETURN': expected ')', errCtx: MATCH (n) FOREACH (x IN [1] | RETURN x), pos 29",
+    id: "foreach-non-updating",
+    query: "MATCH (n) FOREACH (x IN [1] | RETURN x)",
+  },
+  { message: "WITH imports in CALL {} must consist of only simple references to outside variables", id: "call-import-simple-refs" },
+  { message: "Parameter p not found", id: "missing-parameters" },
+  { message: "File path must be a string", id: "csv-uri-not-string" },
+  { message: "File path must start with 'file://' prefix", id: "csv-unsupported-uri" },
+  { message: "Failed to canonicalize import folder path '/var/lib/FalkorDB/import/': No such file or directory (os error 2)", id: "csv-open-failed" },
+];
+
 describe("getCypherErrorHint — recognized FalkorDB errors", () => {
   RECOGNIZED_SAMPLES.forEach(({ message, id, needle }) => {
     it(`recognizes ${id}`, () => {
@@ -120,14 +137,6 @@ describe("getCypherErrorHint — disambiguates near-miss wordings", () => {
       "foreach-non-updating",
     );
   });
-  it("recognizes 6.x procedure names reported as unknown functions", () => {
-    const r = getCypherErrorHint(
-      "Unknown function 'db.nope'",
-      { query: "CALL db.nope()" }
-    );
-    assert.equal(r?.id, "procedure-not-registered");
-  });
-
   it("reports the alias error before a CALL import can be validated", () => {
     const r = getCypherErrorHint(
       "WITH clause projections must be aliased, errCtx: WITH x + 1",
@@ -136,26 +145,16 @@ describe("getCypherErrorHint — disambiguates near-miss wordings", () => {
     assert.equal(r?.id, "with-missing-alias");
   });
 
-  const SIX_X_SAMPLES = [
-    { message: "Delete type mismatch, expecting either Node or Relationship.", id: "delete-invalid-target" },
-    { message: "Parameter p not found", id: "missing-parameters" },
-    { message: "File path must be a string", id: "csv-uri-not-string" },
-    { message: "File path must start with 'file://' prefix", id: "csv-unsupported-uri" },
-    { message: "Failed to canonicalize import folder '/var/lib/FalkorDB/import/': No such file or directory", id: "csv-open-failed" },
-    { message: "Failed to canonicalize file path '/var/lib/FalkorDB/import/missing.csv': No such file or directory (os error 2)", id: "csv-open-failed" },
-  ];
-
-  SIX_X_SAMPLES.forEach(({ message, id }) => {
+  SIX_X_SAMPLES.forEach(({ message, id, query }) => {
     it(`recognizes 6.x wording for ${id}`, () => {
-      assert.equal(getCypherErrorHint(message)?.id, id);
+      assert.equal(getCypherErrorHint(message, { query })?.id, id);
     });
   });
 
-  it("recognizes the 6.x FOREACH parser error using the query context", () => {
-    const query = "MATCH (n) FOREACH (x IN [1] | RETURN x)";
+  it("recognizes the 6.x file-path variant of a CSV open failure", () => {
     assert.equal(
-      getCypherErrorHint(`Invalid input 'RETURN': expected ')', errCtx: ${query}, pos 29`, { query })?.id,
-      "foreach-non-updating",
+      getCypherErrorHint("Failed to canonicalize file path '/var/lib/FalkorDB/import/missing.csv': No such file or directory (os error 2)")?.id,
+      "csv-open-failed",
     );
   });
 
@@ -391,6 +390,22 @@ describe("drift-case completeness", () => {
       assert.ok(fourXExpectation, `drift case ${id} has no 4.x expectation`);
       assert.match(sample, fourXExpectation, `drift expectedMessage for ${id} doesn't match its 4.x frozen sample`);
       assert.equal(getCypherErrorHint(sample)?.id, id, `catalog doesn't resolve the frozen sample for ${id}`);
+    });
+  });
+
+  it("every 6.x drift expectation agrees with the catalog on a frozen 6.x sample", () => {
+    const sixXById = new Map(SIX_X_SAMPLES.map((sample) => [sample.id, sample]));
+    DRIFT_CASES.forEach(({ id, query, query6, expectedMessage }) => {
+      const sixXExpectation = expectedMessage instanceof RegExp ? undefined : expectedMessage[6];
+      if (!sixXExpectation) return;
+      const sample = sixXById.get(id);
+      assert.ok(sample, `no frozen 6.x sample for drift id ${id}`);
+      assert.match(sample.message, sixXExpectation, `drift expectedMessage[6] for ${id} doesn't match its 6.x frozen sample`);
+      assert.equal(
+        getCypherErrorHint(sample.message, { query: query6 ?? query })?.id,
+        id,
+        `catalog doesn't resolve the 6.x frozen sample for ${id}`,
+      );
     });
   });
 });
