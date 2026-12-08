@@ -50,6 +50,11 @@ with the storage and URI handled for you. Whether `file://` can resolve depends 
 deployment and nothing the browser can see settles it, so it is assumed to work unless you
 set `LOAD_CSV_FILE_URI=false`.
 
+## Cypher file uploads
+
+Cypher batch files can be up to 5 MiB. Larger files are rejected instead of being
+silently truncated; split an oversized batch into smaller files before uploading.
+
 ## AI query optimization and drafts
 
 The editor's **Optimize** action uses the model and provider configuration selected
@@ -150,6 +155,14 @@ the 60-second fallback.
 
 Successful database configuration edits offer **Undo**, which restores the immediately
 preceding value, including zero. Load-time configuration values remain read-only.
+
+## Browser settings
+
+**Store latest interactions** accepts whole numbers from 5 to 10; a stored value outside
+that range, for example from an older version, loads as 5. If the value you enter is
+invalid, saving shows an error and nothing is saved, and choosing **Leave & Save** when
+leaving with Escape or switching settings tabs keeps you on Browser settings with your
+unsaved changes intact.
 
 ## Personal access tokens
 

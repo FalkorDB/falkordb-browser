@@ -33,6 +33,10 @@ export default class CreateElementPanel extends GraphPage {
     return this.page.getByTestId("CreateElementPanelAddLabel");
   }
 
+  public get labelInput(): Locator {
+    return this.page.getByTestId("addLabelInput");
+  }
+
   public label(name: string): Locator {
     return this.page.getByTestId(`CreateElementPanelLabel${name}`);
   }
@@ -57,6 +61,22 @@ export default class CreateElementPanel extends GraphPage {
 
   public attributeValue(key: string): Locator {
     return this.page.getByTestId(`CreateElementPanelAttributeValue${key}`);
+  }
+
+  public attributeValueToggle(key: string): Locator {
+    return this.attributeValue(key).locator("..").getByRole("button", { name: /^Show (more|less)$/ });
+  }
+
+  async attributeValueHeight(key: string): Promise<number> {
+    return this.attributeValue(key).locator("p").evaluate((value) => value.getBoundingClientRect().height);
+  }
+
+  async clickAttributeValueToggle(key: string): Promise<void> {
+    await this.attributeValueToggle(key).click();
+  }
+
+  async pressAttributeValueToggle(key: string, keyboardKey: "Enter" | "Space"): Promise<void> {
+    await this.attributeValueToggle(key).press(keyboardKey);
   }
 
   public attributeType(key: string): Locator {
@@ -209,14 +229,17 @@ export default class CreateElementPanel extends GraphPage {
   }
 
   // LABELS
-  async addLabel(name: string): Promise<void> {
+  async openAddLabel(): Promise<void> {
     await interactWhenVisible(
       this.addLabelTrigger,
       (el) => el.click(),
       "Create Element Add Label"
     );
+  }
+
+  async submitLabel(name: string): Promise<void> {
     await interactWhenVisible(
-      this.page.getByTestId("addLabelInput"),
+      this.labelInput,
       (el) => el.fill(name),
       "Add Label Input"
     );
@@ -225,6 +248,11 @@ export default class CreateElementPanel extends GraphPage {
       (el) => el.click(),
       "Add Label Confirm"
     );
+  }
+
+  async addLabel(name: string): Promise<void> {
+    await this.openAddLabel();
+    await this.submitLabel(name);
     await expect(this.label(name)).toBeVisible();
   }
 

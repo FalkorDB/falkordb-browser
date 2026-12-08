@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   getAllowedFileType,
@@ -8,6 +9,7 @@ import {
   getStoredUpload,
   getUploadsDirectory,
   MAX_FILE_SIZE,
+  validateContentFromPath,
 } from "./file-validation.ts";
 
 // Valid UUID v4 filename for test cases
@@ -106,6 +108,18 @@ describe("getAllowedFileType validateContent — image signatures", () => {
     const file = makeFile([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07], "test.png", "image/png");
     const { validateContent } = getAllowedFileType(".png")!;
     assert.equal(await validateContent(file), false);
+  });
+
+  it("rejects image files that end before their complete signatures", async () => {
+    const cases: [string, number[]][] = [
+      [".png", [0x89, 0x50, 0x4e]],
+      [".webp", [...asciiBytes("RIFF"), 0, 0, 0, 0, ...asciiBytes("WE")]],
+    ];
+
+    for (const [extension, bytes] of cases) {
+      const { validateContent } = getAllowedFileType(extension)!;
+      assert.equal(await validateContent(makeFile(bytes)), false, `${extension} must have its full signature`);
+    }
   });
 
   it("accepts a valid JPEG file", async () => {
@@ -339,5 +353,65 @@ describe("getUploadsDirectory", () => {
     const expectedHash = crypto.createHash("sha256").update(TEST_USER).digest("hex");
     const dir = getUploadsDirectory(TEST_USER);
     assert.ok(dir.endsWith(expectedHash));
+  });
+});
+
+describe("validateContentFromPath", () => {
+  it("rejects unknown extensions without opening the path", async () => {
+    assert.equal(await validateContentFromPath(".exe", "/missing/untrusted.exe"), false);
+  });
+
+  it("accepts only non-empty on-disk dump payloads", async () => {
+    const owner = `file-validation-${crypto.randomUUID()}`;
+    const directory = getUploadsDirectory(owner);
+    const emptyPath = getUploadFilePath(`${crypto.randomUUID()}.dump`, owner);
+    const payloadPath = getUploadFilePath(`${crypto.randomUUID()}.dump`, owner);
+    assert.ok(emptyPath);
+    assert.ok(payloadPath);
+    const sentinelPath = path.join(directory, "pre-existing-content");
+    const createdFiles: string[] = [];
+    const createdUploadFiles: string[] = [];
+    let ownsDirectory = false;
+    const cleanupCreatedUploadFiles = async () => {
+      for (const filePath of createdUploadFiles) {
+        await fs.rm(filePath, { force: true });
+      }
+    };
+
+    try {
+      await fs.mkdir(directory);
+      ownsDirectory = true;
+
+      const createFile = async (filePath: string, contents: Uint8Array) => {
+        const file = await fs.open(filePath, "wx");
+        createdFiles.push(filePath);
+        try {
+          await file.writeFile(contents);
+        } finally {
+          await file.close();
+        }
+      };
+
+      const sentinelContents = new Uint8Array([0x7f]);
+      await createFile(sentinelPath, sentinelContents);
+      await createFile(emptyPath, new Uint8Array());
+      createdUploadFiles.push(emptyPath);
+      await createFile(payloadPath, new Uint8Array([0x00, 0xff]));
+      createdUploadFiles.push(payloadPath);
+
+      assert.equal(await validateContentFromPath(".dump", emptyPath), false);
+      assert.equal(await validateContentFromPath(".dump", payloadPath), true);
+
+      await cleanupCreatedUploadFiles();
+      assert.deepEqual(new Uint8Array(await fs.readFile(sentinelPath)), sentinelContents);
+    } finally {
+      await cleanupCreatedUploadFiles();
+      for (const filePath of createdFiles) {
+        await fs.rm(filePath, { force: true });
+      }
+      if (ownsDirectory) {
+        await fs.rmdir(directory);
+      }
+    }
   });
 });

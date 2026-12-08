@@ -1,4 +1,3 @@
-/* eslint-disable no-await-in-loop */
 import { Locator, expect } from "@playwright/test";
 import BasePage from "@/e2e/infra/ui/basePage";
 import {
@@ -74,8 +73,12 @@ export default class SettingsBrowserPage extends BasePage {
     return this.page.getByTestId("modelSearch");
   }
 
-  private getModelButton(modelName: string): Locator {
+  getModelButton(modelName: string): Locator {
     return this.page.getByTestId(`selectModel${modelName}`);
+  }
+
+  modelCategory(category: string): Locator {
+    return this.page.getByTestId(`categoryToggle${category}`);
   }
 
   async expectModelAbsent(modelName: string): Promise<void> {
@@ -104,6 +107,18 @@ export default class SettingsBrowserPage extends BasePage {
   // Toast
   public get errorToastDescription(): Locator {
     return this.page.getByTestId("toast-destructive").getByTestId("toast-description");
+  }
+
+  get unsavedSettingsToast(): Locator {
+    return this.page.getByTestId("toast").filter({ hasText: "Your changes will not be saved." });
+  }
+
+  get invalidMaxSavedMessagesToast(): Locator {
+    return this.page.getByTestId("toast-destructive").filter({ hasText: "'Store latest interactions' between 5 and 10" });
+  }
+
+  async leaveUnsavedSettings(save: boolean): Promise<void> {
+    await this.unsavedSettingsToast.getByRole("button", { name: save ? "Leave & Save" : "Leave", exact: true }).click();
   }
 
   // Wait for Interactive Methods
@@ -1001,6 +1016,14 @@ export default class SettingsBrowserPage extends BasePage {
   async addCaptionKey(key: string): Promise<void> {
     await this.captionKeyInput.fill(key);
     await this.addCaptionKeyBtn.click();
+  }
+
+  captionExactMatchSwitch(key: string): Locator {
+    return this.page.getByRole("switch", { name: `Toggle exact match for ${key}` });
+  }
+
+  get emptyCaptionKeysMessage(): Locator {
+    return this.page.getByText("No caption keys added. Add keys to display them on the nodes.");
   }
 
   async getCaptionKeys(): Promise<string[]> {
