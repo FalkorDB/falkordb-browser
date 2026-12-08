@@ -24,6 +24,9 @@ const CODECOV = 'https://api.codecov.io/api/v2/github';
 
 // The e2e coverage steps of a Playwright job, after the step that runs its tests.
 const E2E_STEPS = ['Stop the server', 'Build the e2e coverage report'];
+const SMOKE_JOBS = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
+  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
+}]));
 
 // The workflows that upload coverage: the file that defines when each runs,
 // the Codecov flags it uploads, and the jobs that make those uploads. Each
@@ -35,26 +38,28 @@ const E2E_STEPS = ['Stop the server', 'Build the e2e coverage report'];
 export const COVERAGE_WORKFLOWS = {
   Build: {
     file: '.github/workflows/nextjs.yml',
-    flags: ['unit', 'smoke'],
+    flags: ['unit'],
     jobs: {
       build: { upload: 'unit', steps: ['Run unit tests with coverage', 'Build the unit coverage report'] },
-      'smoke-tests': { upload: 'smoke', steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'] },
     },
   },
   'Playwright Tests': {
     file: '.github/workflows/playwright.yml',
-    flags: ['e2e'],
+    flags: ['e2e', 'smoke'],
     jobs: {
-      ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`Run tests (shard ${n}/6)`, {
-        upload: `e2e-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
-      }])),
-      'Run stateless tests': { upload: 'e2e-stateless', steps: ['Run stateless tests', ...E2E_STEPS] },
-      'Run TLS tests': { upload: 'e2e-tls', steps: ['Run TLS tests', ...E2E_STEPS] },
-      'Run cluster tests': { upload: 'e2e-cluster', steps: ['Run cluster tests', ...E2E_STEPS] },
-      'Run smoke tests against local docker build': {
-        upload: 'e2e-docker',
-        steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
-      },
+      ...SMOKE_JOBS,
+      ...Object.fromEntries([4, 6].flatMap((line) => [
+        ...[1, 2, 3, 4, 5, 6].map((n) => [`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, {
+          upload: `e2e-${line}x-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
+        }]),
+        [`Run stateless tests (FalkorDB ${line}.x)`, { upload: `e2e-${line}x-stateless`, steps: ['Run stateless tests', ...E2E_STEPS] }],
+        [`Run TLS tests (FalkorDB ${line}.x)`, { upload: `e2e-${line}x-tls`, steps: ['Run TLS tests', ...E2E_STEPS] }],
+        [`Run cluster tests (FalkorDB ${line}.x)`, { upload: `e2e-${line}x-cluster`, steps: ['Run cluster tests', ...E2E_STEPS] }],
+        [`Run smoke tests against local docker build (FalkorDB ${line}.x)`, {
+          upload: `e2e-${line}x-docker`,
+          steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
+        }],
+      ])),
     },
   },
   'Desktop app': {
@@ -69,6 +74,24 @@ export const COVERAGE_WORKFLOWS = {
     flags: ['mobile'],
     jobs: {
       android: { upload: 'mobile', steps: ['Run tests', 'Build the mobile coverage report'] },
+    },
+  },
+};
+
+const LEGACY_JOBS = {
+  Build: {
+    build: COVERAGE_WORKFLOWS.Build.jobs.build,
+    'smoke-tests': { upload: 'smoke', steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'] },
+  },
+  'Playwright Tests': {
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`Run tests (shard ${n}/6)`, {
+      upload: `e2e-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
+    }])),
+    'Run stateless tests': { upload: 'e2e-stateless', steps: ['Run stateless tests', ...E2E_STEPS] },
+    'Run TLS tests': { upload: 'e2e-tls', steps: ['Run TLS tests', ...E2E_STEPS] },
+    'Run cluster tests': { upload: 'e2e-cluster', steps: ['Run cluster tests', ...E2E_STEPS] },
+    'Run smoke tests against local docker build': {
+      upload: 'e2e-docker', steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
     },
   },
 };
@@ -275,11 +298,11 @@ export function failedUploads(uploads) {
  * The flags the expected workflows upload that the commit has no upload of
  * its own for (a carried-forward one is an earlier commit's).
  */
-export function missingFlags(expected, uploads) {
+export function missingFlags(expected, uploads, workflows = COVERAGE_WORKFLOWS) {
   const uploaded = new Set(uploads
     .filter((u) => u.upload_type !== 'carriedforward' && u.state !== 'error')
     .flatMap((u) => u.flags));
-  return expected.flatMap((name) => COVERAGE_WORKFLOWS[name].flags).filter((flag) => !uploaded.has(flag));
+  return expected.flatMap((name) => workflows[name].flags).filter((flag) => !uploaded.has(flag));
 }
 
 /**
@@ -563,31 +586,53 @@ export async function gate({
   // and a workflow its files call for is waited for even before it shows.
   const expected = [...new Set(runs.map((run) => run.name))];
   const workflows = { ...COVERAGE_WORKFLOWS };
+  let smokeInBuild = true;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
     let content;
     try {
       content = await gh(`contents/${file}?ref=${sha}`);
     } catch (error) {
+      if (error.status === 404 && name === 'Build') {
+        for (const context of contexts) await post(context, { state: 'failure', description: 'Required Build workflow is missing' });
+        return false;
+      }
       // A commit without the workflow does not run it; any other failure
       // stops the gate rather than leave the workflow out.
       if (error.status === 404) continue;
       throw error;
     }
     const workflow = Buffer.from(content.content, 'base64').toString('utf8');
+    if (name === 'Build') {
+      smokeInBuild = /^  smoke-tests:\s*$/m.test(workflow);
+      if (smokeInBuild) {
+        const smokeJobs = workflow.includes('matrix.falkordb') ? SMOKE_JOBS : { 'smoke-tests': LEGACY_JOBS.Build['smoke-tests'] };
+        workflows.Build = { ...workflows.Build, flags: ['unit', 'smoke'], jobs: { ...workflows.Build.jobs, ...smokeJobs } };
+      }
+    } else if (name === 'Playwright Tests' && smokeInBuild) {
+      const e2eJobs = Object.fromEntries(Object.entries(workflows[name].jobs).filter(([jobName]) => !(jobName in SMOKE_JOBS)));
+      workflows[name] = {
+        ...workflows[name],
+        flags: ['e2e'],
+        jobs: workflow.includes('matrix.falkordb') ? e2eJobs : { ...LEGACY_JOBS[name] },
+      };
+    }
     // Only the newly introduced Docker job is conditional. Older commits
     // keep every existing safeguard without running code from their workflow.
     if (name === 'Playwright Tests') {
       const declared = workflow.split(/^      - /m).some((step) =>
         /^name: (?:Record existing docker smoke tests|Collect docker coverage and exact build artifacts)\s*$/m.test(step)
-        || (step.includes('codecov/codecov-action') && /^ {10}name:\s*['"]?e2e-docker['"]?\s*(?:#.*)?$/m.test(step)));
+        || (step.includes('codecov/codecov-action') && /^ {10}name:\s*['"]?e2e-(?:\$\{\{ matrix\.falkordb \}\}x-)?docker['"]?\s*(?:#.*)?$/m.test(step)));
       if (!declared) {
-        const jobs = { ...COVERAGE_WORKFLOWS[name].jobs };
-        delete jobs['Run smoke tests against local docker build'];
-        workflows[name] = { ...COVERAGE_WORKFLOWS[name], jobs };
+        const jobs = { ...workflows[name].jobs };
+        for (const jobName of Object.keys(jobs)) {
+          if (jobName.startsWith('Run smoke tests against local docker build')) delete jobs[jobName];
+        }
+        workflows[name] = { ...workflows[name], jobs };
       }
     }
     if (!expected.includes(name) && filtersApply(files) && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
   }
+  if (!smokeInBuild && !expected.includes('Playwright Tests')) expected.push('Playwright Tests');
   // A pull request's workflows test it merged into its base: a run made
   // before it last moved to another base measured the old one (a re-run
   // too, which keeps its run's base). Only a push or a reopen tests it anew.
@@ -674,7 +719,7 @@ export async function gate({
     return false;
   }
 
-  const missing = missingFlags(expected, uploads);
+  const missing = missingFlags(expected, uploads, workflows);
   if (missing.length) {
     console.log(`No upload of ${missing.join(', ')}`);
     for (const context of contexts) await post(context, { state: 'failure', description: `No ${missing.join(', ')} coverage was uploaded for this commit` });

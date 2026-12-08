@@ -16,6 +16,14 @@ export type SessionUpdater = (data: {
   activeConnectionId?: string | null;
 }) => Promise<unknown>;
 
+export function shouldSupersedeBootstrapGraphLists(
+  pinned: string | null,
+  session: string | null | undefined,
+  target: string,
+): boolean {
+  return pinned !== target && !(pinned === null && session === target);
+}
+
 export class ConnectionSwitchRejectedError extends Error {
   constructor(requested: string, adopted: string | null) {
     super(

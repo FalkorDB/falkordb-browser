@@ -50,6 +50,15 @@ describe("computeEditorDiagnostics — syntax errors", () => {
   const syntaxError = (col: number, line = 1) =>
     `errMsg: Invalid input 'X' line: ${line}, column: ${col}, offset: 10 errCtx: ctx errCtxOffset: 10`;
 
+  it("places a 6.x syntax diagnostic on the original multiline query", () => {
+    const query = "WITH 1 AS x\nRETURN x + )";
+    const raw = "Invalid input RParen, errCtx: WITH 1 AS x RETURN x + ), pos 22";
+    const diagnostic = computeEditorDiagnostics(query, raw).diagnostics[0];
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startLineNumber, 2);
+    assert.equal(diagnostic.startColumn, 12);
+  });
+
   it("underlines the word at the reported column", () => {
     const { diagnostics, sourceQuery } = computeEditorDiagnostics("MATCH (n) XRETURN n", syntaxError(11));
     assert.equal(sourceQuery, "MATCH (n) XRETURN n");

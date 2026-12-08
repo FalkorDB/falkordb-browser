@@ -1,6 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertFalkorFetchableCsvUrl, CsvUrlConfigError } from "./csv-load-url.ts";
+import { assertFalkorFetchableCsvUrl, CsvUrlConfigError, isCsvFetchError } from "./csv-load-url.ts";
+
+test("recognizes database errors when a CSV source cannot be opened", () => {
+    const errors = [
+        "Unsupported URI",
+        "Error opening CSV URI: file://missing.csv",
+        "Failed to canonicalize import folder '/var/lib/FalkorDB/import/': No such file or directory",
+        "Failed to canonicalize file path '/var/lib/FalkorDB/import/missing.csv': No such file or directory (os error 2)",
+    ];
+    for (const error of errors) assert.equal(isCsvFetchError(error), true, error);
+    assert.equal(isCsvFetchError("Failed reading CSV header row"), false);
+    assert.equal(isCsvFetchError("Syntax error"), false);
+});
 
 test("accepts https URLs (real S3 / R2 / MinIO behind TLS)", () => {
     assert.doesNotThrow(() =>

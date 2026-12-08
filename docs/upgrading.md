@@ -1,5 +1,12 @@
 # Upgrading / breaking changes
 
+## FalkorDB 4.x to 6.x
+
+FalkorDB 6.2.0+ uses the Rust graph engine and Valkey-based images by default. The browser
+supports both 4.x and 6.x server lines; no browser connection or persistence format change
+is required for the upgrade. Review FalkorDB's 6.2.0 release and upgrade notes for server
+RDB encoding and runtime behavior changes before upgrading data or exporting backups.
+
 This release hardens query and token handling. Check these before upgrading:
 
 - **`GET /api/graph/{graph}` always runs read-only.** Send writes (`CREATE`,

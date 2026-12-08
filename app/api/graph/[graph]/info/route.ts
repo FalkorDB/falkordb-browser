@@ -1,6 +1,7 @@
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { NextRequest, NextResponse } from "next/server";
-import { getCorsHeaders, resolveGraphReadOnly } from "../../../utils";
+import { getCorsHeaders } from "../../../utils";
+import { isGraphInfoType, readGraphInfo } from "@/lib/graphMetadata";
 
 // eslint-disable-next-line import/prefer-default-export
 export async function GET(
@@ -14,37 +15,13 @@ export async function GET(
       return session;
     }
 
-    const { client, user } = session;
+    const { client } = session;
     const { graph: graphId } = await params;
-    const type = request.nextUrl.searchParams.get("type") as
-      | "(function)"
-      | "(property key)"
-      | "(label)"
-      | "(relationship type)"
-      | undefined;
-    const isReadOnly = resolveGraphReadOnly(request, user.role, graphId);
+    const type = request.nextUrl.searchParams.get("type");
 
     try {
-      const getQuery = () => {
-        switch (type) {
-          case "(function)":
-            return "CALL dbms.procedures() YIELD name as info";
-          case "(property key)":
-            return "CALL db.propertyKeys() YIELD propertyKey as info";
-          case "(label)":
-            return "CALL db.labels() YIELD label as info";
-          case "(relationship type)":
-            return "CALL db.relationshipTypes() YIELD relationshipType as info";
-          default:
-            throw new Error("Type is required");
-        }
-      };
-
-      const graph = client.selectGraph(graphId);
-
-      const result = isReadOnly
-          ? await graph.roQuery(getQuery())
-          : await graph.query(getQuery());
+      if (!isGraphInfoType(type)) throw new Error("Type is required");
+      const result = await readGraphInfo(client.selectGraph(graphId), type);
 
       return NextResponse.json({ result }, { status: 200, headers: getCorsHeaders(request) });
     } catch (error) {

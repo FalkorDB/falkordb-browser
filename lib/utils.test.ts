@@ -2,7 +2,7 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
-import { convertToCanvasData, createAbortError, getConnectionEpoch, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData } from "./utils.ts";
+import { convertToCanvasData, createAbortError, getConnectionEpoch, getMetaStats, getPropertyKeys, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData } from "./utils.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
@@ -1658,6 +1658,39 @@ describe("getSchema", () => {
         },
       });
       assert.deepEqual(snapshot?.relationshipRules, {});
+    } finally {
+      mock.restore();
+    }
+  });
+});
+
+describe("getPropertyKeys", () => {
+  it("reads over the always read-only GET stream so a deleted graph is never recreated", async () => {
+    const mock = installMockEventSource();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => { throw new Error("POST would run GRAPH.QUERY"); }) as typeof fetch;
+    try {
+      const promise = getPropertyKeys("my graph", noopToast, noopIndicator, { connectionId: "conn-1" });
+      const instance = mock.getInstance();
+      const url = new URL(instance.url, "http://localhost");
+      assert.equal(url.pathname, "/api/graph/my%20graph");
+      assert.equal(url.searchParams.get("query"), "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS info");
+      assert.equal(url.searchParams.get("connectionId"), "conn-1");
+      instance.listeners.result({ data: JSON.stringify({ data: [{ info: "name" }, { info: 7 }, null, { info: "age" }] }) } as MessageEvent);
+      assert.deepEqual(await promise, ["name", "age"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      mock.restore();
+    }
+  });
+
+  it("returns no keys for a missing name or a malformed result", async () => {
+    assert.deepEqual(await getPropertyKeys("", noopToast, noopIndicator), []);
+    const mock = installMockEventSource();
+    try {
+      const promise = getPropertyKeys("g", noopToast, noopIndicator);
+      mock.getInstance().listeners.result({ data: JSON.stringify({ data: "nope" }) } as MessageEvent);
+      assert.deepEqual(await promise, []);
     } finally {
       mock.restore();
     }

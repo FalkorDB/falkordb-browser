@@ -2,6 +2,12 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Graph information and completion
+
+The Graph Info panel lists the selected graph's property keys. The main and
+query-history editors use those keys for property completion and retrieve
+available procedures from the connected server.
+
 ## Automatic query limiting
 
 When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query
@@ -157,3 +163,5 @@ Custom expiration dates use the selected local calendar day, ending at
 23:59:59.999 in the browser's timezone, including daylight-saving transitions.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
+On desktop, token revocation controls leave room for the support widget.
+The desktop chat panel also sits above the widget so its send button remains accessible.

@@ -168,13 +168,21 @@ test.describe("UDF page", () => {
     // Never created, so it is not queued for cleanup.
     const name = getRandomString("udf");
     const udfPage = await browser.createNewPage(UdfPage);
+    const page = await browser.getPage();
     await udfPage.openUdfPage();
 
-    await udfPage.submitLibrary(name, "function ( {{ this is not javascript");
+    const [response] = await Promise.all([
+      page.waitForResponse(result =>
+        new URL(result.url()).pathname === `/api/udf/${name}` && result.request().method() === "POST"),
+      udfPage.submitLibrary(name, "function ( {{ this is not javascript"),
+    ]);
+    expect(response.status()).toBe(400);
+    const { message } = await response.json() as { message: string };
+    expect(message).toBeTruthy();
 
     await expect(udfPage.errorToast).toBeVisible();
     await udfPage.expandErrorDetails();
-    await expect(udfPage.errorToastDetails).toContainText(name);
+    await expect(udfPage.errorToastDetails).toHaveText(message);
     expect(await apiCall.listUdfs()).not.toContain(name);
   });
 });

@@ -12,6 +12,7 @@
 # every coverage workflow of the commit has finished and Codecov has processed
 # its uploads (.github/scripts/coverage-gate.mjs). Codecov posts its statuses
 # whenever a pull request changes, before the tests are done, so they are off.
+# Each FalkorDB matrix leg has its own smoke or e2e upload, checked separately.
 
 codecov:
   require_ci_to_pass: yes

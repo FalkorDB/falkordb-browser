@@ -69,7 +69,7 @@ const getQueryElement = (item: Query) => {
 
     if (item.status) {
         const errorHint = item.status === "Failed" && item.errorMessage
-            ? (suggestForError(item.errorMessage, { query: item.text }) ?? getCypherErrorHint(item.errorMessage)?.hint)
+            ? (suggestForError(item.errorMessage, { query: item.text }) ?? getCypherErrorHint(item.errorMessage, { query: item.text })?.hint)
             : undefined;
         const statusTooltip = item.status === "Failed" && item.errorMessage
             ? `Error: ${item.errorMessage}${errorHint ? `\n💡 ${errorHint}` : ""}`

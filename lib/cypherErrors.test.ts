@@ -101,6 +101,64 @@ describe("getCypherErrorHint — hints never echo the underlying message", () =>
 });
 
 describe("getCypherErrorHint — disambiguates near-miss wordings", () => {
+  it("does not mistake a namespaced function for a procedure", () => {
+    assert.equal(
+      getCypherErrorHint("Unknown function 'db.nope'", { query: "RETURN db.nope()" })?.id,
+      "unknown-function",
+    );
+  });
+
+  it("does not attribute an outer WITH alias error to an unrelated CALL", () => {
+    const query = "WITH 1 + 1 CALL { RETURN 1 AS y } RETURN y";
+    const message = `WITH clause projections must be aliased, errCtx: ${query}, pos 10`;
+    assert.equal(getCypherErrorHint(message, { query })?.id, "with-missing-alias");
+  });
+
+  it("does not classify a generic parser error as a FOREACH error", () => {
+    assert.notEqual(
+      getCypherErrorHint("Invalid input 'RETURN': expected ')', errCtx: RETURN foo(RETURN, pos 11")?.id,
+      "foreach-non-updating",
+    );
+  });
+  it("recognizes 6.x procedure names reported as unknown functions", () => {
+    const r = getCypherErrorHint(
+      "Unknown function 'db.nope'",
+      { query: "CALL db.nope()" }
+    );
+    assert.equal(r?.id, "procedure-not-registered");
+  });
+
+  it("reports the alias error before a CALL import can be validated", () => {
+    const r = getCypherErrorHint(
+      "WITH clause projections must be aliased, errCtx: WITH x + 1",
+      { query: "WITH 1 AS x CALL { WITH x + 1 RETURN 1 AS y } RETURN y" }
+    );
+    assert.equal(r?.id, "with-missing-alias");
+  });
+
+  const SIX_X_SAMPLES = [
+    { message: "Delete type mismatch, expecting either Node or Relationship.", id: "delete-invalid-target" },
+    { message: "Parameter p not found", id: "missing-parameters" },
+    { message: "File path must be a string", id: "csv-uri-not-string" },
+    { message: "File path must start with 'file://' prefix", id: "csv-unsupported-uri" },
+    { message: "Failed to canonicalize import folder '/var/lib/FalkorDB/import/': No such file or directory", id: "csv-open-failed" },
+    { message: "Failed to canonicalize file path '/var/lib/FalkorDB/import/missing.csv': No such file or directory (os error 2)", id: "csv-open-failed" },
+  ];
+
+  SIX_X_SAMPLES.forEach(({ message, id }) => {
+    it(`recognizes 6.x wording for ${id}`, () => {
+      assert.equal(getCypherErrorHint(message)?.id, id);
+    });
+  });
+
+  it("recognizes the 6.x FOREACH parser error using the query context", () => {
+    const query = "MATCH (n) FOREACH (x IN [1] | RETURN x)";
+    assert.equal(
+      getCypherErrorHint(`Invalid input 'RETURN': expected ')', errCtx: ${query}, pos 29`, { query })?.id,
+      "foreach-non-updating",
+    );
+  });
+
   // The two "WITH clause is required" variants differ only by their trailing phrase;
   // each must resolve to its own id (and never shadow the other) regardless of order.
   it("introduce-after-OPTIONAL-MATCH resolves to the optional-match id", () => {
@@ -152,6 +210,101 @@ describe("parseSyntaxError", () => {
     assert.ok(info);
     assert.equal(info.line, 1);
     assert.equal(info.column, 1);
+  });
+
+  it("converts 4.x byte columns and context offsets to UTF-16 offsets", () => {
+    const query = 'RETURN "😀" + )';
+    const raw = `errMsg: Invalid input ')' line: 1, column: 17, offset: 16 errCtx: ${query} errCtxOffset: 16`;
+    assert.deepEqual(parseSyntaxError(raw, query), {
+      message: "Invalid input ')'",
+      line: 1,
+      column: 15,
+      context: query,
+      contextOffset: 14,
+    });
+  });
+
+  it("locates a 6.x invalid token after preceding whitespace", () => {
+    const query = "MATCH (n RETURN n";
+    const raw = "Invalid input 'RETURN': expected ')', errCtx: MATCH (n RETURN n, pos 8";
+    assert.deepEqual(parseSyntaxError(raw, query), {
+      message: "Invalid input 'RETURN': expected ')'",
+      line: 1,
+      column: 10,
+      context: query,
+      contextOffset: 9,
+    });
+  });
+
+  it("locates 6.x named punctuation tokens after preceding whitespace", () => {
+    for (const [name, token] of [
+      ["RBrace", "]"], ["RBracket", "}"], ["Comma", ","], ["Semicolon", ";"],
+      ["Colon", ":"], ["Equal", "="], ["Star", "*"], ["Slash", "/"], ["Dot", "."],
+      ["NotEqual", "<>"], ["Pipe", "|"],
+    ]) {
+      const query = `RETURN 1 +    ${token}`;
+      const raw = `Invalid input ${name}, errCtx: ${query}, pos 10`;
+      assert.equal(parseSyntaxError(raw, query)?.contextOffset, query.indexOf(token), name);
+    }
+  });
+
+  it("preserves a 6.x error that explicitly identifies whitespace", () => {
+    const query = "RET URN 1";
+    const raw = "Invalid input ' ': expected RETURN, errCtx: RET URN 1, pos 3";
+    assert.equal(parseSyntaxError(raw, query)?.contextOffset, 3);
+  });
+
+  it("does not advance a 6.x position when the reported token does not match", () => {
+    const raw = "Invalid input 'RETURN': expected ')', errCtx: MATCH (n OTHER n, pos 8";
+    assert.equal(parseSyntaxError(raw)?.contextOffset, 8);
+    const unknown = "Invalid input UnknownToken, errCtx: RETURN 1 + ), pos 10";
+    assert.equal(parseSyntaxError(unknown)?.contextOffset, 10);
+  });
+
+  it("parses FalkorDB 6 syntax errors and locates their byte position in the original query", () => {
+    const query = "WITH 1 AS x\nRETURN x + )";
+    const raw = "Invalid input RParen, errCtx: WITH 1 AS x RETURN x + ), pos 22";
+    assert.deepEqual(parseSyntaxError(raw, query), {
+      message: "Invalid input RParen",
+      context: query,
+      contextOffset: 23,
+      line: 2,
+      column: 12,
+    });
+  });
+
+  it("converts a 6.x UTF-8 byte position to a JavaScript character offset", () => {
+    const query = 'RETURN "😀" + )';
+    const raw = 'Invalid input RParen, errCtx: RETURN "😀" + ), pos 15';
+    assert.deepEqual(parseSyntaxError(raw, query), {
+      message: "Invalid input RParen",
+      context: query,
+      contextOffset: 14,
+      line: 1,
+      column: 15,
+    });
+  });
+
+  it("does not mistake a 6.x semantic error for a syntax error", () => {
+    assert.equal(parseSyntaxError("WITH clause projections must be aliased, errCtx: WITH x + 1, pos 10"), null);
+  });
+
+  it("uses the reported context without a source query", () => {
+    const raw = "Invalid input '.': expected ')', errCtx: RETURN x.y.z, pos 10";
+    assert.deepEqual(parseSyntaxError(raw), {
+      message: "Invalid input '.': expected ')'",
+      context: "RETURN x.y.z",
+      contextOffset: 10,
+      line: 1,
+      column: 11,
+    });
+  });
+
+  it("does not infer a position from mismatched context or invalid byte offsets", () => {
+    const raw = "Invalid input RParen, errCtx: RETURN 1 + ), pos 10";
+    assert.equal(parseSyntaxError(raw, "RETURN 2 + )"), null);
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: x, pos 2"), null);
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: 😀, pos 1"), null);
   });
 
   it("returns null when the string is not a parser error", () => {
@@ -207,7 +360,11 @@ describe("drift-case completeness", () => {
     DRIFT_CASES.forEach(({ id, expectedMessage }) => {
       const sample = sampleById.get(id);
       assert.ok(sample, `no frozen sample for drift id ${id}`);
-      assert.match(sample, expectedMessage, `drift expectedMessage for ${id} doesn't match its frozen sample`);
+      const fourXExpectation = expectedMessage instanceof RegExp
+        ? expectedMessage
+        : expectedMessage[4];
+      assert.ok(fourXExpectation, `drift case ${id} has no 4.x expectation`);
+      assert.match(sample, fourXExpectation, `drift expectedMessage for ${id} doesn't match its 4.x frozen sample`);
       assert.equal(getCypherErrorHint(sample)?.id, id, `catalog doesn't resolve the frozen sample for ${id}`);
     });
   });

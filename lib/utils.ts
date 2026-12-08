@@ -772,7 +772,7 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
     return { title: "Error", description: "An unexpected error occurred. Please try again." };
   }
 
-  const parsed = parseSyntaxError(rawMessage);
+  const parsed = parseSyntaxError(rawMessage, ctx?.query);
   if (parsed) {
     let { message, context, contextOffset } = parsed;
     // If a function-arg typo is the root cause, point the toast highlight at the typo.
@@ -789,7 +789,7 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
   }
 
   // "Did you mean…?" is more specific than the catalog tip, so it takes precedence.
-  const catalog = getCypherErrorHint(rawMessage);
+  const catalog = getCypherErrorHint(rawMessage, { query: ctx?.query });
   const hint = suggestForError(rawMessage, { query: ctx?.query }) ?? catalog?.hint;
   const hintLink = catalog?.link;
 
@@ -1091,6 +1091,30 @@ export const between = (hash: number, from: number, to: number) => {
 
 export const getDefaultQuery = (q?: string) =>
   q || "MATCH (n) OPTIONAL MATCH (n)-[e]-(m) RETURN * LIMIT 100";
+
+// GET is the always read-only transport: GRAPH.QUERY on a graph deleted meanwhile would recreate it.
+export const getPropertyKeys = async (
+  name: string,
+  toast: ToastFn,
+  setIndicator: (indicator: "online" | "offline") => void,
+  options?: { signal?: AbortSignal; connectionId?: string | null },
+): Promise<string[]> => {
+  if (!name) return [];
+
+  const q = "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS info";
+  const result = await getSSEGraphResult(
+    `/api/graph/${prepareArg(name)}?query=${encodeURIComponent(q)}`,
+    toast,
+    setIndicator,
+    options,
+  ) as { data?: unknown };
+
+  if (!Array.isArray(result?.data)) return [];
+
+  return result.data
+    .map((entry: { info?: unknown } | null) => entry?.info)
+    .filter((value): value is string => typeof value === "string");
+};
 
 export const getMetaStats = async (
   name: string,

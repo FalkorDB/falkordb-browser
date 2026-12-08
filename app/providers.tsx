@@ -3,11 +3,11 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
-import switchSessionConnection from "@/lib/connection-switch";
+import switchSessionConnection, { shouldSupersedeBootstrapGraphLists } from "@/lib/connection-switch";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -1412,20 +1412,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const gInd = pin?.isCurrent ? ((i: "online" | "offline") => { if (!superseded()) setIndicator(i); }) : setIndicator;
 
     if (type === "(property key)") {
-      const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
-      const query = "CALL db.propertyKeys() YIELD propertyKey as info";
-      const sse = await getSSEGraphResult(
-        `/api/graph/${prepareArg(name)}?query=${prepareArg(query)}${readOnlyParam}`,
-        gToast,
-        gInd,
-        { connectionId: cid, method: "POST" },
-      ) as { data?: Array<{ info?: unknown }> };
-
-      if (superseded() || !sse || !Array.isArray(sse.data)) return [];
-
-      return sse.data
-        .map((entry) => (typeof entry?.info === "string" ? entry.info : undefined))
-        .filter((value): value is string => typeof value === "string");
+      const keys = await getPropertyKeys(name, gToast, gInd, { connectionId: cid });
+      return superseded() ? [] : keys;
     }
 
     const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
@@ -2245,11 +2233,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // the server declined the switch, so the prefix still describes the other
     // connection.
     const pinAndSync = async (id: string) => {
-      const sameConnection = getActiveConnectionIdGlobal() === null
+      const pinnedConnection = getActiveConnectionIdGlobal();
+      const sameConnection = pinnedConnection === null
         && sessionConnectionIdRef.current === id;
       // null → B bumps no epoch, so a tab query or graph list read under the
       // session's connection could otherwise commit into B's state once the prefix moves.
-      if (!sameConnection) {
+      if (shouldSupersedeBootstrapGraphLists(pinnedConnection, sessionConnectionIdRef.current, id)) {
         bumpContextGen();
         supersedeGraphLists();
       }
@@ -2257,7 +2246,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
       // Capture the JWT identity before updateSession can adopt a different id.
-      sameConnectionBootstrapRef.current = sameConnection ? { id, epoch: pinnedEpoch } : null;
+      // Repeated discovery must not erase a bootstrap waiting for its React commit.
+      if (pinnedConnection !== id) sameConnectionBootstrapRef.current = sameConnection ? { id, epoch: pinnedEpoch } : null;
       try {
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {

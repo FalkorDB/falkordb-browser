@@ -30,6 +30,8 @@ export const DUMP_RESTORE_ENABLED: boolean = false;
  */
 export const CSV_UPLOAD_ENABLED: boolean = true;
 
+export const CSV_OPEN_ERROR_PATTERN = /(?:^Error opening CSV URI:|Failed to canonicalize (?:import folder|file path)\b)/i;
+
 /**
  * Split a Cypher batch file into individual statements on top-level `;`,
  * ignoring separators inside string/backtick literals and `//` or `/* *\/`

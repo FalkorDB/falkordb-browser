@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   BUDGET_MS, COVERAGE_WORKFLOWS, changedLines, codecovSettled, failedUploads, followPages, gate, globToRegExp, postFailure, retry, statusPoster,
@@ -15,6 +16,28 @@ const job = (name, steps, conclusion = 'success') => ({ name, conclusion, steps:
 // A coverage workflow's coverage jobs, as `jobs` names them.
 const coverageJobs = (workflow, conclusion = 'success') => Object.entries(COVERAGE_WORKFLOWS[workflow].jobs)
   .map(([name, { steps }]) => job(name, ['Checkout', ...steps], conclusion));
+
+test('requires every FalkorDB server matrix job and upload', () => {
+  for (const line of [4, 6]) {
+    const smoke = COVERAGE_WORKFLOWS['Playwright Tests'].jobs[`Smoke tests (FalkorDB ${line}.x)`];
+    assert.equal(smoke?.upload, `smoke-${line}x`);
+    const e2e = COVERAGE_WORKFLOWS['Playwright Tests'].jobs;
+    for (const shard of [1, 2, 3, 4, 5, 6]) {
+      assert.equal(e2e[`Run tests (FalkorDB ${line}.x, shard ${shard}/6)`]?.upload, `e2e-${line}x-shard-${shard}`);
+    }
+    for (const name of ['stateless', 'tls', 'cluster', 'docker']) {
+      assert.ok(Object.values(e2e).some((job) => job.upload === `e2e-${line}x-${name}`));
+    }
+  }
+});
+
+test('a missing individual server matrix upload is detected', () => {
+  const uploads = Object.values(COVERAGE_WORKFLOWS['Playwright Tests'].jobs)
+    .map(({ upload }) => ({ name: upload, flags: ['e2e'], upload_type: 'uploaded', state: 'merged' }));
+  for (const name of ['e2e-4x-shard-1', 'e2e-6x-shard-1', 'e2e-4x-docker', 'e2e-6x-docker']) {
+    assert.deepEqual(missingUploads(['Playwright Tests'], uploads.filter((upload) => upload.name !== name)), [name]);
+  }
+});
 
 test('matches paths as GitHub path filters do', () => {
   const md = globToRegExp('**/*.md');
@@ -68,14 +91,22 @@ test('decides whether a workflow runs as GitHub does', () => {
   assert.ok(runsFor({ 'paths-ignore': ['**/*.md'] }, ['README.md', 'app/page.tsx']));
 });
 
+test('Playwright runs on every pull request regardless of base branch or changed paths', () => {
+  const workflow = readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8');
+  const pullRequest = /^  pull_request:[ \t]*\n((?:^    .*\n)*)/m.exec(workflow);
+  assert.ok(pullRequest, 'the pull_request trigger must exist');
+  assert.doesNotMatch(pullRequest[1], /^\s+(?:branches|branches-ignore|paths|paths-ignore|types|types-ignore):/m);
+  assert.deepEqual(pathFilters(workflow, 'pull_request'), {});
+});
+
 test('expects the coverage workflows their own path filters run', () => {
   const expected = (event, files) => Object.entries(COVERAGE_WORKFLOWS)
     .filter(([, { file }]) => runsFor(pathFilters(readFileSync(`${ROOT}${file}`, 'utf8'), event), files))
     .map(([name]) => name);
-  assert.deepEqual(expected('pull_request', ['README.md']), ['Build']);
+  assert.deepEqual(expected('pull_request', ['README.md']), ['Build', 'Playwright Tests']);
   assert.deepEqual(expected('pull_request', ['app/graph/page.tsx']), ['Build', 'Playwright Tests', 'Desktop app']);
   assert.deepEqual(expected('pull_request', ['mobile/capacitor.config.ts']), ['Build', 'Playwright Tests', 'Mobile app']);
-  assert.deepEqual(expected('push', ['helm/values.yaml']), ['Build']);
+  assert.deepEqual(expected('push', ['helm/values.yaml']), ['Build', 'Playwright Tests']);
 });
 
 test('waits for an expected workflow until its latest run has completed', () => {
@@ -113,7 +144,7 @@ test("judges a trigger's own runs: a push run does not hide a pull request run",
   assert.deepEqual(unsuccessful(['Build'], runsOf('pull_request', [
     { id: 1, name: 'Build', event: 'pull_request', status: 'completed', conclusion: 'failure' },
     { id: 2, name: 'Build', event: 'push', status: 'completed', conclusion: 'success' },
-  ]), jobs), ['Build: build', 'Build: smoke-tests']);
+  ]), jobs), ['Build: build']);
 });
 
 test("judges a pull request's own runs: another pull request's on the same commit do not count", () => {
@@ -123,7 +154,7 @@ test("judges a pull request's own runs: another pull request's on the same commi
   const fork = { id: 3, name: 'Playwright Tests', event: 'pull_request', status: 'completed', conclusion: 'success', pull_requests: [] };
   assert.deepEqual(runsOf('pull_request', [own, other, fork], 7).map((r) => r.id), [1, 3]);
   const jobs = new Map([[1, coverageJobs('Build', 'failure')], [2, coverageJobs('Build')]]);
-  assert.deepEqual(unsuccessful(['Build'], runsOf('pull_request', [own, other], 7), jobs), ['Build: build', 'Build: smoke-tests']);
+  assert.deepEqual(unsuccessful(['Build'], runsOf('pull_request', [own, other], 7), jobs), ['Build: build']);
   // A push's gate has no pull request to keep to.
   assert.deepEqual(runsOf('push', [{ ...own, event: 'push' }, { ...other, event: 'push' }]).map((r) => r.id), [1, 2]);
 });
@@ -136,7 +167,9 @@ test('counts a coverage job that did not produce its coverage as incomplete cove
     { id: 4, name: 'Mobile app', status: 'completed', conclusion: 'success' },
     { id: 5, name: 'Desktop app', status: 'completed', conclusion: 'failure' },
   ];
-  const [shard1, ...shards] = coverageJobs('Playwright Tests');
+  const playwrightJobs = coverageJobs('Playwright Tests');
+  const shard1 = playwrightJobs.find((j) => j.name === 'Run tests (FalkorDB 4.x, shard 1/6)');
+  const shards = playwrightJobs.filter((j) => j !== shard1);
   const jobs = new Map([
     // Build failed in its security scan, a job that makes no coverage.
     [1, [...coverageJobs('Build'), job('security-scan', ['Run Trivy vulnerability scanner'], 'failure')]],
@@ -148,7 +181,7 @@ test('counts a coverage job that did not produce its coverage as incomplete cove
     // Packaging failed on macOS, which makes no coverage.
     [5, [...coverageJobs('Desktop app'), job('build (macos-latest)', ['Run desktop tests', 'Build installers'], 'failure')]],
   ]);
-  assert.deepEqual(unsuccessful(['Build', 'Playwright Tests', 'Mobile app', 'Desktop app'], runs, jobs), ['Playwright Tests: Run tests (shard 1/6)']);
+  assert.deepEqual(unsuccessful(['Build', 'Playwright Tests', 'Mobile app', 'Desktop app'], runs, jobs), ['Playwright Tests: Run tests (FalkorDB 4.x, shard 1/6)']);
 });
 
 test('judges a coverage job by the steps that make its coverage', () => {
@@ -170,17 +203,17 @@ test('judges a coverage job by the steps that make its coverage', () => {
 
 test("finds a coverage job's upload missing though its flag was uploaded", () => {
   const uploads = Object.values(COVERAGE_WORKFLOWS['Playwright Tests'].jobs)
-    .filter(({ upload }) => upload !== 'e2e-shard-3')
-    .map(({ upload }) => ({ name: upload, flags: ['e2e'], upload_type: 'uploaded', state: 'merged' }));
+    .filter(({ upload }) => upload !== 'e2e-6x-shard-3')
+    .map(({ upload }) => ({ name: upload, flags: [upload.startsWith('smoke-') ? 'smoke' : 'e2e'], upload_type: 'uploaded', state: 'merged' }));
   assert.deepEqual(missingFlags(['Playwright Tests'], uploads), []);
-  assert.deepEqual(missingUploads(['Playwright Tests'], uploads), ['e2e-shard-3']);
+  assert.deepEqual(missingUploads(['Playwright Tests'], uploads), ['e2e-6x-shard-3']);
   // An upload Codecov could not process is not there either.
-  assert.deepEqual(missingUploads(['Playwright Tests'], [...uploads, { name: 'e2e-shard-3', flags: ['e2e'], upload_type: 'uploaded', state: 'error' }]), ['e2e-shard-3']);
-  assert.deepEqual(missingUploads(['Playwright Tests'], [...uploads, { name: 'e2e-shard-3', flags: ['e2e'], upload_type: 'uploaded', state: 'merged' }]), []);
-  // An upload with no name goes by its flags, as Build's did before naming them.
-  assert.deepEqual(missingUploads(['Build'], [{ flags: ['unit'], upload_type: 'uploaded', state: 'merged' }, { flags: ['smoke'], upload_type: 'uploaded', state: 'merged' }]), []);
+  assert.deepEqual(missingUploads(['Playwright Tests'], [...uploads, { name: 'e2e-6x-shard-3', flags: ['e2e'], upload_type: 'uploaded', state: 'error' }]), ['e2e-6x-shard-3']);
+  assert.deepEqual(missingUploads(['Playwright Tests'], [...uploads, { name: 'e2e-6x-shard-3', flags: ['e2e'], upload_type: 'uploaded', state: 'merged' }]), []);
+  // An upload with no name goes by its flags, as the unit job did before naming it.
+  assert.deepEqual(missingUploads(['Build'], [{ flags: ['unit'], upload_type: 'uploaded', state: 'merged' }, ...[4, 6].map((line) => ({ name: `smoke-${line}x`, flags: ['smoke'], upload_type: 'uploaded', state: 'merged' }))]), []);
   // Another commit's upload, carried forward, is not this commit's.
-  assert.deepEqual(missingUploads(['Build'], [{ name: 'unit', flags: ['unit'], upload_type: 'carriedforward', state: 'complete' }, { name: 'smoke', flags: ['smoke'], upload_type: 'uploaded', state: 'merged' }]), ['unit']);
+  assert.deepEqual(missingUploads(['Build'], [{ name: 'unit', flags: ['unit'], upload_type: 'carriedforward', state: 'complete' }, ...[4, 6].map((line) => ({ name: `smoke-${line}x`, flags: ['smoke'], upload_type: 'uploaded', state: 'merged' }))]), ['unit']);
 });
 
 /** Each `jobs:` entry of a workflow file: its id, its own `name:` if any, and its text. */
@@ -198,6 +231,35 @@ function jobBlocks(workflow) {
   }
   return blocks;
 }
+
+test('one server matrix result fails for any unsuccessful server-backed job', () => {
+  const workflow = readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8');
+  const blocks = jobBlocks(workflow);
+  const jobs = ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests'];
+  const result = blocks.find((block) => block.id === 'server-matrix-result');
+  assert.ok(result);
+  assert.match(result.text, /^    name: server-matrix result$/m);
+  assert.match(result.text, /^    if: \$\{\{ always\(\) \}\}$/m);
+  const needs = /^    needs:\n((?:      - [\w-]+\n)+)/m.exec(result.text)?.[1];
+  assert.ok(needs);
+  assert.deepEqual([...needs.matchAll(/^      - ([\w-]+)$/gm)].map((match) => match[1]), jobs);
+  for (const id of jobs) {
+    assert.ok(blocks.some((block) => block.id === id), `missing job ${id}`);
+  }
+  const script = /^        run: \|\n((?:          .*\n)+)/m.exec(result.text)?.[1];
+  assert.ok(script);
+  const evaluate = (failedJob, conclusion) => {
+    const command = script.replace(/\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}/g,
+      (_, id) => id === failedJob ? conclusion : 'success');
+    return spawnSync('bash', ['-e', '-c', command], { encoding: 'utf8' }).status;
+  };
+  assert.equal(evaluate(null, null), 0);
+  for (const id of jobs) {
+    for (const conclusion of ['failure', 'cancelled', 'skipped']) {
+      assert.notEqual(evaluate(id, conclusion), 0, `${id}: ${conclusion}`);
+    }
+  }
+});
 
 /** A `name:` with `${{ ... }}` expressions as a pattern of the names GitHub makes of it. */
 const namePattern = (name) => new RegExp(`^${name.trim().replace(/^['"]|['"]$/g, '').split(/\$\{\{[^}]*\}\}/)
@@ -307,6 +369,7 @@ test("finds the commit's uploads Codecov could not process", () => {
   const uploads = [
     { name: 'e2e-shard-1', flags: ['e2e'], upload_type: 'uploaded', state: 'merged' },
     { name: 'e2e-shard-2', flags: ['e2e'], upload_type: 'uploaded', state: 'error' },
+    { name: 'smoke-4x', flags: ['smoke'], upload_type: 'uploaded', state: 'merged' },
     { name: 'CF[1]', flags: ['mobile'], upload_type: 'carriedforward', state: 'error' },
   ];
   assert.deepEqual(failedUploads(uploads).map((u) => u.name), ['e2e-shard-2']);
@@ -372,8 +435,8 @@ const fresh = (name, flags) => ({ name, flags, upload_type: 'uploaded', state: '
 // Mobile is not triggered by these changes: its coverage is carried forward.
 const carried = (flag) => ({ name: `CF[${flag}]`, flags: [flag], upload_type: 'carriedforward', state: 'complete' });
 const MOBILE = carried('mobile');
-const E2E = Object.values(COVERAGE_WORKFLOWS['Playwright Tests'].jobs).map(({ upload }) => fresh(upload, ['e2e']));
-const FRESH = [fresh('unit', ['unit']), fresh('smoke', ['smoke']), ...E2E, fresh('desktop', ['desktop']), MOBILE];
+const E2E = Object.values(COVERAGE_WORKFLOWS['Playwright Tests'].jobs).filter(({ upload }) => upload.startsWith('e2e-')).map(({ upload }) => fresh(upload, ['e2e']));
+const FRESH = [fresh('unit', ['unit']), ...[4, 6].map((line) => fresh(`smoke-${line}x`, ['smoke'])), ...E2E, fresh('desktop', ['desktop']), MOBILE];
 
 function world({
   pr = { number: 7 }, files = ['app/graph/page.tsx'], runs, uploads = [FRESH], coverage = 96,
@@ -439,6 +502,60 @@ function world({
 }
 const ALL_DONE = [run('Build'), run('Playwright Tests'), run('Desktop app')];
 
+test('gate: requires both moved smoke jobs and their uploads in Playwright', async () => {
+  const jobsOf = (r) => {
+    if (r.name === 'Build') return coverageJobs('Build').filter((j) => j.name === 'build');
+    if (r.name !== 'Playwright Tests') return coverageJobs(r.name);
+    return [
+      ...coverageJobs(r.name),
+      ...[4, 6].map((line) => job(`Smoke tests (FalkorDB ${line}.x)`, ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'])),
+    ];
+  };
+  const good = world({ runs: ALL_DONE, jobsOf });
+  assert.equal(await gate(good.args), true);
+
+  const missingJob = world({
+    runs: ALL_DONE,
+    jobsOf: (r) => jobsOf(r).filter((j) => j.name !== 'Smoke tests (FalkorDB 6.x)'),
+  });
+  assert.equal(await gate(missingJob.args), false);
+  assert.match(missingJob.posted[0], /Smoke tests \(FalkorDB 6\.x\)/);
+
+  const missingUpload = world({ runs: ALL_DONE, jobsOf, uploads: [FRESH.filter((u) => u.name !== 'smoke-6x')] });
+  assert.equal(await gate({ ...missingUpload.args, deadline: 40_000 }), false);
+  assert.match(missingUpload.posted[0], /No smoke-6x upload/);
+});
+
+test('gate: missing Build workflow cannot bypass smoke coverage', async () => {
+  const missingBuild = world({
+    runs: [run('Playwright Tests'), run('Desktop app')],
+    workflowOf: (file) => {
+      if (file === '.github/workflows/nextjs.yml') throw Object.assign(new Error('not found'), { status: 404 });
+      return readFileSync(`${ROOT}${file}`, 'utf8');
+    },
+    jobsOf: (r) => coverageJobs(r.name).filter((j) => !j.name.startsWith('Smoke tests (FalkorDB')),
+    uploads: [[carried('unit'), carried('smoke'), ...E2E, fresh('desktop', ['desktop']), MOBILE]],
+  });
+  assert.equal(await gate(missingBuild.args), false);
+  assert.deepEqual(missingBuild.posted, [
+    'coverage/project failure: Required Build workflow is missing',
+    'coverage/patch failure: Required Build workflow is missing',
+  ]);
+});
+
+test('gate: missing Playwright workflow cannot bypass moved smoke coverage', async () => {
+  const missingPlaywright = world({
+    runs: [run('Build'), run('Desktop app')],
+    workflowOf: (file) => {
+      if (file === '.github/workflows/playwright.yml') throw Object.assign(new Error('not found'), { status: 404 });
+      return readFileSync(`${ROOT}${file}`, 'utf8');
+    },
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), fresh('desktop', ['desktop']), MOBILE]],
+  });
+  assert.equal(await gate(missingPlaywright.args), false);
+  assert.match(missingPlaywright.posted[0], /Playwright Tests never ran/);
+});
+
 test('gate: pending while a workflow the change triggers is running or not started', async () => {
   const running = world({ runs: [run('Build'), run('Playwright Tests', null, 'in_progress')] });
   assert.equal(await gate(running.args), false);
@@ -468,18 +585,18 @@ test('gate: a coverage job that did not succeed fails both statuses', async () =
   const failed = world({
     runs,
     jobsOf: (r) => (r.name === 'Playwright Tests'
-      ? coverageJobs(r.name).map((j) => (j.name === 'Run TLS tests' ? job(j.name, j.steps.map((s) => s.name), 'failure') : j))
+      ? coverageJobs(r.name).map((j) => (j.name === 'Run TLS tests (FalkorDB 6.x)' ? job(j.name, j.steps.map((s) => s.name), 'failure') : j))
       : coverageJobs(r.name)),
   });
   assert.equal(await gate(failed.args), false);
   assert.deepEqual(failed.posted, [
-    'coverage/project failure: Playwright Tests: Run TLS tests did not succeed: the coverage is incomplete',
-    'coverage/patch failure: Playwright Tests: Run TLS tests did not succeed: the coverage is incomplete',
+    'coverage/project failure: Playwright Tests: Run TLS tests (FalkorDB 6.x) did not succeed: the coverage is incomplete',
+    'coverage/patch failure: Playwright Tests: Run TLS tests (FalkorDB 6.x) did not succeed: the coverage is incomplete',
   ]);
   // A cancelled run: every coverage job, cut to GitHub's 140 characters.
   const cancelled = world({ runs: [run('Build'), run('Playwright Tests', 'cancelled'), run('Desktop app')] });
   assert.equal(await gate(cancelled.args), false);
-  assert.match(cancelled.posted[0], /^coverage\/project failure: Playwright Tests: Run tests \(shard 1\/6\), Playwright Tests: Run tests \(shard 2\/6\)/);
+  assert.match(cancelled.posted[0], /^coverage\/project failure: Playwright Tests: Smoke tests \(FalkorDB 4\.x\), Playwright Tests: Smoke tests \(FalkorDB 6\.x\)/);
   assert.equal(cancelled.posted[0].length, 'coverage/project failure: '.length + 140);
 });
 
@@ -501,42 +618,89 @@ test('gate: a failure outside the coverage jobs leaves the coverage complete', a
 
 test("gate: one coverage job's lost upload fails, its flag uploaded by the others", async () => {
   // Uploads no longer fail their job, so the gate is what catches one lost.
-  const lost = world({ runs: ALL_DONE, uploads: [FRESH.filter((u) => u.name !== 'e2e-cluster')] });
+  const lost = world({ runs: ALL_DONE, uploads: [FRESH.filter((u) => u.name !== 'e2e-6x-cluster')] });
   assert.equal(await gate(lost.args), false);
   assert.deepEqual(lost.posted, [
-    'coverage/project failure: No e2e-cluster upload for this commit: the coverage is incomplete',
-    'coverage/patch failure: No e2e-cluster upload for this commit: the coverage is incomplete',
+    'coverage/project failure: No e2e-6x-cluster upload for this commit: the coverage is incomplete',
+    'coverage/patch failure: No e2e-6x-cluster upload for this commit: the coverage is incomplete',
   ]);
 });
 
 test('gate: missing Docker coverage is not hidden by other E2E uploads', async () => {
-  const lost = world({ runs: ALL_DONE, uploads: [FRESH.filter((u) => u.name !== 'e2e-docker')] });
+  const lost = world({ runs: ALL_DONE, uploads: [FRESH.filter((u) => u.name !== 'e2e-6x-docker')] });
   assert.equal(await gate({ ...lost.args, deadline: 40_000 }), false);
   assert.deepEqual(lost.sleeps, [20_000, 20_000]);
   assert.deepEqual(lost.posted, [
-    'coverage/project failure: No e2e-docker upload for this commit: the coverage is incomplete',
-    'coverage/patch failure: No e2e-docker upload for this commit: the coverage is incomplete',
+    'coverage/project failure: No e2e-6x-docker upload for this commit: the coverage is incomplete',
+    'coverage/patch failure: No e2e-6x-docker upload for this commit: the coverage is incomplete',
   ]);
 });
 
 test('gate: waits for a delayed required Docker upload even when visible uploads are settled', async () => {
   const delayed = world({
     runs: ALL_DONE,
-    uploads: [FRESH.filter((u) => u.name !== 'e2e-docker'), FRESH],
+    uploads: [FRESH.filter((u) => u.name !== 'e2e-6x-docker'), FRESH],
   });
   assert.equal(await gate(delayed.args), true);
   assert.deepEqual(delayed.sleeps, [20_000]);
   assert.match(delayed.posted[0], /success: 96.00%/);
 });
 
-test('gate: older workflows without Docker collection do not require its steps or upload', async () => {
+test('gate: checks legacy non-matrix workflow jobs and uploads', async () => {
+  const legacyBuild = [
+    job('build', ['Run unit tests with coverage', 'Build the unit coverage report']),
+    job('smoke-tests', ['Run smoke tests against FalkorDB', 'Build the smoke coverage report']),
+  ];
+  const legacyE2e = [
+    ...[1, 2, 3, 4, 5, 6].map((n) => job(`Run tests (shard ${n}/6)`, [`Run Playwright tests (shard ${n} of 6)`, 'Stop the server', 'Build the e2e coverage report'])),
+    ...['stateless', 'TLS', 'cluster'].map((type) => job(`Run ${type} tests`, [`Run ${type} tests`, 'Stop the server', 'Build the e2e coverage report'])),
+    job('Run smoke tests against local docker build', ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts']),
+  ];
+  const legacyUploads = [
+    fresh('unit', ['unit']), fresh('smoke', ['smoke']),
+    ...[1, 2, 3, 4, 5, 6].map((n) => fresh(`e2e-shard-${n}`, ['e2e'])),
+    ...['stateless', 'tls', 'cluster', 'docker'].map((name) => fresh(`e2e-${name}`, ['e2e'])),
+    fresh('desktop', ['desktop']), MOBILE,
+  ];
+  const legacy = (uploads) => world({
+    runs: ALL_DONE, uploads: [uploads],
+    workflowOf: (file) => file.endsWith('/nextjs.yml')
+      ? 'name: Build\non:\n  pull_request:\njobs:\n  smoke-tests:\n'
+      : readFileSync(`${ROOT}${file}`, 'utf8').replaceAll('matrix.falkordb', 'legacy.line'),
+    jobsOf: (r) => r.name === 'Build' ? legacyBuild : r.name === 'Playwright Tests' ? legacyE2e : coverageJobs(r.name),
+  });
+  assert.equal(await gate(legacy(legacyUploads).args), true);
+  const missing = legacy(legacyUploads.filter((upload) => upload.name !== 'e2e-docker'));
+  assert.equal(await gate({ ...missing.args, deadline: 40_000 }), false);
+  assert.match(missing.posted[0], /No e2e-docker upload/);
+});
+
+test('gate: checks earlier matrix smoke jobs in Build', async () => {
+  const earlier = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => file.endsWith('/nextjs.yml')
+      ? 'name: Build\non:\n  pull_request:\njobs:\n  smoke-tests:\n    name: ${{ matrix.falkordb }}\n'
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: (r) => {
+      if (r.name === 'Build') return [
+        ...coverageJobs('Build'),
+        ...coverageJobs('Playwright Tests').filter((j) => j.name.startsWith('Smoke tests (FalkorDB')),
+      ];
+      return coverageJobs(r.name).filter((j) => !j.name.startsWith('Smoke tests (FalkorDB'));
+    },
+  });
+  assert.equal(await gate(earlier.args), true);
+  assert.match(earlier.posted[0], /success: 96.00%/);
+});
+
+test('gate: workflows without Docker collection do not require its steps or upload', async () => {
   const legacy = world({
     runs: ALL_DONE,
-    uploads: [FRESH.filter((u) => u.name !== 'e2e-docker')],
+    uploads: [FRESH.filter((u) => !/^e2e-[46]x-docker$/.test(u.name))],
     workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8').replace(
       /^      # Keep the shipped-image smoke check above\.[\s\S]*?(?=      - name: Collect container logs)/m, '',
     ),
-    jobsOf: (r) => coverageJobs(r.name).map((j) => j.name === 'Run smoke tests against local docker build'
+    jobsOf: (r) => coverageJobs(r.name).map((j) => j.name.startsWith('Run smoke tests against local docker build')
       ? job(j.name, ['Run smoke Playwright tests against local docker build'])
       : j),
   });
@@ -550,21 +714,21 @@ test('gate: failed Docker recording or mapping fails both coverage statuses', as
     const failed = world({
       runs: ALL_DONE,
       jobsOf: (r) => coverageJobs(r.name).map((j) =>
-        j.name === 'Run smoke tests against local docker build'
+        j.name === 'Run smoke tests against local docker build (FalkorDB 6.x)'
           ? { ...j, steps: j.steps.map((s) => s.name === step ? { ...s, conclusion: 'failure' } : s) }
           : j),
     });
     assert.equal(await gate(failed.args), false);
     assert.deepEqual(failed.posted, [
-      'coverage/project failure: Playwright Tests: Run smoke tests against local docker build did not succeed: the coverage is incomplete',
-      'coverage/patch failure: Playwright Tests: Run smoke tests against local docker build did not succeed: the coverage is incomplete',
+      'coverage/project failure: Playwright Tests: Run smoke tests against local docker build (FalkorDB 6.x) did not succeed: the coverage is incomplete',
+      'coverage/patch failure: Playwright Tests: Run smoke tests against local docker build (FalkorDB 6.x) did not succeed: the coverage is incomplete',
     ]);
   }
 });
 
 test("gate: a flag with only an earlier commit's coverage fails", async () => {
   const carriedE2e = carried('e2e');
-  const stale = world({ runs: ALL_DONE, uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carriedE2e, fresh('desktop', ['desktop']), MOBILE]] });
+  const stale = world({ runs: ALL_DONE, uploads: [[fresh('unit', ['unit']), ...[4, 6].map((line) => fresh(`smoke-${line}x`, ['smoke'])), carriedE2e, fresh('desktop', ['desktop']), MOBILE]] });
   assert.equal(await gate(stale.args), false);
   assert.deepEqual(stale.posted, [
     'coverage/project failure: No e2e coverage was uploaded for this commit',
@@ -590,7 +754,7 @@ test('gate: leaves the patch to a newer head, and gates a push on the project on
   const moved = world({ runs: ALL_DONE, githubHead: 'newer' });
   assert.equal(await gate(moved.args), true);
   assert.deepEqual(moved.posted, ['coverage/project success: 96.00% (target 95%)']);
-  const push = world({ pr: null, files: ['README.md'], runs: [run('Build', 'success', 'completed', 'push')], uploads: [[...FRESH.slice(0, 2), carried('e2e'), carried('desktop'), MOBILE]] });
+  const push = world({ pr: null, files: ['README.md'], runs: [run('Build', 'success', 'completed', 'push'), run('Playwright Tests', 'success', 'completed', 'push')], uploads: [[...FRESH.filter((u) => u.name !== 'desktop'), carried('desktop')]] });
   assert.equal(await gate(push.args), true);
   assert.deepEqual(push.posted, ['coverage/project (push) success: 96.00% (target 95%)']);
 });
@@ -673,13 +837,13 @@ test('gate: every wait shares one deadline, inside the job timeout', async () =>
   assert.equal(calls, 3);
 });
 
-test('gate: past 300 changed files, trusts the runs GitHub started', async () => {
-  // GitHub filters on the first 300 files only, so it may not have started
-  // Playwright for this change: the gate must not wait for it forever.
+test('gate: past 300 changed files, still requires the unfiltered server matrix', async () => {
   const files = [...Array(300).fill('docs/a.md').map((f, i) => `docs/${i}.md`), 'app/graph/page.tsx'];
-  const big = world({ files, runs: [run('Build')], uploads: [[...FRESH.slice(0, 2), carried('e2e'), carried('desktop'), MOBILE]] });
+  const missing = world({ files, runs: [run('Build')] });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+  const big = world({ files, runs: [run('Build'), run('Playwright Tests')], uploads: [[...FRESH.filter((u) => u.name !== 'desktop'), carried('desktop')]] });
   assert.equal(await gate(big.args), true);
-  assert.equal(big.posted[0], 'coverage/project success: 96.00% (target 95%)');
 });
 
 test("reads the head's changed lines from a unified diff", () => {

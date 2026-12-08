@@ -110,6 +110,42 @@ test.describe("Chat Feature Tests", () => {
     }
   });
 
+  test("@readwrite Chat send remains reachable beside the support widget", async () => {
+    const graphName = getRandomString("chat-widget");
+    await apiCall.addGraph(graphName);
+    try {
+      const chat = await browser.createNewPage(ChatComponent);
+      const page = await browser.getPage();
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.route("https://graphrag.falkordb.com/scripts/widget-chat.js*", route => route.abort());
+      await page.addInitScript(({ selectedModel }) => {
+        localStorage.setItem("chatModelSource", "api-key");
+        localStorage.setItem("model", selectedModel);
+        localStorage.removeItem("secretKey");
+        for (const key of Object.keys(localStorage)) {
+          if (key.endsWith("chatApiKeys") || key.endsWith("selectedChatApiKeyId")) localStorage.removeItem(key);
+        }
+      }, { selectedModel: DEFAULT_CHAT_MODEL });
+      await page.goto(urls.graphUrl);
+      await chat.selectGraphByName(graphName);
+      await chat.openChat();
+      await chat.fillChatInput("Who is Alice?");
+      await page.evaluate(() => {
+        const widget = document.createElement("div");
+        Object.assign(widget.style, {
+          position: "fixed", right: "24px", bottom: "24px",
+          width: "68px", height: "68px", zIndex: "9999",
+        });
+        document.body.appendChild(widget);
+      });
+
+      await chat.chatSendButton.click({ timeout: 5000 });
+      expect(await chat.getNotificationErrorToast()).toBe(true);
+    } finally {
+      await apiCall.removeGraph(graphName);
+    }
+  });
+
   test(`@readwrite Verify attempting to send a question without API key shows error`, async () => {
     const graphName = getRandomString("chat");
     await apiCall.addGraph(graphName);

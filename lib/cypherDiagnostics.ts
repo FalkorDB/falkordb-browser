@@ -181,7 +181,7 @@ function tokenDiagnostic(
 export function computeEditorDiagnostics(query: string, errorMessage: string): DiagnosticsResult {
   const diagnostics: EditorDiagnostic[] = [];
 
-  const syntax = parseSyntaxError(errorMessage);
+  const syntax = parseSyntaxError(errorMessage, query);
   if (syntax) {
     // If a function-arg typo is the likely root cause, highlight that token instead
     // of the confusing parser-reported position (e.g. id(nod) → squiggle on 'nod').

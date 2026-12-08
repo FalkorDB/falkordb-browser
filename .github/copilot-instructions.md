@@ -37,7 +37,8 @@ npm run lint              # ESLint (no errors; do not add warnings)
 npx tsc --noEmit          # type-check; `npm run build` (webpack) also type-checks
 npm test                  # unit tests: node --test, native TS type-stripping
 npm run test:coverage     # unit tests + 100% gate on the listed pure modules
-FALKORDB_SMOKE=1 npm run test:smoke   # needs `docker run -d -p 6379:6379 falkordb/falkordb`
+FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke   # 4.x: v4.22.5
+FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke   # 6.x: 6.2.1 (Valkey)
 npm run test:e2e          # Playwright; needs a running build + FalkorDB (see README "Testing")
 npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/generated/.grammar-src/Cypher.g4
 ```
@@ -45,14 +46,16 @@ npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/gener
 Desktop / mobile: `cd desktop && npm test` / `cd mobile && npm test` (also `npm run lint`).
 Before opening a PR run at least `npm run lint`, `npx tsc --noEmit` and `npm run test:coverage`.
 
-## Testing and coverage — the bar is ≥ 95% (CI enforces 85%)
+## Testing and coverage — the bar is ≥ 95% (CI currently enforces 80%)
 
 CI measures coverage over **every source file** (`app/`, `lib/`, `components/`, `auth.ts`,
 `proxy.ts`, desktop and mobile shells; not tests, `.d.ts` or `lib/falkordb-cypher/generated/`)
 across unit, smoke, e2e, desktop and mobile tests, merged by Codecov. Branch protection
-requires **85%** for the whole codebase (`coverage/project`) **and** for the lines a PR
+currently requires **80%** for the whole codebase (`coverage/project`) **and** for the lines a PR
 changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage-gate.mjs`.
-That is the floor; your own bar is **95%** for the lines you change.
+The intended CI floor is **85%**; your own bar is **95%** for the lines you change.
+The coverage gate checks each FalkorDB matrix leg's job and upload separately and
+recognizes older non-matrix workflows.
 
 Rules for every change:
 
@@ -147,7 +150,8 @@ Rules for every change:
 - Responsive breakpoint is 1100px: CSS `mobile:` variant and `useIsMobile` share it.
 - Cypher editor/error features: `lib/cypherErrors.ts` (hint catalog) is paired with
   `lib/cypherErrorDriftCases.ts`; adding a catalog entry requires a drift case, a unit test
-  and a passing `npm run test:smoke`.
+  and a passing `npm run test:smoke`. Drift cases may define separate 4.x and 6.x
+  expectations; use `FALKORDB_LINE=4|6` and do not skip a server-line difference.
 
 ### Security
 
