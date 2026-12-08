@@ -26,6 +26,16 @@ test("@admin graph information uses the info field for each category", async ({ 
     }
   } finally {
     const result = await api.removeGraph(graphName, "admin");
-    expect(result.status).toBeLessThan(400);
+    // Soft, so a failed removal is listed without replacing the body's error.
+    expect.soft(result.status, `remove graph ${graphName}`).toBeLessThan(400);
+  }
+});
+
+test("@admin graph information rejects a missing or unsupported type", async ({ request }) => {
+  const url = `${urls.api.graphUrl}${encodeURIComponent(getRandomString("graphInfoApi"))}/info`;
+  for (const [params, message] of [[{}, "Type is required"], [{ type: "(index)" }, "Invalid Type"]] as const) {
+    const response = await request.get(url, { params });
+    expect(response.status(), message).toBe(400);
+    expect(await response.json()).toEqual({ message });
   }
 });

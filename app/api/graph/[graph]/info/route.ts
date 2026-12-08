@@ -20,7 +20,7 @@ export async function GET(
     const type = request.nextUrl.searchParams.get("type");
 
     try {
-      if (!isGraphInfoType(type)) throw new Error("Type is required");
+      if (!isGraphInfoType(type)) throw new Error(type === null ? "Type is required" : "Invalid Type");
       const result = await readGraphInfo(client.selectGraph(graphId), type);
 
       return NextResponse.json({ result }, { status: 200, headers: getCorsHeaders(request) });
