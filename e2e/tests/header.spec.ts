@@ -29,7 +29,7 @@ test.describe(`Header tests`, () => {
     expect(urlPath(newUrl)).toBe(urlPath(urls.graphUrl));
   });
 
-  test(`@admin Verify header graphs count matches API`, async () => {
+  test(`@admin Verify header graphs count reflects the graph list`, async () => {
     // Fixed responses: the real graph list is shared with parallel workers that
     // create and delete graphs, so comparing it with a second live read races.
     const graphNames = ["header-count-a", "header-count-b", "header-count-c"];

@@ -15,7 +15,8 @@ for (const { description, user, expectedKey } of [
         expectedKey: "localhost:17379:test%3Auser%25name:query history",
     },
 ]) {
-    test(`@admin query-history storage uses ${description}`, async ({ page }) => {
+    // Checks the page object's key helper, which queryHistory.spec.ts relies on to seed and read the app's history.
+    test(`@admin query-history storage key helper uses ${description}`, async ({ page }) => {
         const server = createServer((request, response) => {
             if (request.url === "/api/auth/session") {
                 response.writeHead(200, { "Content-Type": "application/json" });

@@ -46,6 +46,6 @@ test("@admin switching upload tabs cleans up the temporary CSV", async () => {
   } finally {
     await browser.closeBrowser();
     const { message } = await api.removeGraph(graphName, "admin");
-    expect(message).toMatch(/deleted|empty key/i);
+    expect.soft(message, `Failed to remove graph ${graphName}`).toMatch(/deleted|empty key/i);
   }
 });

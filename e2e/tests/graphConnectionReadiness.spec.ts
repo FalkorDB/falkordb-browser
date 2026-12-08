@@ -2,11 +2,16 @@ import { expect } from "@playwright/test";
 import { test } from "../infra/coverage";
 import { initializeLocalStorage } from "../infra/utils";
 import GraphPage from "../logic/POM/graphPage";
+import NavBarComponent from "../logic/POM/headerComponent";
 import urls from "../config/urls.json";
 
 test("@admin overlapping sync for the same connection preserves the graph list", async ({ page }) => {
   await page.addInitScript(initializeLocalStorage());
   const graph = new GraphPage(page);
+  const navBar = new NavBarComponent(page);
+  // A fixed list, so the header count can show it survived the overlapping sync
+  // (the shared database's real list changes under parallel tests).
+  const graphNames = ["readiness-a", "readiness-b"];
   let releaseDiscovery!: () => void;
   const discoveryReleased = new Promise<void>(resolve => { releaseDiscovery = resolve; });
   let releaseSecondDiscovery!: () => void;
@@ -26,13 +31,16 @@ test("@admin overlapping sync for the same connection preserves the graph list",
     await route.continue();
   });
   await page.route("**/api/graph", async route => {
-    if (route.request().method() === "GET") {
-      graphRequests += 1;
-      releaseSecondDiscovery();
-      await secondUpdateStarted;
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
     }
-    await route.continue();
+    graphRequests += 1;
+    releaseSecondDiscovery();
+    await secondUpdateStarted;
+    await route.fulfill({ json: { opts: graphNames } });
   });
+  await page.route("**/api/graph/stubs", route => route.fulfill({ json: { stubs: [] } }));
   await page.route("**/api/auth/session", async route => {
     if (route.request().method() === "POST") {
       updates += 1;
@@ -56,6 +64,8 @@ test("@admin overlapping sync for the same connection preserves the graph list",
     await expect.poll(() => updates).toBe(2);
     await expect.poll(() => graphRequests).toBeGreaterThan(0);
     await expect(graph.graphPage).toHaveAttribute("data-graph-names-ready", "true");
+    await navBar.waitForGraphsCountValue();
+    await expect.poll(() => navBar.getGraphsCountValue()).toBe(graphNames.length);
     expect(connections).toBeGreaterThanOrEqual(2);
   } finally {
     releaseDiscovery();

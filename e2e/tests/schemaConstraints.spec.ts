@@ -50,6 +50,7 @@ test("@admin schema details show enforced property constraints and accessible ex
         await expect(schema.schemaRuleTooltip("Mandatory: every element has to carry this property")).toBeVisible();
     } finally {
         await browser.closeBrowser();
-        await api.removeGraph(graphName, "admin");
+        const { message } = await api.removeGraph(graphName, "admin");
+        expect.soft(message, `Failed to remove graph ${graphName}`).toMatch(/deleted|empty key/i);
     }
 });

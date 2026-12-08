@@ -966,7 +966,7 @@ test.describe('Canvas Tests', () => {
             // Expansion can place Alice behind the toolbar; fit both nodes before clicking.
             await graph.clickCenterControl();
             await graph.waitForScaleToStabilize();
-            const fitted = await graph.getNodesScreenPositions();
+            const fitted = await graph.readNodesScreenPositions();
             const alice = fitted.find(n => n.id === before[0].id)!;
             await graph.elementDoubleClick(alice.screenX, alice.screenY);
             expect((await graph.getNodesScreenPositions()).length).toBe(1);

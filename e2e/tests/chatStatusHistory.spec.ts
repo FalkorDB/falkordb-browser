@@ -76,6 +76,6 @@ test("@admin restored chat status groups can be expanded and collapsed", async (
     } finally {
         await page.close();
         const deleted = await api.removeGraph(graphName, "admin");
-        expect(deleted.status).toBe(200);
+        expect.soft(deleted.status, `Failed to remove graph ${graphName}`).toBe(200);
     }
 });

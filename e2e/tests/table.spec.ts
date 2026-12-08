@@ -78,7 +78,7 @@ test.describe('Table View Tests', () => {
             } finally {
                 const results = await Promise.all(created.map(graphName => apiCalls.removeGraph(graphName, 'admin')));
                 for (const result of results) {
-                    expect(result.message).toMatch(/deleted|empty key/i);
+                    expect.soft(result.message).toMatch(/deleted|empty key/i);
                 }
             }
         }

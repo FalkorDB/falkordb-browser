@@ -248,7 +248,12 @@ test.describe("Graph Tests", () => {
       await graph.clickManage();
       await expect(graph.manageTableHeader("Name")).toBeVisible();
     } finally {
-      await Promise.all(graphNames.map((name) => apiCall.removeGraph(name, "admin")));
+      // Close first: the open page polls the auto-selected graph and could re-create it.
+      try {
+        await browser.closeBrowser();
+      } finally {
+        await Promise.all(graphNames.map((name) => apiCall.removeGraph(name, "admin")));
+      }
     }
   });
 
@@ -422,9 +427,17 @@ test.describe("Graph Tests", () => {
       expect((await apiCall.getGraphs()).opts).not.toContain("   ");
       expect(writes).toEqual([]);
     } finally {
-      await apiCall.removeGraph(encodeURIComponent("   "));
-      await browser.closeBrowser();
-      await apiCall.removeGraph(backgroundGraph, "admin");
+      try {
+        await browser.closeBrowser();
+      } finally {
+        // "   " exists only if the guard regressed; attempt both removals so one failure cannot leak the other.
+        const removals = await Promise.allSettled([
+          apiCall.removeGraph(encodeURIComponent("   ")),
+          apiCall.removeGraph(backgroundGraph, "admin"),
+        ]);
+        const failed = removals.find((removal) => removal.status === "rejected");
+        if (failed) throw failed.reason;
+      }
     }
   });
 

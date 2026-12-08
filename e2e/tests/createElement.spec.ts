@@ -80,7 +80,7 @@ test.describe("Create element panel Tests", () => {
     expect(data[0].n.properties).toEqual({ active: true });
   });
 
-  test(`@admin reject empty and duplicate node labels without losing the draft`, async () => {
+  test(`@readwrite reject empty and duplicate node labels without losing the draft`, async () => {
     const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
     await graph.openNodePanel();
 
@@ -108,7 +108,7 @@ test.describe("Create element panel Tests", () => {
     expect(data[0].n.labels.sort()).toEqual(["Employee", "Person"]);
   });
 
-  test(`@admin expand and collapse a long draft attribute before creating a node`, async () => {
+  test(`@readwrite expand and collapse a long draft attribute before creating a node`, async () => {
     const graph = await openGraph("CREATE (:Seed {name: 'seed'})");
     const longValue = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
     await graph.openNodePanel();

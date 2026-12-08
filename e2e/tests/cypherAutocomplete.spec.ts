@@ -18,9 +18,12 @@ test.describe("Cypher procedure autocomplete", () => {
   });
 
   test.afterEach(async () => {
-    await browser.closeBrowser();
-    const { message } = await api.removeGraph(graphName, "admin");
-    if (!message.includes("deleted")) throw new Error(`Failed to remove ${graphName}: ${message}`);
+    try {
+      await browser.closeBrowser();
+    } finally {
+      const { message } = await api.removeGraph(graphName, "admin");
+      if (!/deleted|empty key/i.test(message)) throw new Error(`Failed to remove ${graphName}: ${message}`);
+    }
   });
 
   test("@admin drill down procedure namespaces and insert a function", async () => {

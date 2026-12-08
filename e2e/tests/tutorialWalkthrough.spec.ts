@@ -552,7 +552,7 @@ test.describe("Tutorial", () => {
         }
     });
 
-    test("@admin graph styling track selects its demo graph and clears prior results", async () => {
+    test("@admin graph styling track selects its demo graph", async () => {
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
         await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
