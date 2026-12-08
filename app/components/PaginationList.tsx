@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import useIsMobile from "@/lib/useIsMobile";
 import useLongPress from "@/lib/useLongPress";
+import { getFocusHoverIndex, getSearchKeyHoverIndex } from "@/lib/paginationListKeyboard";
 import Button from "./ui/Button";
 import Input from "./ui/Input";
 
@@ -172,6 +173,20 @@ export default function PaginationList<T extends Item>({ list, onClick, onDouble
     // Only one row can be held at a time, so the gesture is shared and the row it
     // started on is remembered on the way down.
     const pressedItem = useRef<T | undefined>(undefined);
+    // Whether the latest input was Shift+Tab, so focus returning to the search from a
+    // later control lands on the last row instead of the first.
+    const backwardTabRef = useRef(false);
+
+    useEffect(() => {
+        const trackKey = (e: globalThis.KeyboardEvent) => { backwardTabRef.current = e.key === "Tab" && e.shiftKey; };
+        const resetOnPointer = () => { backwardTabRef.current = false; };
+        document.addEventListener("keydown", trackKey, true);
+        document.addEventListener("pointerdown", resetOnPointer, true);
+        return () => {
+            document.removeEventListener("keydown", trackKey, true);
+            document.removeEventListener("pointerdown", resetOnPointer, true);
+        };
+    }, []);
 
     const handleLongPress = useCallback(() => {
         if (!onLongPress || !pressedItem.current) return false;
@@ -272,25 +287,29 @@ export default function PaginationList<T extends Item>({ list, onClick, onDouble
                             setSearch("");
                         }
 
-                        if (e.key === "ArrowUp" || (e.shiftKey && e.key === "Tab" && hoverIndex > 0)) {
+                        const nextHoverIndex = getSearchKeyHoverIndex(e.key, e.shiftKey, hoverIndex, items.length);
+                        if (nextHoverIndex !== undefined) {
                             e.preventDefault();
-
-                            setHoverIndex(prev => prev ? prev - 1 : prev);
-                        }
-
-                        if (e.key === "ArrowDown" || (!e.shiftKey && e.key === "Tab" && hoverIndex < items.length - 1)) {
-                            e.preventDefault();
-
-                            setHoverIndex(prev => prev < items.length - 1 ? prev + 1 : prev);
+                            // A looping focus scope around the list (e.g. the graph selector's
+                            // popover) would otherwise still move focus on this Tab.
+                            if (e.key === "Tab") e.stopPropagation();
+                            setHoverIndex(nextHoverIndex);
                         }
 
                         if (e.key === "Enter") {
                             e.preventDefault();
-                            onClick(items[hoverIndex], e);
+                            // No row is highlighted (empty list, or one that shrank under the highlight).
+                            const item = items[hoverIndex];
+                            if (item !== undefined) onClick(item, e);
                         }
                     }}
-                    onFocus={() => setHoverIndex(0)}
-                    onBlur={() => setHoverIndex(-1)}
+                    onFocus={() => setHoverIndex(getFocusHoverIndex(backwardTabRef.current, items.length))}
+                    onBlur={() => {
+                        // A later refocus that no Shift+Tab caused (e.g. returning to the window)
+                        // must not land on the last row.
+                        backwardTabRef.current = false;
+                        setHoverIndex(-1);
+                    }}
                 />
                 {isLoading && <Loader2 data-testid={`${label}SearchLoading`} className="w-4 h-4 animate-spin duration-[infinite]" />}
             </div>

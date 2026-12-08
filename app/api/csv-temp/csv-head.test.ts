@@ -5,6 +5,7 @@ import { pipeline } from "stream/promises";
 import {
     CsvHeadTransform,
     CsvValidationError,
+    CSV_HEAD_INSPECT_BYTES,
     headLooksBinary,
     stripLeadingBom,
 } from "./csv-head.ts";
@@ -32,6 +33,15 @@ test("headLooksBinary flags a NUL byte", () => {
 test("CsvHeadTransform passes normal CSV through unchanged", async () => {
     const out = await runThrough(["name,age\n", "Alice,30\n", "Bob,41\n"]);
     assert.equal(out.toString("utf-8"), "name,age\nAlice,30\nBob,41\n");
+});
+
+test("CsvHeadTransform passes bytes after the inspected prefix through unchanged", async () => {
+    const head = Buffer.alloc(CSV_HEAD_INSPECT_BYTES, 0x61);
+    const remainder = Buffer.from("tail,rows\n");
+
+    const out = await runThrough([head, remainder]);
+
+    assert.deepEqual(out, Buffer.concat([head, remainder]));
 });
 
 test("CsvHeadTransform strips a leading BOM even split across tiny chunks", async () => {
