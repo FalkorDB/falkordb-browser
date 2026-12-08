@@ -6,6 +6,7 @@ import {
   getTutorialDemoReclaimableNames,
   completeTutorialDemoGraphSetup,
   isTutorialDemoOwnershipExpired,
+  isTutorialShowing,
   TUTORIAL_DEMO_OWNER_TTL_MS,
   parseTutorialDemoOwnership,
   pickTutorialDemoGraphNames,
@@ -290,5 +291,15 @@ describe("tutorial demo graph expiry (#2387)", () => {
     const offline = (async () => { throw new TypeError("network"); }) as unknown as typeof fetch;
     assert.deepEqual(await refreshTutorialDemoGraphTtl(["tutorial-social-demo-a"], null, offline), ["tutorial-social-demo-a"]);
     assert.deepEqual(await refreshTutorialDemoGraphTtl([], null, offline), []);
+  });
+});
+
+describe("isTutorialShowing", () => {
+  it("is true only for an open tutorial that has not started closing", () => {
+    const open = { open: true };
+    assert.equal(isTutorialShowing(open, null), true);
+    assert.equal(isTutorialShowing(open, { open: true }), true);
+    assert.equal(isTutorialShowing(open, open), false);
+    assert.equal(isTutorialShowing({ open: false }, null), false);
   });
 });
