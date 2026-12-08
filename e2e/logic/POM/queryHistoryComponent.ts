@@ -128,6 +128,15 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.queryHistoryButton, (el) => el.click(), `query history button`);
     }
 
+    async pressMainEditorRunShortcut(): Promise<void> {
+        await this.page.keyboard.press("ControlOrMeta+Enter");
+    }
+
+    async pressHistoryEditorRunShortcut(): Promise<void> {
+        await this.historyPanelEditor.click();
+        await this.page.keyboard.press("ControlOrMeta+Enter");
+    }
+
     async clickSelectQueryInHistory(queryNumber: string): Promise<void> {           
         await interactWhenVisible(this.selectQueryHistory(queryNumber), (el) => el.click(), `query history button`);
     }
