@@ -366,7 +366,10 @@ test("@admin optimize result closes when same-connection readiness is lost", asy
       await route.fulfill({ json: { configs: [["TIMEOUT_MAX", 12000]] } });
     });
     await page.route("**/api/auth/session", route => route.fulfill({
-      json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` } },
+      json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` },
+        connectionUpdateAccepted: route.request().method() === "POST"
+          ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === session.activeConnectionId
+          : undefined },
     }));
     await page.evaluate(() => {
       const channel = new BroadcastChannel("next-auth");

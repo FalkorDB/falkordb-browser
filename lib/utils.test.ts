@@ -2,7 +2,8 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
-import { convertToCanvasData, createAbortError, getConnectionEpoch, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData } from "./utils.ts";
+import { convertToCanvasData, createAbortError, fetchOptions, getConnectionEpoch, getMetaStats, getQueryWithLimit, getSchema, getSSEGraphResult, isAbortError, parsePanelSizePercent, prepareArg, securedFetch, setActiveConnectionIdGlobal, toUserFriendlyMessage, type GraphData } from "./utils.ts";
+import { captureGraphSessionOwner, createConnectionGraphReadGate } from "./active-connection.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
@@ -470,6 +471,47 @@ afterEach(() => {
 });
 
 describe("API URL normalization", () => {
+  for (const scenario of ["removal", "different target", "identity change", "current"] as const) {
+    it(`handles an invalid session from a graph read after ${scenario}`, async () => {
+      const originalFetch = globalThis.fetch;
+      const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+      const response = Promise.withResolvers<Response>();
+      const gate = createConnectionGraphReadGate();
+      const token = gate.capture();
+      let identity = "user-a";
+      const currentSession = captureGraphSessionOwner(() => ({ identity, status: "authenticated" }));
+      let signOutRequests = 0;
+      const indicators: string[] = [];
+      Object.defineProperty(globalThis, "window", {
+        configurable: true, value: { location: { href: "http://localhost/graph" } },
+      });
+      globalThis.fetch = async input => {
+        if (String(input) === "/api/graph") return response.promise;
+        if (String(input).endsWith("/csrf")) return Response.json({ csrfToken: "test" });
+        signOutRequests += 1;
+        throw new Error("sign-out unavailable");
+      };
+      try {
+        const request = fetchOptions(noopToast, state => { indicators.push(state); }, "online", null, () => gate.isCurrent(token) && currentSession());
+        if (scenario === "removal") {
+          gate.block();
+          gate.release();
+        }
+        if (scenario === "different target") gate.invalidate();
+        if (scenario === "identity change") identity = "user-b";
+        response.resolve(new Response(null, { status: 401, headers: { "X-Session-Invalid": "1" } }));
+        assert.equal(await request, null);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(signOutRequests, scenario === "current" ? 1 : 0);
+        assert.deepEqual(indicators, scenario === "current" ? ["offline"] : []);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+      }
+    });
+  }
+
   it("preserves error response bodies for callers to inspect", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => Response.json(

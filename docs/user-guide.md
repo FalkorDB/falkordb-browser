@@ -123,6 +123,24 @@ current connection, while information panels and Chat remain accessible.
 During initial connection discovery, restoration uses the signed session's
 connection ID until the active connection is loaded. A connection switch never
 restores tabs from a different connection's storage prefix.
+Selection requires the server to confirm the connection update. If the update
+is rejected or cannot be confirmed, the browser does not treat it as successful;
+during a rolling upgrade, an older server may temporarily be unable to confirm it.
+The Connections menu is temporarily unavailable while connections are loading,
+being changed, or switching, so those operations cannot overlap in the same page.
+If the connection list fails to load, choose **Retry loading connections** from
+the Connections menu. Adding, switching and removing connections remain disabled
+until the list is loaded, so an incomplete list cannot be mistaken for the only
+connection. If the list loaded but the connection update failed, choose the
+connection again or retry discovery from the Connections menu. Discovery does not automatically retry within the
+same authenticated page.
+On pages with the Connections menu, reload guidance appears while a connection
+update is pending or discovery is waiting for an earlier update. Save any unsaved
+work before reloading. Reloading does not guarantee cancellation or the ordering
+of updates made in other tabs. Logging out of the active connection clears its
+current graph and editor after removal succeeds; save or copy unsaved Cypher before
+confirming. If switching to a remaining connection fails, the graph view stays
+empty until you explicitly select a connection that is confirmed successfully.
 If timeout configuration does not respond within five seconds, restoration uses
 the 60-second fallback.
 

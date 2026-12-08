@@ -10,6 +10,7 @@ import type { LanguageConfig } from "./EditorComponent";
 import { Graph, GraphInfo } from "../api/graph/model";
 import { DEFAULT_GRAPH_TABS, GraphTab, SchemaViewMeta } from "@/lib/useGraphTabs";
 import { DEFAULT_GRAPH_SORT_ORDER, type GraphSortOrder } from "@/lib/graphSortOrder";
+import type { createConnectionGraphReadGate } from "@/lib/active-connection";
 import type { QueryHistoryProfileUpdate } from "../graph/queryHistoryProfile";
 
 export type ChatApiKey = {
@@ -360,25 +361,30 @@ type ConnectionContextType = {
   // means the probe hasn't resolved, which callers must treat as "assume LDAP".
   usesLdap: boolean | null;
   additionalConnections: SessionConnection[];
-  setAdditionalConnections: Dispatch<SetStateAction<SessionConnection[]>>;
+  connectionListComplete: boolean;
+  discoveryFailed: boolean;
+  retryConnectionDiscovery: () => void;
+  connectionRemovalMode: (id: string) => "last" | "connection" | null;
+  addConnection: (connection: SessionConnection) => void;
+  removeConnection: (id: string) => SessionConnection[];
   activeConnectionId: string | null;
-  setActiveConnectionId: Dispatch<SetStateAction<string | null>>;
   // The connection the scoped-localStorage prefix currently points at. It is
   // derived from the session, which lags `activeConnectionId` through a switch,
   // so connection-scoped writes must wait for the two to agree. `null` also
   // means "first load", where `activeConnectionId` has not been chosen yet.
   prefixConnectionId: string | null;
-  updateSession: (data: { activeConnectionId?: string | null }) => Promise<unknown>;
-  // Mark a user connection switch as in-progress (blocks graph ops + supersedes
-  // in-flight ones) and clear it once the switch settles. `beginConnectionSwitch`
-  // returns a ticket; `isLatestSwitch(ticket)` reports whether it is still the
-  // newest switch, so out-of-order completions don't publish a stale connection.
-  beginConnectionSwitch: () => number;
-  endConnectionSwitch: () => void;
+  graphReadGate: Pick<ReturnType<typeof createConnectionGraphReadGate>, "capture" | "isCurrent">;
+  captureGraphSessionOwner: () => () => boolean;
+  selectConnection: (id: string, rollbackTo?: string | null) => Promise<boolean>;
+  runConnectionMutation: (mutate: (owner: {
+    isCurrent: () => boolean;
+    removeActive: (id: string) => boolean;
+    select: (id: string, rollbackTo?: string | null) => Promise<boolean>;
+  }) => Promise<void>) => Promise<void>;
   // True while a switch is in flight. Work it superseded can wait for this to
   // turn false and run again, including after a rejected switch rolls back.
   switchPending: boolean;
-  isLatestSwitch: (ticket: number) => boolean;
+  waitingForConnectionUpdate: boolean;
 };
 
 // `requestId` makes every pick a distinct value, so re-clicking the function
@@ -685,15 +691,23 @@ export const ConnectionContext = createContext<ConnectionContextType>({
   supersedeGraphRefreshes: () => { },
   usesLdap: null,
   additionalConnections: [],
-  setAdditionalConnections: () => { },
+  connectionListComplete: false,
+  discoveryFailed: false,
+  retryConnectionDiscovery: () => { throw new Error("Connection provider unavailable"); },
+  connectionRemovalMode: () => { throw new Error("Connection provider unavailable"); },
+  addConnection: () => { throw new Error("Connection provider unavailable"); },
+  removeConnection: () => { throw new Error("Connection provider unavailable"); },
   activeConnectionId: null,
-  setActiveConnectionId: () => { },
   prefixConnectionId: null,
-  updateSession: async () => { },
-  beginConnectionSwitch: () => 0,
-  endConnectionSwitch: () => { },
+  graphReadGate: {
+    capture: () => { throw new Error("Connection provider unavailable"); },
+    isCurrent: () => { throw new Error("Connection provider unavailable"); },
+  },
+  captureGraphSessionOwner: () => { throw new Error("Connection provider unavailable"); },
+  selectConnection: async () => { throw new Error("Connection provider unavailable"); },
+  runConnectionMutation: async () => { throw new Error("Connection provider unavailable"); },
   switchPending: false,
-  isLatestSwitch: () => true,
+  waitingForConnectionUpdate: false,
 });
 
 export const UDFContext = createContext<UDFContextType>({

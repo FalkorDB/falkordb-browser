@@ -300,7 +300,7 @@ test.describe("@admin Graph tabs", () => {
                 await syncGate;
                 rejected = true;
             }
-            await route.fulfill({ json: { ...session, activeConnectionId: null } });
+            await route.fulfill({ json: { ...session, activeConnectionId: null, connectionUpdateAccepted: route.request().method() === "POST" ? false : undefined } });
         });
         await page.route("**/api/connections", async route => {
             await discoveryGate;
@@ -458,7 +458,10 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            const body = route.request().method() === "POST"
+                ? route.request().postDataJSON() as { data?: { activeConnectionId?: string } }
+                : undefined;
+            await route.fulfill({ json: { ...session, connectionUpdateAccepted: body ? body.data?.activeConnectionId === session.activeConnectionId : undefined } });
         });
         await page.route("**/api/graph", async route => {
             graphLists += 1;
@@ -547,7 +550,10 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            const body = route.request().method() === "POST"
+                ? route.request().postDataJSON() as { data?: { activeConnectionId?: string } }
+                : undefined;
+            await route.fulfill({ json: { ...session, connectionUpdateAccepted: body ? body.data?.activeConnectionId === session.activeConnectionId : undefined } });
         });
         await page.route("**/api/graph", route => route.fulfill({ json: { opts: [graphOne, graphTwo] } }));
         await page.route(`**/api/graph/${createdGraph}`, async route => {
@@ -627,7 +633,10 @@ test.describe("@admin Graph tabs", () => {
                 await route.fulfill({ json: { configs: [["TIMEOUT_MAX", 12000]] } });
             });
             await page.route("**/api/auth/session", route => route.fulfill({
-                json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` } },
+                json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` },
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === session.activeConnectionId
+                        : undefined },
             }));
             await page.evaluate(() => {
                 const channel = new BroadcastChannel("next-auth");
@@ -681,7 +690,10 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            const body = route.request().method() === "POST"
+                ? route.request().postDataJSON() as { data?: { activeConnectionId?: string } }
+                : undefined;
+            await route.fulfill({ json: { ...session, connectionUpdateAccepted: body ? body.data?.activeConnectionId === session.activeConnectionId : undefined } });
         });
         const demoOptions = page.locator('[data-testid^="selectGraphtutorial-social-"][data-testid$="Button"]');
         try {
@@ -733,7 +745,10 @@ test.describe("@admin Graph tabs", () => {
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
             await route.fulfill({
-                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection" },
+                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection",
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === connections[0].id
+                        : undefined },
             });
         });
         await page.route("**/api/graph", async route => {
@@ -1142,7 +1157,10 @@ test.describe("@admin Graph tabs", () => {
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
             await route.fulfill({
-                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection" },
+                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection",
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === connections[0].id
+                        : undefined },
             });
         });
         await page.route("**/api/graph", async route => {
@@ -1226,7 +1244,10 @@ test.describe("@admin Graph tabs", () => {
                 await route.fulfill({ json: { configs: [["TIMEOUT_MAX", 12000]] } });
             });
             await page.route("**/api/auth/session", route => route.fulfill({
-                json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` } },
+                json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` },
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === session.activeConnectionId
+                        : undefined },
             }));
             try {
                 await page.evaluate(() => {

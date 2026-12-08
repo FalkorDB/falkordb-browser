@@ -172,7 +172,7 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
-  line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
+  line/branch/function coverage on the modules it lists (`lib/active-connection.ts`, `lib/cypherSuggestions.ts`,
   `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/clipboard.ts`, …).
 * **Codebase coverage** (the Codecov badges): measured over **every source file** — `app/`,
   `lib/`, `components/`, `auth.ts`, `proxy.ts` and the desktop and mobile shells, without
