@@ -157,3 +157,9 @@ export function pickTutorialDemoGraphNames(makeSuffix: () => string, isTaken: (n
   }
   throw new Error("Could not allocate unused tutorial graph names after 50 attempts");
 }
+
+// An open tutorial lists only its own samples; once it starts closing, its
+// cleanup hands the graph list back to the user.
+export function isTutorialShowing<T extends { open: boolean }>(activation: T, closing: T | null): boolean {
+  return activation.open && closing !== activation;
+}
