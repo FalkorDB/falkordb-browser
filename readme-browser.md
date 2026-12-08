@@ -111,7 +111,7 @@ The `/settings` area includes multiple sections:
 - **Users** (Admin)
   - List users and adjust roles.
   - Add and delete users.
-  - Changing your own password signs you out and prefills the database connection. Existing TLS material is retained server-side in a five-minute, HttpOnly handoff, so enter only the new password; TLS secrets and the handoff reference are not placed in the URL or browser-readable page state. If automatic sign-out fails, sign out manually to continue with the same connection details. If you switch to another connection before the change completes, you stay signed in to it and a warning names the closed connection to add again with the new password. An ACL-save error reports an unknown persistence outcome because the server may have completed the save.
+  - Changing your own password signs you out and prefills the database connection. Existing TLS material is retained server-side in a five-minute, HttpOnly handoff, so enter only the new password; TLS secrets and the handoff reference are not placed in the URL or browser-readable page state. If automatic sign-out fails, sign out manually to continue with the same connection details. If you switch to another connection before the change completes, you stay signed in to it and a warning names the closed connection to add again with the new password. If FalkorDB rejects the ACL save, a warning says it failed; if the save cannot be confirmed (for example, the connection drops), the warning says it may already be saved.
 - **Personal Access Tokens**
   - Generate tokens (with optional expiration).
   - Tokens are shown once at creation (copy-to-clipboard UX).
