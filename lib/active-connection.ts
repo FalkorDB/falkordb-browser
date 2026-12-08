@@ -16,6 +16,16 @@ let activeConnectionId: string | null = null;
 // results, so a switch (including A→B→A, where the id repeats) is still detected.
 let connectionEpoch = 0;
 
+export function classifyConnectionPin(
+  currentId: string | null,
+  sessionId: string | null | undefined,
+  targetId: string,
+): "already-pinned" | "same-session-bootstrap" | "changed" {
+  if (currentId === targetId) return "already-pinned";
+  if (currentId === null && sessionId === targetId) return "same-session-bootstrap";
+  return "changed";
+}
+
 export type DiscoveryPin = { id: string; epoch: number; switchTicket: number };
 
 // Discovery pins in flight together. Every settled update can move the JWT, so
@@ -38,8 +48,9 @@ export function decideDiscoveryPin(input: {
   switchTicket: number;
   owner: DiscoveryPin | null;
 }): { invalidate: boolean; bootstrap: "set" | "clear" | "preserve" } {
-  const bootstrap = input.currentId === null && input.sessionId === input.targetId;
-  const repeat = input.currentId === input.targetId
+  const pin = classifyConnectionPin(input.currentId, input.sessionId, input.targetId);
+  const bootstrap = pin === "same-session-bootstrap";
+  const repeat = pin === "already-pinned"
     && input.owner?.id === input.targetId
     && input.owner.epoch === input.epoch
     && input.owner.switchTicket === input.switchTicket;

@@ -124,8 +124,7 @@ export default function Settings() {
     const handleSetCurrent = useCallback((tab: Tab) => {
         if (current === "Browser" && hasChanges) {
             getQuerySettingsNavigationToast(toast, () => {
-                saveSettings();
-                setCurrentTab(tab);
+                if (saveSettings()) setCurrentTab(tab);
             }, () => {
                 resetSettings();
                 setCurrentTab(tab);
