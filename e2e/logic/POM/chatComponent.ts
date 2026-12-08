@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { Locator, expect } from "@playwright/test";
 import {
   interactWhenVisible,
@@ -25,6 +24,14 @@ export default class ChatComponent extends GraphPage {
   // Messages
   public get chatMessagesList(): Locator {
     return this.page.getByTestId("chatMessagesList");
+  }
+
+  get restoredStatusGroup(): Locator {
+    return this.chatMessagesList.locator(".status-group");
+  }
+
+  get restoredStatusToggle(): Locator {
+    return this.restoredStatusGroup.getByRole("button");
   }
 
   private get chatUserMessages(): Locator {

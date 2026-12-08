@@ -21,7 +21,7 @@ export async function GET(
       | "(property key)"
       | "(label)"
       | "(relationship type)"
-      | undefined;
+      | null;
     const isReadOnly = resolveGraphReadOnly(request, user.role, graphId);
 
     try {
@@ -36,7 +36,7 @@ export async function GET(
           case "(relationship type)":
             return "CALL db.relationshipTypes() YIELD relationshipType as info";
           default:
-            throw new Error("Type is required");
+            throw new Error(type === null ? "Type is required" : "Invalid Type");
         }
       };
 
