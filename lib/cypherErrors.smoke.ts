@@ -22,6 +22,7 @@ import { runQuery } from "../app/api/run-query.ts";
 import { computeEditorDiagnostics } from "./cypherDiagnostics.ts";
 import { getCypherErrorHint, parseSyntaxError } from "./cypherErrors.ts";
 import { DRIFT_CASES } from "./cypherErrorDriftCases.ts";
+import { graphModuleVersion, serverLine, validateServerLine } from "../.github/scripts/falkordb-line-check.mjs";
 
 const ENABLED = process.env.FALKORDB_SMOKE === "1";
 const URL = process.env.FALKORDB_URL ?? "redis://localhost:6379";
@@ -52,21 +53,8 @@ test(
       const connection = await db.connection;
       const modules = await connection.sendCommand(["MODULE", "LIST"]);
       assert.ok(Array.isArray(modules), "MODULE LIST did not return an array");
-      const graphModule = modules.find((module) => {
-        if (!Array.isArray(module)) return false;
-        const index = module.indexOf("name");
-        return index >= 0 && module[index + 1] === "graph";
-      });
-      assert.ok(Array.isArray(graphModule), "MODULE LIST did not contain a graph module");
-      const versionIndex = graphModule.indexOf("ver");
-      const version = graphModule[versionIndex + 1];
-      assert.ok(versionIndex >= 0 && typeof version === "number",
-        "MODULE LIST did not contain a graph module version");
-      const line = Math.floor(version / 10000).toString();
-      assert.ok(line === "4" || line === "6", `unsupported FalkorDB server line: ${line}`);
-      if (process.env.FALKORDB_LINE !== undefined) {
-        assert.equal(line, process.env.FALKORDB_LINE, "FALKORDB_LINE does not match the connected server");
-      }
+      const line: string = serverLine(graphModuleVersion(modules));
+      if (process.env.FALKORDB_LINE !== undefined) validateServerLine(process.env.FALKORDB_LINE, modules);
 
       const graph = db.selectGraph(graphName);
       // Seed a node so MATCH-based queries operate on real data rather than an empty graph.
@@ -118,8 +106,10 @@ test(
     const db = await FalkorDB.connect({ url: URL });
     const graph = db.selectGraph(`smoke_syntax_errors_${randomUUID()}`);
     const query = "CREATE INDEX FOR (p:Person) ON (p.m.n)";
+    let graphExists = false;
     try {
       await graph.query("CREATE (:Person)");
+      graphExists = true;
       await assert.rejects(graph.query(query), (error: Error) => {
         const parsed = parseSyntaxError(error.message, query);
         assert.ok(parsed, `unrecognized live syntax error: ${error.message}`);
@@ -129,7 +119,7 @@ test(
       });
     } finally {
       try {
-        await graph.delete();
+        if (graphExists) await graph.delete();
       } finally {
         await db.close();
       }
@@ -154,8 +144,10 @@ test(
         (token) => [`RETURN 1 +    ${token}`, token],
       ),
     ];
+    let graphExists = false;
     try {
       await graph.query("CREATE (:SyntaxProbe)");
+      graphExists = true;
       for (const [query, token] of cases) {
         await assert.rejects(graph.query(query), (error: Error) => {
           const parsed = parseSyntaxError(error.message, query);
@@ -176,7 +168,7 @@ test(
       }
     } finally {
       try {
-        await graph.delete();
+        if (graphExists) await graph.delete();
       } finally {
         await db.close();
       }
@@ -184,9 +176,11 @@ test(
   },
 );
 
+// The stale-schema bug was seen on 6.x (a schema version counter that restarts on
+// recreation); the decoded labels and properties must be right on every server line.
 test(
-  "graph recreation does not reuse stale 6.x labels or properties",
-  { skip: ENABLED ? false : "set FALKORDB_SMOKE=1 (and run FalkorDB 6.2.1+) to enable" },
+  "graph recreation does not reuse stale labels or properties",
+  { skip: ENABLED ? false : "set FALKORDB_SMOKE=1 (and run a FalkorDB) to enable" },
   async () => {
     let db!: FalkorDB;
     try {
