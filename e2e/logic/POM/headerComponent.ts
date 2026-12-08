@@ -109,9 +109,17 @@ export default class HeaderComponent extends BasePage {
             if (this.page.url().includes('/login')) return;
         }
         await this.waitForPageIdle();
-        await interactWhenVisible(this.LogoutButton, (el) => el.click(), "Click Logout Button");
-        await interactWhenVisible(this.LogoutConfirmButton, (el) => el.click(), "Confirm Logout");
+        await this.openLogoutDialog();
+        await this.confirmLogout();
         await waitForURL(this.page, urls.loginUrl);
+    }
+
+    async openLogoutDialog(): Promise<void> {
+        await interactWhenVisible(this.LogoutButton, (el) => el.click(), "Click Logout Button");
+    }
+
+    async confirmLogout(): Promise<void> {
+        await interactWhenVisible(this.LogoutConfirmButton, (el) => el.click(), "Confirm Logout");
     }
 
     /**

@@ -4,6 +4,8 @@ import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent"
 import urls from "../config/urls.json";
 import LoginPage from "../logic/POM/loginPage";
 import GraphPage from "../logic/POM/graphPage";
+import SettingsUsersPage from "../logic/POM/settingsUsersPage";
+import { PASSWORD_CHANGE_LOGOUT_TARGET_KEY, PASSWORD_CHANGE_NOTICE_KEY } from "../../lib/password-change-notice.ts";
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString, initializeLocalStorage } from "../infra/utils";
 import { user, userRoles } from "../config/user.json";
@@ -229,6 +231,77 @@ test.describe("Connection Manager Tests: own session", () => {
     }
     // Reached only when the scenario passed, so a cleanup failure never masks its error.
     expect(cleanup.map((result) => (result.status === "fulfilled" ? result.value : result.reason))).toEqual(cleanup.map(() => 200));
+  });
+
+  test(`@admin Verify a self-password change answered after a connection switch keeps the new connection signed in`, async ({ page }) => {
+    const username = getRandomString("selfPassword");
+    const usersPage = new SettingsUsersPage(page);
+    const patchConnectionIds: (string | undefined)[] = [];
+    let signOutRequests = 0;
+    let markPatchReceived!: () => void;
+    const patchReceived = new Promise<void>((resolve) => { markPatchReceived = resolve; });
+    let releasePatch!: () => void;
+    const patchReleased = new Promise<void>((resolve) => { releasePatch = resolve; });
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/auth/signout") signOutRequests += 1;
+    });
+    await page.route(/\/api\/user(?:\/.*)?$/, async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") {
+        await route.fulfill({ json: { result: [{ username, role: "Admin", keys: ["*"] }] } });
+      } else if (request.method() === "PATCH") {
+        patchConnectionIds.push(request.headers()["x-connection-id"]);
+        markPatchReceived();
+        await patchReleased;
+        await route.fulfill({ json: {
+          message: "User role updated",
+          requiresReauthentication: true,
+          aclSaveStatus: "saved",
+          reauthenticationConnection: { host: "localhost", port: SECONDARY_SERVER.port, username, tls: false },
+        } });
+      } else {
+        await route.fallback();
+      }
+    });
+
+    await manager.submitAdditionalConnection(ADMIN_USERNAME, "", SECONDARY_SERVER);
+    await expect(manager.addDialog).toBeHidden();
+    await manager.openDropdown();
+    const primaryId = await manager.getConnectionIdOnPort(PRIMARY_PORT);
+    const secondaryId = await manager.getConnectionIdOnPort(SECONDARY_SERVER.port);
+    expect(primaryId).toBeTruthy();
+    expect(secondaryId).toBeTruthy();
+    await expect(manager.activeMarkerOnPort(SECONDARY_SERVER.port)).toHaveCount(1);
+    await manager.closeDropdown();
+
+    await page.goto(urls.settingsUrl);
+    await usersPage.navigateToUserTab();
+    await usersPage.clickUserCheckboxBtn(username);
+    await usersPage.clickOnEditUserBtn();
+    await usersPage.fillEditUserForm({ password: "NewPassword1!" });
+    await usersPage.clickOnSubmitEditUser();
+    await patchReceived;
+    expect(patchConnectionIds).toEqual([secondaryId]);
+
+    // Close the drawer and switch while the PATCH on the secondary connection is pending.
+    await usersPage.closeUserForm();
+    const switchedSession = manager.waitForSessionUpdate();
+    await manager.openDropdown();
+    await manager.selectConnectionOnPort(PRIMARY_PORT);
+    expect(await (await switchedSession).json()).toMatchObject({ activeConnectionId: primaryId });
+    releasePatch();
+
+    await expect(usersPage.warningToastDescription.filter({ hasText: "changed after you switched connections" }))
+      .toContainText(`${username}@localhost:${SECONDARY_SERVER.port}`);
+    expect(new URL(page.url()).pathname).toBe(new URL(urls.settingsUrl).pathname);
+    expect(signOutRequests).toBe(0);
+    expect(await page.evaluate(
+      (keys) => keys.map((key) => window.sessionStorage.getItem(key)),
+      [PASSWORD_CHANGE_NOTICE_KEY, PASSWORD_CHANGE_LOGOUT_TARGET_KEY],
+    )).toEqual([null, null]);
+    const session = await manager.getSession();
+    expect(session.ok()).toBe(true);
+    expect(await session.json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
   });
 
   test.describe("with an added read-write connection", () => {
