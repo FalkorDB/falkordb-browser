@@ -300,6 +300,31 @@ describe("parseSyntaxError", () => {
     });
   });
 
+  it("maps a 6.x error onto the editor query when the executed text only differs after it", () => {
+    // The browser appends LIMIT and strips a trailing `;` before sending the query.
+    const query = "MATCH (n\nRETURN n;";
+    const raw = "Invalid input 'RETURN': expected ')', errCtx: MATCH (n RETURN n LIMIT 300, pos 8";
+    assert.deepEqual(parseSyntaxError(raw, query), {
+      message: "Invalid input 'RETURN': expected ')'",
+      context: query,
+      contextOffset: 9,
+      line: 2,
+      column: 1,
+    });
+  });
+
+  it("clamps a 6.x error inside text appended after the editor query to its end", () => {
+    const query = "RETURN 1 +";
+    const raw = "Invalid input 'LIMIT': expected an expression, errCtx: RETURN 1 + LIMIT 300, pos 11";
+    assert.deepEqual(parseSyntaxError(raw, query), {
+      message: "Invalid input 'LIMIT': expected an expression",
+      context: query,
+      contextOffset: 10,
+      line: 1,
+      column: 11,
+    });
+  });
+
   it("does not infer a position from mismatched context or invalid byte offsets", () => {
     const raw = "Invalid input RParen, errCtx: RETURN 1 + ), pos 10";
     assert.equal(parseSyntaxError(raw, "RETURN 2 + )"), null);

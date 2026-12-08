@@ -76,6 +76,8 @@ export function codeActionEditsForMarkers(
   - **syntax** → reuse `parseSyntaxError`; one diagnostic, range clamped/validated (see §3).
     Server byte offsets are converted to editor UTF-16 columns; on 6.x a position in
     whitespace is advanced only when the reported invalid token matches the following text.
+    The 6.x context is the executed text (auto `LIMIT` added, trailing `;` removed), so its
+    position is mapped onto the editor query only when the two agree up to the error.
   - **`Unknown function 'X'`** → `locateFunctionToken` (matches `X` immediately before `(`,
     supports dotted names); `hint` = `suggestForError(...)`; `quickFix` = replace with the
     suggested name when there is one. `code: "unknown-function"`.

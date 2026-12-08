@@ -93,10 +93,18 @@ export function parseSyntaxError(raw: string, query?: string): SyntaxErrorInfo |
   }
 
   const modern = raw.match(/^(Invalid input[\s\S]+?), errCtx: ([\s\S]*), pos (\d+)$/);
-  if (!modern || (query !== undefined && query.replace(/[\r\n]/g, " ") !== modern[2])) return null;
-  const context = query ?? modern[2];
+  if (!modern) return null;
+  let context = modern[2];
   let contextOffset = utf8OffsetToUtf16(context, Number(modern[3]));
   if (contextOffset === null) return null;
+  if (query !== undefined) {
+    // The server parsed the executed text (auto LIMIT added, trailing `;` removed), so map
+    // onto the editor query only when the two agree up to the error.
+    const shared = Math.min(contextOffset, query.length);
+    if (query.slice(0, shared).replace(/[\r\n]/g, " ") !== context.slice(0, shared)) return null;
+    context = query;
+    contextOffset = shared;
+  }
   const tokenMatch = modern[1].match(/^Invalid input (?:'([^']*)'|(\w+)\b)/);
   const token = tokenMatch?.[2] ? MODERN_SYNTAX_TOKENS.get(tokenMatch[2]) : tokenMatch?.[1];
   if (token && !/^\s/.test(token)) {

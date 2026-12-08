@@ -59,6 +59,15 @@ describe("computeEditorDiagnostics — syntax errors", () => {
     assert.equal(diagnostic.startColumn, 12);
   });
 
+  it("places a 6.x syntax diagnostic when the server ran the query with an added LIMIT", () => {
+    const query = "MATCH (n\nRETURN n";
+    const raw = "Invalid input 'RETURN': expected ')', errCtx: MATCH (n RETURN n LIMIT 300, pos 8";
+    const diagnostic = computeEditorDiagnostics(query, raw).diagnostics[0];
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startLineNumber, 2);
+    assert.equal(diagnostic.startColumn, 1);
+  });
+
   it("underlines the word at the reported column", () => {
     const { diagnostics, sourceQuery } = computeEditorDiagnostics("MATCH (n) XRETURN n", syntaxError(11));
     assert.equal(sourceQuery, "MATCH (n) XRETURN n");
