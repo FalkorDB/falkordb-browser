@@ -3,7 +3,8 @@
 import { useEffect, useState, useContext, useCallback } from "react";
 import { signOut } from "next-auth/react";
 import { CreateUser, User, type UpdateUserResponse } from "@/app/api/user/model";
-import { captureActiveConnection, deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
+import { deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
+import captureActiveConnection from "@/lib/connection-ownership";
 import {
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,

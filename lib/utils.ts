@@ -924,7 +924,6 @@ export {
   setActiveConnectionIdGlobal,
   getActiveConnectionIdGlobal,
   getConnectionEpoch,
-  captureActiveConnection,
 } from "./active-connection.ts";
 
 // Monotonic counter bumped whenever a mutation (create/delete/rename/duplicate)
