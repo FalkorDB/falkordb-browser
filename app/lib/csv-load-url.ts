@@ -1,4 +1,4 @@
-import { CSV_OPEN_ERROR_PATTERN } from "../../lib/graphUpload.ts";
+import { CSV_OPEN_ERROR_PATTERN, CSV_UNSUPPORTED_URI_PATTERN } from "../../lib/graphUpload.ts";
 
 /**
  * FalkorDB fetches the CSV file itself for `LOAD CSV FROM <uri>` and only accepts
@@ -14,8 +14,9 @@ import { CSV_OPEN_ERROR_PATTERN } from "../../lib/graphUpload.ts";
  *  exactly the sources this server-side guard would. */
 export const FALKOR_FETCHABLE_SCHEMES = ["https", "file"] as const;
 
+/** FalkorDB rejected or could not open the CSV source (the cataloged LOAD CSV errors). */
 export function isCsvFetchError(message: string): boolean {
-    return /(unsupported uri|error opening csv uri)/i.test(message) || CSV_OPEN_ERROR_PATTERN.test(message);
+    return CSV_UNSUPPORTED_URI_PATTERN.test(message) || CSV_OPEN_ERROR_PATTERN.test(message);
 }
 
 /** Thrown when the CSV storage resolved a URL FalkorDB cannot fetch. */

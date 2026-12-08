@@ -19,7 +19,7 @@
 // can be unit-tested directly with `node --test`.
 
 import { maskCommentsAndStrings } from "./cypherSuggestions.ts";
-import { CSV_OPEN_ERROR_PATTERN } from "./graphUpload.ts";
+import { CSV_OPEN_ERROR_PATTERN, CSV_UNSUPPORTED_URI_PATTERN } from "./graphUpload.ts";
 
 export type HintLink = {
   /** URL — an external docs page, or an internal app path (starts with "/"). */
@@ -363,7 +363,7 @@ const CATALOG: CatalogEntry[] = [
   {
     // EMSG_UNSUPPORTED_CSV_URI "Unsupported URI" (op_load_csv.c)
     id: "csv-unsupported-uri",
-    test: /^(?:Unsupported URI|File path must start with 'file:\/\/' prefix)$/i,
+    test: CSV_UNSUPPORTED_URI_PATTERN,
     hint: "LOAD CSV reads only https:// and file:// sources.",
     action: "upload-csv",
   },
