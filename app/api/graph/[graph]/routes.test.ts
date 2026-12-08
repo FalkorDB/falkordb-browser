@@ -195,16 +195,18 @@ test("count streams node and edge totals from the selected graph", async () => {
 // that lands after a delete would resurrect the graph; counts must be read-only
 // for every role.
 test("node and edge count endpoints default absent rows to zero and always count read-only", async () => {
-    const state = harness({ countResult: () => ({ data: [] }) });
-    const nodeResponse = await nodes.GET(request("graph-one/count/nodes"), routeParams());
-    const edgeResponse = await edges.GET(request("graph-one/count/edges"), routeParams());
+    for (const role of ["Admin", "Read-Write", "Read-Only"]) {
+        const state = harness({ role, countResult: () => ({ data: [] }) });
+        const nodeResponse = await nodes.GET(request("graph-one/count/nodes"), routeParams());
+        const edgeResponse = await edges.GET(request("graph-one/count/edges"), routeParams());
 
-    assert.deepEqual(eventPayload(await nodeResponse.text(), "result"), { nodes: 0 });
-    assert.deepEqual(eventPayload(await edgeResponse.text(), "result"), { edges: 0 });
-    assert.deepEqual(state.countCalls.map(({ query, isReadOnly }) => ({ query, isReadOnly })), [
-        { query: "MATCH (n) RETURN count(n) as nodes", isReadOnly: true },
-        { query: "MATCH ()-[e]->() RETURN count(e) as edges", isReadOnly: true },
-    ]);
+        assert.deepEqual(eventPayload(await nodeResponse.text(), "result"), { nodes: 0 });
+        assert.deepEqual(eventPayload(await edgeResponse.text(), "result"), { edges: 0 });
+        assert.deepEqual(state.countCalls.map(({ query, isReadOnly }) => ({ query, isReadOnly })), [
+            { query: "MATCH (n) RETURN count(n) as nodes", isReadOnly: true },
+            { query: "MATCH ()-[e]->() RETURN count(e) as edges", isReadOnly: true },
+        ], role);
+    }
 });
 
 test("count endpoints default missing result data to zero", async () => {
@@ -400,12 +402,12 @@ test("info route selects each supported metadata query and read-only executor", 
 
 test("info route rejects missing and unknown metadata types without querying", async (t) => {
     t.mock.method(console, "error", () => {});
-    for (const url of ["graph-one/info", "graph-one/info?type=(unknown)"]) {
+    for (const [url, message] of [["graph-one/info", "Type is required"], ["graph-one/info?type=(unknown)", "Invalid Type"]]) {
         const state = harness();
         const response = await info.GET(request(url), routeParams());
 
         assert.equal(response.status, 400);
-        assert.deepEqual(await response.json(), { message: "Type is required" });
+        assert.deepEqual(await response.json(), { message });
         assert.deepEqual(state.graphCalls, []);
     }
 });
