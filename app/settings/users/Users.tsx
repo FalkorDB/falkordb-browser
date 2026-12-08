@@ -3,7 +3,7 @@
 import { useEffect, useState, useContext, useCallback } from "react";
 import { signOut } from "next-auth/react";
 import { CreateUser, User, type UpdateUserResponse } from "@/app/api/user/model";
-import { deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
+import { captureActiveConnection, deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
 import {
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
@@ -112,6 +112,10 @@ export default function Users() {
     };
 
     const handleEditUser = async (username: string, role: string, keys: string[], password?: string) => {
+        // The PATCH runs on the connection active now. The drawer can be closed and
+        // the connection switched before it answers; signing out then would end the
+        // whole session, including the connection the user switched to.
+        const isSameConnection = captureActiveConnection();
         const releaseInvalidationDeferral = password ? deferSessionInvalidationSignOut() : undefined;
         let discardDeferredInvalidation = false;
         try {
@@ -124,12 +128,24 @@ export default function Users() {
                 const response = await result.json() as UpdateUserResponse;
                 if (response.requiresReauthentication) {
                     const { host, port, username: loginUsername, tls } = response.reauthenticationConnection;
+                    const persistenceWarning = getPasswordChangePersistenceWarning(response.aclSaveStatus);
+                    if (!isSameConnection()) {
+                        // The server already closed the old connection, so invalidations deferred
+                        // meanwhile are its own and must not sign out the active one; a genuine
+                        // invalidation of the active connection recurs on its next request.
+                        discardDeferredInvalidation = true;
+                        toast({
+                            title: "Password changed",
+                            description: `Your password for ${loginUsername}@${host}:${port} changed after you switched connections, so that connection was closed. Add it again with the new password to keep using it.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,
+                            variant: "warning",
+                        });
+                        return true;
+                    }
                     const updatedKeys = keys.length ? keys : ["*"];
                     setUsers(prev => prev.map(u => u.username === username ? { ...u, role, keys: updatedKeys } : u));
                     setRows(prev => prev.map((row): Row => row.cells[0].value === username
                         ? { ...row, cells: [row.cells[0], { ...row.cells[1], value: role }, { ...row.cells[2], value: updatedKeys.join(", ") }] }
                         : row));
-                    const persistenceWarning = getPasswordChangePersistenceWarning(response.aclSaveStatus);
                     try {
                         writePasswordChangeNotice(window.sessionStorage, response.aclSaveStatus);
                     } catch (error) {

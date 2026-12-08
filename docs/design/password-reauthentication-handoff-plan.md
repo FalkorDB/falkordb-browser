@@ -20,6 +20,8 @@ Newly supplied TLS files take precedence over the handoff: a CA can be replaced 
 
 Password-change notices live in one-time `sessionStorage`, not query parameters. If automatic sign-out fails, a validated local `/login` target preserves the endpoint for manual logout or deferred session invalidation. An in-memory copy retains the target when session storage is unavailable, until confirmed sign-out or a page reload. Sign-out confirmation compares the callback path and query, then navigates to the local target so a differing configured auth origin does not cause a false failure.
 
+The Users page captures the active connection before the PATCH (`captureActiveConnection` in `lib/active-connection.ts`, the connection id + epoch check from `idea-6-connection-epoch-pinning-plan.md`). If the connection was switched before the response arrives, the page does not store notices, update rows, sign out, or navigate: sign-out ends the whole session, including the connection switched to. It warns that the old connection was closed and discards session invalidations deferred during the PATCH, since those came from the closed connection; a genuine invalidation of the active connection recurs on its next request.
+
 ## Approaches
 
 - **Server-side handoff with an HttpOnly reference cookie (chosen):** reuses stored TLS material without exposing it to the browser or URL.
@@ -27,7 +29,7 @@ Password-change notices live in one-time `sessionStorage`, not query parameters.
 
 ## Tests
 
-Unit tests cover password validation, ACL result classification, endpoint matching, handoff consumption, notice storage, and callback URL handling. Playwright covers the password-change flow, ACL persistence through a dedicated ACL-file fixture on port 6381, retry behavior, stale-client closure, and manual logout. The fixture restores and persists its passwordless default user in cleanup.
+Unit tests cover password validation, ACL result classification, endpoint matching, handoff consumption, notice storage, and callback URL handling. Playwright covers the password-change flow, ACL persistence through a dedicated ACL-file fixture on port 6381, retry behavior, stale-client closure, manual logout, and a PATCH answered after a connection switch. The fixture restores and persists its passwordless default user in cleanup.
 
 ## Risks and deferred
 
