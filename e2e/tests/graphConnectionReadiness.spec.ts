@@ -20,6 +20,8 @@ test("@admin overlapping sync for the same connection preserves the graph list",
   const secondUpdateStarted = new Promise<void>(resolve => { releaseGraphs = resolve; });
   let releaseUpdates!: () => void;
   const updatesReleased = new Promise<void>(resolve => { releaseUpdates = resolve; });
+  let releaseFirstUpdate!: () => void;
+  const firstUpdateReleased = new Promise<void>(resolve => { releaseFirstUpdate = resolve; });
   let connections = 0;
   let updates = 0;
   let graphRequests = 0;
@@ -45,7 +47,7 @@ test("@admin overlapping sync for the same connection preserves the graph list",
     if (route.request().method() === "POST") {
       updates += 1;
       if (updates === 2) releaseGraphs();
-      await updatesReleased;
+      await (updates === 1 ? firstUpdateReleased : updatesReleased);
     }
     await route.continue();
   });
@@ -61,6 +63,10 @@ test("@admin overlapping sync for the same connection preserves the graph list",
       channel.postMessage({ event: "session", data: { trigger: "getSession" } });
       channel.close();
     });
+    await expect.poll(() => connections).toBe(2);
+    // The first update's loading state prevents the graph request that releases
+    // the second discovery, so let it finish before holding the second update.
+    releaseFirstUpdate();
     await expect.poll(() => updates).toBe(2);
     await expect.poll(() => graphRequests).toBeGreaterThan(0);
     await expect(graph.graphPage).toHaveAttribute("data-graph-names-ready", "true");
@@ -71,6 +77,7 @@ test("@admin overlapping sync for the same connection preserves the graph list",
     releaseDiscovery();
     releaseSecondDiscovery();
     releaseGraphs();
+    releaseFirstUpdate();
     releaseUpdates();
   }
 });
