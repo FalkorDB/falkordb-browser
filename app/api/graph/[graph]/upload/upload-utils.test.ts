@@ -92,6 +92,49 @@ MATCH (n) RETURN n;
   assert.equal(querySpy.mock.calls[1].arguments[0], "MATCH (n) RETURN n");
 });
 
+test("executeCypherBatch (.txt) preserves comment-like lines inside multiline literals", async () => {
+  const { graph, querySpy } = makeGraph();
+  const query = "CREATE (:N {t:'line1\n#line2\n--line3\n//line4\n```line5\n:commit\nlast'})";
+
+  const count = await executeCypherBatch(graph, `${query};`, { sourceExtension: ".txt" });
+
+  assert.equal(count, 1);
+  assert.equal(querySpy.mock.calls[0].arguments[0], query);
+});
+
+test("executeCypherBatch (.txt) preserves CRLF line endings inside literals", async () => {
+  const { graph, querySpy } = makeGraph();
+
+  await executeCypherBatch(graph, "RETURN 'first\r\n# second\r\nlast';", { sourceExtension: ".txt" });
+
+  assert.equal(querySpy.mock.calls[0].arguments[0], "RETURN 'first\r\n# second\r\nlast'");
+});
+
+test("executeCypherBatch (.txt) tracks escaped quotes, backticks and comments across lines", async () => {
+  const { graph, querySpy } = makeGraph();
+  const batch = [
+    "# discarded '",
+    "CREATE (:N {t:\"first\\\"",
+    "# kept",
+    "last\"}); // ignored '",
+    "MATCH (n:`first",
+    "-- kept",
+    "last`) RETURN n;",
+    "/* comment with '",
+    "# ignored inside block",
+    "*/",
+    "# discarded",
+    "RETURN 1;",
+  ].join("\n");
+
+  const count = await executeCypherBatch(graph, batch, { sourceExtension: ".txt" });
+
+  assert.equal(count, 3);
+  assert.equal(querySpy.mock.calls[0].arguments[0], "CREATE (:N {t:\"first\\\"\n# kept\nlast\"})");
+  assert.equal(querySpy.mock.calls[1].arguments[0], "MATCH (n:`first\n-- kept\nlast`) RETURN n");
+  assert.equal(querySpy.mock.calls[2].arguments[0], "RETURN 1");
+});
+
 test("executeCypherBatch (.cypher) does not apply txt normalization", async () => {
   const { graph } = makeGraph(async (query) => {
     if (String(query).includes("# comment")) {
