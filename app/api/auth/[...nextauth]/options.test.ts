@@ -336,6 +336,24 @@ test("closeCachedConnection closes and removes only a cached client", async () =
     assert.equal(client.closeCount, 1);
 });
 
+test("closeCachedConnection removes a cached client even when closing it fails", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const current = reset();
+    await options.newClient({}, "failing-close");
+    const client = current.clients[0].client;
+    const closeError = new Error("socket already closed");
+    client.close = async () => {
+        client.closeCount += 1;
+        throw closeError;
+    };
+
+    await options.closeCachedConnection("failing-close");
+    await options.closeCachedConnection("failing-close");
+
+    assert.equal(client.closeCount, 1);
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [["Failed to close temporary authentication connection:", closeError]]);
+});
+
 test("a stale socket error does not close a replacement cached connection", async (t) => {
     t.mock.method(console, "error", () => {});
     const current = reset();
@@ -780,7 +798,9 @@ test("redirect and session callbacks constrain destinations and expose connectio
     } as never), emptySession);
 });
 
-test("getClient resolves an authorized cached session connection with its stored role", async () => {
+test("getClient resolves an authorized cached session connection with its stored role", async (t) => {
+    // reset() clears the fakes, not options.ts's connection cache.
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
     const current = reset();
     current.jwtToken = {
         sub: "session-1",
@@ -829,6 +849,7 @@ test("getClient fails closed when the session has no Token DB connection", async
 
 test("getClient reconnects an unhealthy cached session connection from its owned record", async (t) => {
     t.mock.method(console, "warn", () => {});
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
     const current = reset();
     current.jwtToken = {
         sub: "session-1",
@@ -852,7 +873,6 @@ test("getClient reconnects an unhealthy cached session connection from its owned
     assert.equal(result.user.role, "Read-Only");
     assert.equal(result.user.password, "decrypted:ciphertext");
     assert.equal(current.clients.length, 2);
-    await options.closeCachedConnection("session-1:connection-1");
 });
 
 test("getClient returns a configuration error when reconnect decryption is unavailable", async (t) => {

@@ -4,8 +4,10 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { createHash } from "node:crypto";
 import { jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server.js";
+import { PAT_BINDING_VERSION, patPayloadStatus } from "../../../../lib/connectionBinding.ts";
 
 type TokenRecord = {
     token_hash: string;
@@ -74,7 +76,7 @@ declare global {
 }
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
-const authModule = "data:text/javascript,export async function getClient() { return globalThis.__tokenRouteTest.getClient(); } export function generateTimeUUID() { return 'token-id-fixed'; } export const PAT_BINDING_VERSION = 2;";
+const authModule = `data:text/javascript,export async function getClient() { return globalThis.__tokenRouteTest.getClient(); } export function generateTimeUUID() { return 'token-id-fixed'; } export const PAT_BINDING_VERSION = ${PAT_BINDING_VERSION};`;
 const tokenUtilsModule = "data:text/javascript,export function getAuthSecret() { return globalThis.__tokenRouteTest.getAuthSecret(); } export async function storeEncryptedCredential(credential) { return globalThis.__tokenRouteTest.storeEncryptedCredential(credential); }";
 const storageModule = "data:text/javascript,export default { getStorage() { return globalThis.__tokenRouteTest.getStorage(); } };";
 const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
@@ -359,13 +361,13 @@ test("POST signs token claims and stores the credential with a TTL", async (t) =
     assert.equal(payload.role, "Admin");
     assert.equal(payload.host, "db.example");
     assert.equal(payload.port, 6380);
-    assert.equal(payload.pbv, 2);
+    assert.equal(payload.pbv, PAT_BINDING_VERSION);
+    assert.equal(patPayloadStatus(payload), "valid");
     assert.equal(payload.exp, 1_700_000_183);
     assert.equal("password" in payload, false);
     assert.equal(state.storedCredentials.length, 1);
-    assert.match(state.storedCredentials[0].tokenHash, /^[a-f0-9]{64}$/);
     assert.deepEqual(state.storedCredentials[0], {
-        tokenHash: state.storedCredentials[0].tokenHash,
+        tokenHash: createHash("sha256").update(body.token).digest("hex"),
         tokenId: "token-id-fixed",
         userId: "user-1",
         username: "alice",
@@ -391,11 +393,11 @@ test("POST accepts a future absolute expiry and stores its timestamp", async (t)
     assert.equal(state.storedCredentials[0].expiresAtUnix, 1_700_001_000);
 });
 
-test("POST defaults optional user fields and creates a non-expiring token", async (t) => {
+test("POST defaults the username and host and creates a non-expiring token", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_123_999 });
     const state = harness({
         secret: "unit-test-secret",
-        user: { id: "user-2", role: "", username: "", host: "", port: 0, ca: "" },
+        user: { id: "user-2", role: "Read-Only", username: "", host: "", port: 6379, ca: "" },
     });
 
     const response = await POST(postRequest(JSON.stringify({ name: "unlimited" })));
@@ -404,24 +406,24 @@ test("POST defaults optional user fields and creates a non-expiring token", asyn
     const body = await response.json() as { token: string };
     const { payload } = await jwtVerify(body.token, new TextEncoder().encode("unit-test-secret"));
     assert.equal(payload.username, "default");
-    assert.equal(payload.role, "");
+    assert.equal(payload.role, "Read-Only");
     assert.equal(payload.host, "localhost");
-    assert.equal(payload.port, 0);
+    assert.equal(payload.port, 6379);
+    assert.equal(patPayloadStatus(payload), "valid");
     assert.equal("exp" in payload, false);
     assert.equal("ca" in payload, false);
     assert.deepEqual(state.storedCredentials[0], {
-        tokenHash: state.storedCredentials[0].tokenHash,
+        tokenHash: createHash("sha256").update(body.token).digest("hex"),
         tokenId: "token-id-fixed",
         userId: "user-2",
         username: "default",
         name: "unlimited",
-        role: "Unknown",
+        role: "Read-Only",
         host: "localhost",
         port: 6379,
         password: "",
         expiresAtUnix: -1,
     });
-    assert.match(state.storedCredentials[0].tokenHash, /^[a-f0-9]{64}$/);
 });
 
 test("POST reports credential storage failures", async (t) => {

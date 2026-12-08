@@ -97,11 +97,25 @@ test("stores encrypted credentials and verifies only active signed tokens", asyn
   assert.equal(await getPasswordFromTokenDB("credential-1"), "db-password");
   assert.equal(await isTokenActive(token), true);
 
-  await globalThis.__tokenUtilsTestStorage.revokeToken("credential-1", "alice");
-  assert.equal(await isTokenActive(token), false);
-  assert.equal(await isTokenActive(`${token}invalid`), false);
+  // An active stored credential whose JWT another key signed fails on the signature alone.
+  const foreignToken = await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setSubject("alice").sign(
+    new TextEncoder().encode("another-test-secret"),
+  );
+  await storeEncryptedCredential({
+    tokenHash: createHash("sha256").update(foreignToken).digest("hex"), tokenId: "credential-foreign",
+    userId: "user-1", username: "alice", name: "foreign", role: "admin", host: "db.example", port: 6379,
+    password: "db-password",
+  });
+  assert.equal(await isTokenActive(foreignToken), false);
+
+  // Without a signing secret even the active token is rejected.
   delete process.env.AUTH_SECRET;
   delete process.env.NEXTAUTH_SECRET;
+  assert.equal(await isTokenActive(token), false);
+  process.env.AUTH_SECRET = "jwt-test-secret";
+  assert.equal(await isTokenActive(token), true);
+
+  await globalThis.__tokenUtilsTestStorage.revokeToken("credential-1", "alice");
   assert.equal(await isTokenActive(token), false);
 });
 

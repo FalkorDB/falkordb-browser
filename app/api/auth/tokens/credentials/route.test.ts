@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { createHash } from "node:crypto";
 import { jwtVerify } from "jose";
 import { NextRequest } from "next/server.js";
 
@@ -41,7 +42,6 @@ type RouteTestOptions = {
     secret?: string;
     secretError?: Error;
     connectError?: Error;
-    closeError?: Error;
     storeError?: Error;
     role?: string;
 };
@@ -111,7 +111,6 @@ function harness(options: RouteTestOptions = {}) {
         },
         async closeCachedConnection(userId) {
             closedIds.push(userId);
-            if (options.closeError) throw options.closeError;
         },
         generateTimeUUID() {
             return "pat-id-fixed";
@@ -280,9 +279,8 @@ test("POST authenticates credentials, signs a password-free PAT, and stores the 
     });
     assert.deepEqual(state.closedIds, [state.connectionAttempts[0].userId]);
     assert.equal(state.storedCredentials.length, 1);
-    assert.match(state.storedCredentials[0].tokenHash, /^[a-f0-9]{64}$/);
     assert.deepEqual(state.storedCredentials[0], {
-        tokenHash: state.storedCredentials[0].tokenHash,
+        tokenHash: createHash("sha256").update(body.token).digest("hex"),
         tokenId: "pat-id-fixed",
         userId: payload.sub,
         username: "alice",
@@ -319,7 +317,7 @@ test("POST applies login defaults and stores a non-expiring token", async (t) =>
         ca: "undefined",
     });
     assert.deepEqual(state.storedCredentials[0], {
-        tokenHash: state.storedCredentials[0].tokenHash,
+        tokenHash: createHash("sha256").update(body.token).digest("hex"),
         tokenId: "pat-id-fixed",
         userId: payload.sub,
         username: "default",
@@ -332,7 +330,8 @@ test("POST applies login defaults and stores a non-expiring token", async (t) =>
     });
 });
 
-test("POST reports credential storage and cleanup failures", async (t) => {
+// closeCachedConnection never rejects (it logs a failed close), so storage is the only failure here.
+test("POST reports credential storage failures", async (t) => {
     t.mock.method(console, "error", () => {});
     t.mock.method(console, "log", () => {});
 
@@ -340,9 +339,4 @@ test("POST reports credential storage and cleanup failures", async (t) => {
     const storeResponse = await POST(postRequest("{}"));
     assert.equal(storeResponse.status, 500);
     assert.deepEqual(await storeResponse.json(), { message: "Failed to store token" });
-
-    harness({ secret: "unit-test-secret", closeError: new Error("cleanup failed") });
-    const cleanupResponse = await POST(postRequest("{}"));
-    assert.equal(cleanupResponse.status, 500);
-    assert.deepEqual(await cleanupResponse.json(), { message: "Internal server error" });
 });

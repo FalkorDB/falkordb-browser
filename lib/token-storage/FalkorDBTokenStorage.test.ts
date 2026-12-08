@@ -8,7 +8,12 @@ import type { TokenData } from "./ITokenStorage.ts";
 type QueryResponse = { data?: Record<string, unknown>[] } | null;
 type QueryCall = { query: string; params: Record<string, unknown> };
 
+// A fixed clock, so timestamps can be checked as exact Unix seconds.
+const NOW_MS = 1_700_000_123_999;
+const NOW_SECONDS = 1_700_000_123;
+
 function configureStorage(t: TestContext, responses: QueryResponse[] = []) {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW_MS });
   const calls: QueryCall[] = [];
   const queuedResponses = [...responses];
   const client = {
@@ -167,7 +172,7 @@ test("revokeToken records its actor and reports whether a token was matched", as
   assert.match(calls[0].query, /REVOKED_BY/);
   assert.deepEqual(calls[0].params.token_id, "token-1");
   assert.deepEqual(calls[0].params.revoker, "fixture");
-  assert.equal(typeof calls[0].params.now, "number");
+  assert.equal(calls[0].params.now, NOW_SECONDS);
 });
 
 test("deleteToken distinguishes deleted rows from empty and zero-count results", async (t) => {
@@ -192,7 +197,7 @@ test("updateLastUsed writes a fresh timestamp for the requested token", async (t
 
   assert.match(calls[0].query, /SET t\.last_used = \$now/);
   assert.equal(calls[0].params.token_id, "token-1");
-  assert.equal(typeof calls[0].params.now, "number");
+  assert.equal(calls[0].params.now, NOW_SECONDS);
 });
 
 test("isTokenActive reports whether a matching unexpired token exists", async (t) => {
@@ -203,7 +208,7 @@ test("isTokenActive reports whether a matching unexpired token exists", async (t
   assert.equal(await storage.isTokenActive("missing-data"), false);
   assert.match(calls[0].query, /t\.expires_at = -1 OR t\.expires_at > \$now/);
   assert.deepEqual(calls.map(({ params }) => params.token_hash), ["hash", "unmatched-hash", "missing-data"]);
-  assert.equal(typeof calls[0].params.now, "number");
+  assert.equal(calls[0].params.now, NOW_SECONDS);
 });
 
 test("getEncryptedPassword returns only a non-empty password for active tokens", async (t) => {
@@ -245,7 +250,7 @@ test("fetchTokensByUserId filters PATs, sessions, or all kinds and maps legacy r
   assert.match(calls[1].query, /t\.kind = \$kind/);
   assert.equal(calls[1].params.kind, "session");
   assert.equal("kind" in calls[2].params, false);
-  assert.equal(calls.every(({ params }) => typeof params.now === "number"), true);
+  assert.equal(calls.every(({ params }) => params.now === NOW_SECONDS), true);
 });
 
 test("cleanupExpiredTokens returns updated counts and treats empty results as zero", async (t) => {
@@ -261,5 +266,5 @@ test("cleanupExpiredTokens returns updated counts and treats empty results as ze
   assert.equal(await storage.cleanupExpiredTokens(), 0);
   assert.equal(await storage.cleanupExpiredTokens(), 0);
   assert.match(calls[0].query, /t\.expires_at > 0 AND t\.expires_at < \$now AND t\.is_active = true/);
-  assert.equal(typeof calls[0].params.now, "number");
+  assert.equal(calls[0].params.now, NOW_SECONDS);
 });
