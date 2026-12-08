@@ -158,9 +158,10 @@ preceding value, including zero. Load-time configuration values remain read-only
 
 ## Browser settings
 
-**Store latest interactions** accepts whole numbers from 5 to 10. If it is invalid,
-saving shows an error and nothing is saved. Choosing **Leave & Save** when leaving
-with Escape or switching settings tabs keeps you on Browser settings with your
+**Store latest interactions** accepts whole numbers from 5 to 10; a stored value outside
+that range, for example from an older version, loads as 5. If the value you enter is
+invalid, saving shows an error and nothing is saved, and choosing **Leave & Save** when
+leaving with Escape or switching settings tabs keeps you on Browser settings with your
 unsaved changes intact.
 
 ## Personal access tokens

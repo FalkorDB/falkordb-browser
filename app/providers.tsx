@@ -35,7 +35,7 @@ import GraphInfoProvider, { type GraphInfoPendingUpdates, type GraphInfoSync } f
 import { GRAPH_OFFLOAD_VERSION_THRESHOLD, MEMORY_USAGE_VERSION_THRESHOLD } from "./utils";
 import ProviderLayout from "./components/ProviderLayout";
 import { DemoLoadOutcome } from "./components/Tutorial";
-import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES } from "@/lib/maxSavedMessages";
+import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES, parseMaxSavedMessages } from "@/lib/maxSavedMessages";
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
@@ -2444,7 +2444,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const loadedGraphsSortOrder = normalizeGraphSortOrder(localStorage.getItem("graphsSortOrder"));
       setGraphsSortOrder(loadedGraphsSortOrder);
       setNewGraphsSortOrder(loadedGraphsSortOrder);
-      setMaxSavedMessages(parseInt(localStorage.getItem("maxSavedMessages") || "5", 10));
+      setMaxSavedMessages(parseMaxSavedMessages(localStorage.getItem("maxSavedMessages")));
       setShowPropertyKeyPrefix(localStorage.getItem("showPropertyKeyPrefix") === "true");
       setCypherOnly(localStorage.getItem("cypherOnly") === "true");
       setColumnWidth(parseInt(localStorage.getItem("columnWidth") || "25", 10));
