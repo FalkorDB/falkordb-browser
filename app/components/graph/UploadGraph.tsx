@@ -481,10 +481,9 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             // Only mutate panel state for the currently active graph.
             if (graph.Id === graphName) {
                 try {
-                    const readOnlyParam = isReadOnly ? '&readOnly=true' : '';
                     const metaStats = await getMetaStats(graphName, toast, setIndicator, isReadOnly, { connectionId: cid });
                     const propertyInfo = await securedFetch(
-                        `api/graph/${prepareArg(graphName)}/info?type=${prepareArg("(property key)")}${readOnlyParam}`,
+                        `api/graph/${prepareArg(graphName)}/info?type=${prepareArg("(property key)")}`,
                         { method: "GET" },
                         toast,
                         setIndicator,
@@ -734,10 +733,9 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             if (Array.isArray(data.result?.data)) {
                 let graphInfo: GraphInfo | undefined;
                 try {
-                    const readOnlyParam = isReadOnly ? '&readOnly=true' : '';
                     const metaStats = await getMetaStats(graphName, toast, setIndicator, isReadOnly, { connectionId: cid });
                     const propertyInfo = await securedFetch(
-                        `api/graph/${prepareArg(graphName)}/info?type=${prepareArg("(property key)")}${readOnlyParam}`,
+                        `api/graph/${prepareArg(graphName)}/info?type=${prepareArg("(property key)")}`,
                         { method: "GET" },
                         toast,
                         setIndicator,

@@ -1204,7 +1204,7 @@ const swaggerSpec = {
       get: {
         tags: ["Graph"],
         summary: "Get graph information",
-        description: "Get specific information about a graph (functions, property keys, labels, or relationship types)",
+        description: "Get specific information about a graph (functions, property keys, labels, or relationship types). The lookup always runs read-only, so a missing graph yields a 400 instead of being created",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1245,7 +1245,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - missing or invalid type parameter"
+            description: "Bad request - missing or invalid type parameter, or the graph does not exist"
           }
         }
       }

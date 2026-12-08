@@ -603,11 +603,8 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             return () => { cancelled = true; };
         }
 
-        // Use the live `isReadOnly` value (not the ref) so this effect re-runs
-        // whenever read-only mode toggles on the same graph.
-        const readOnlyParam = isReadOnly ? '&readOnly=true' : '';
         securedFetch(
-            `api/graph/${prepareArg(requestGraphId)}/info?type=${prepareArg('(function)')}${readOnlyParam}`,
+            `api/graph/${prepareArg(requestGraphId)}/info?type=${prepareArg('(function)')}`,
             { method: 'GET' },
             toast,
             setIndicator
@@ -647,7 +644,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
 
         return () => { cancelled = true; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [graph.Id, graphUnconfirmed, isReadOnly]);
+    }, [graph.Id, graphUnconfirmed]);
 
     useEffect(() => {
         isReadOnlyRef.current = isReadOnly;

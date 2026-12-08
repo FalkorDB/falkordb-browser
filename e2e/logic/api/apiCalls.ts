@@ -396,6 +396,14 @@ export default class ApiCalls {
     }
   }
 
+  async getGraphInfo(
+    graph: string,
+    type: "(function)" | "(property key)" | "(label)" | "(relationship type)",
+  ): Promise<{ status: number; body: any }> {
+    const result = await getRequest(`${urls.api.graphUrl}${graph}/info?type=${encodeURIComponent(type)}`);
+    return { status: result.status(), body: await result.json() };
+  }
+
   /** POST /api/csv-temp — multipart upload of one `file` part. `body.key` is set on 201. */
   async uploadCsvTemp(
     content: string | Buffer,
