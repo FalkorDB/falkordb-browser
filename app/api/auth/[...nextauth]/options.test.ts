@@ -59,7 +59,7 @@ type StoredCredential = {
 
 type OptionsTestState = {
     provider?: {
-        authorize(credentials?: Record<string, unknown>): Promise<unknown>;
+        authorize(credentials?: Record<string, unknown>, request?: Request): Promise<unknown>;
     };
     clients: Array<{ options: unknown; client: FakeClient }>;
     tokens: TokenRecord[];
@@ -106,6 +106,7 @@ const encryptionModule = "data:text/javascript,export function decrypt(value) { 
 const connectionBindingUrl = new URL("../../../../lib/connectionBinding.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const loginErrorsUrl = new URL("../../../../lib/login-errors.ts", import.meta.url).href;
+const reauthenticationHandoffUrl = new URL("../../../../lib/reauthentication-handoff.ts", import.meta.url).href;
 
 globalThis.__optionsTest = {
     clients: [],
@@ -145,6 +146,7 @@ const hooks = registerHooks({
             if (specifier === "@/lib/connectionBinding") return nextResolve(connectionBindingUrl, context);
             if (specifier === "../../validate-body") return nextResolve(validateBodyUrl, context);
             if (specifier === "@/lib/login-errors") return nextResolve(loginErrorsUrl, context);
+            if (specifier === "@/lib/reauthentication-handoff") return nextResolve(reauthenticationHandoffUrl, context);
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         return nextResolve(specifier, context);
@@ -604,7 +606,11 @@ test("credentials authorize closes the client when credential persistence fails"
     const provider = current.provider;
     assert.ok(provider);
 
-    const result = await provider.authorize({ host: "db.example", password: "secret" });
+    // A sign-in request without a reauthentication handoff cookie.
+    const result = await provider.authorize(
+        { host: "db.example", password: "secret" },
+        new Request("https://example.test/api/auth/callback/credentials"),
+    );
 
     assert.equal(result, null);
     assert.equal(current.clients[0].client.closeCount, 1);
@@ -801,6 +807,7 @@ test("getClient resolves an authorized cached session connection with its stored
         tls: false,
         ca: undefined,
         password: "decrypted:ciphertext",
+        connectionId: "connection-1",
     });
 });
 

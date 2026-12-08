@@ -5,6 +5,7 @@ import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
+import { consumePasswordChangeLogoutTarget, PASSWORD_CHANGE_LOGOUT_TARGET_KEY, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
 
 type TestSignOutOptions = { callbackUrl?: string };
 type DeferredSignOutAttempt = {
@@ -17,12 +18,15 @@ declare global {
   var __utilsTestSignOut: ((options?: TestSignOutOptions) => Promise<void>) | undefined;
 }
 
+// utils.ts imports signOut from next-auth/react; tests that install a fake sign-out
+// observe it directly, and the rest reach the real one through the stubbed fetch.
 const utilsUrl = new URL("./utils.ts", import.meta.url).href;
+const realSignOutUrl = import.meta.resolve("next-auth/react");
 const testSignOutModule = `data:text/javascript,${encodeURIComponent(
-  "export function signOut(options) { return globalThis.__utilsTestSignOut(options); }",
+  `import { signOut as realSignOut } from ${JSON.stringify(realSignOutUrl)};
+export function signOut(options) { return (globalThis.__utilsTestSignOut ?? realSignOut)(options); }`,
 )}`;
 
-globalThis.__utilsTestSignOut = async () => {};
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === utilsUrl && specifier === "next-auth/react") {
@@ -36,6 +40,7 @@ const {
   convertToCanvasData,
   createAbortError,
   createNestedObject,
+  deferSessionInvalidationSignOut,
   fetchOptions,
   formatSyntaxError,
   getConnectionEpoch,
@@ -1152,9 +1157,12 @@ describe("getSSEGraphResult POST failures", () => {
     else Reflect.deleteProperty(globalThis, "window");
   });
 
-  async function runPost(fetchImpl: typeof fetch, options: { query?: string; signal?: AbortSignal } = {}) {
+  async function runPost(fetchImpl: typeof fetch, options: { query?: string; signal?: AbortSignal; sessionStorage?: Pick<Storage, "getItem"> } = {}) {
     Object.defineProperty(globalThis, "window", {
-      configurable: true, value: { location: { href: "http://localhost/graph" } },
+      configurable: true, value: {
+        location: { href: "http://localhost/graph", origin: "http://localhost" },
+        sessionStorage: options.sessionStorage ?? { getItem: () => null },
+      },
     });
     globalThis.fetch = fetchImpl;
     const toasts: Array<Record<string, unknown>> = [];
@@ -1258,58 +1266,69 @@ describe("getSSEGraphResult POST failures", () => {
       signOut.restore();
     }
   });
+
+  it("defers invalid-session sign-out during password reauthentication and honors its saved target", async () => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    let signOutAttempts = 0;
+    let callbackUrl: string | null = null;
+    const release = deferSessionInvalidationSignOut();
+    const releaseSecond = deferSessionInvalidationSignOut();
+    try {
+      const { error } = await runPost(async (input, init) => {
+        const url = String(input);
+        if (url.includes("/api/graph/")) {
+          return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
+        }
+        if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+        signOutAttempts += 1;
+        callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
+        throw new Error("sign-out unavailable");
+      }, {
+        sessionStorage: {
+          getItem: key => key === "passwordChangeLogoutTarget" ? target : null,
+        },
+      });
+
+      assert.equal(error.message, "Expired");
+      assert.equal(signOutAttempts, 0);
+      release();
+      assert.equal(signOutAttempts, 0);
+      releaseSecond();
+      for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutAttempts, 1);
+      assert.equal(callbackUrl, target);
+      await new Promise(resolve => setImmediate(resolve));
+    } finally {
+      release(true);
+      releaseSecond(true);
+    }
+  });
+
+  it("discards a deferred invalid-session sign-out when password reauthentication handles it", async () => {
+    let signOutAttempts = 0;
+    const release = deferSessionInvalidationSignOut();
+    try {
+      await runPost(async input => {
+        const url = String(input);
+        if (url.includes("/api/graph/")) {
+          return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
+        }
+        if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+        signOutAttempts += 1;
+        throw new Error("sign-out unavailable");
+      });
+
+      assert.equal(signOutAttempts, 0);
+      release(true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(signOutAttempts, 0);
+    } finally {
+      release(true);
+    }
+  });
 });
-
-type MockEventSourceInstance = {
-  url: string;
-  listeners: Record<string, (event: MessageEvent) => void>;
-  onerror: ((event?: unknown) => void) | null;
-  closed: boolean;
-};
-
-/** Installs a mock EventSource and returns the constructed instance plus a restore fn. */
-function installMockEventSource(): {
-  getInstance: () => MockEventSourceInstance;
-  restore: () => void;
-} {
-  const Original = globalThis.EventSource;
-  let instance: MockEventSourceInstance | undefined;
-
-  class MockEventSource {
-    url: string;
-
-    listeners: Record<string, (event: MessageEvent) => void> = {};
-
-    onerror: ((event?: unknown) => void) | null = null;
-
-    closed = false;
-
-    constructor(url: string) {
-      this.url = url;
-      instance = this as unknown as MockEventSourceInstance;
-    }
-
-    addEventListener(name: string, listener: (event: MessageEvent) => void) {
-      this.listeners[name] = listener;
-    }
-
-    close() {
-      this.closed = true;
-    }
-  }
-
-  globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
-
-  return {
-    getInstance: () => {
-      if (!instance) throw new Error("EventSource was not constructed");
-      return instance;
-    },
-    restore: () => {
-      globalThis.EventSource = Original;
-    },
-  };
-}
 
 describe("getSSEGraphResult error handling", () => {
   it("rejects malformed EventSource result payloads and marks the connection offline", async (t) => {
@@ -2333,3 +2352,297 @@ describe("getSchema", () => {
     }
   });
 });
+
+// Kept last: its final case completes a sign-out, which (as in the browser, where the
+// page then navigates away) leaves utils.ts's in-flight sign-out guard set for the
+// rest of this process, so any sign-out test after it would see no attempt.
+describe("securedFetch session invalidation deferral", () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const originalBroadcastChannel = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (originalBroadcastChannel) Object.defineProperty(globalThis, "BroadcastChannel", originalBroadcastChannel);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  });
+
+  it("defers an invalid status poll during ACL persistence and uses the reauthentication redirect", async () => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    let signOutAttempts = 0;
+    let callbackUrl: string | null = null;
+    let storedTarget: string | null = null;
+    let finishAclSave!: () => void;
+    const delayedAclSave = new Promise<void>(resolve => {
+      finishAclSave = resolve;
+    });
+    const passwordChange = delayedAclSave.then(() => {
+      storedTarget = target;
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { href: "http://localhost/graph", origin: "http://localhost" },
+        sessionStorage: { getItem: (key: string) => key === "passwordChangeLogoutTarget" ? storedTarget : null },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401,
+          headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      signOutAttempts += 1;
+      callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
+      throw new Error("sign-out unavailable");
+    };
+
+    const release = deferSessionInvalidationSignOut();
+    try {
+      const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      assert.equal(response.status, 401);
+      assert.equal(signOutAttempts, 0);
+
+      finishAclSave();
+      await passwordChange;
+      release();
+      for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutAttempts, 1);
+      assert.equal(callbackUrl, target);
+      await new Promise(resolve => setImmediate(resolve));
+    } finally {
+      finishAclSave();
+      await passwordChange;
+      release(true);
+    }
+  });
+
+  it("uses the default login callback when session storage cannot be read", async (t) => {
+    const origin = "http://localhost";
+    let callbackUrl: string | null = null;
+    let signOutAttempts = 0;
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { origin, href: `${origin}/graph` },
+        get sessionStorage() {
+          throw new DOMException("Storage access is blocked", "SecurityError");
+        },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/api/status") {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401,
+          headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      if (url.pathname.endsWith("/signout")) {
+        signOutAttempts += 1;
+        callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
+        throw new Error("sign-out unavailable");
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+    assert.equal(response.status, 401);
+    for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(signOutAttempts, 1);
+    assert.equal(callbackUrl, "/login");
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it("uses the in-memory password target for deferred sign-out when session storage is blocked", async (t) => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    const origin = "http://localhost";
+    const callbackUrls: string[] = [];
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { origin, href: `${origin}/settings` },
+        get sessionStorage() {
+          throw new DOMException("Storage access is blocked", "SecurityError");
+        },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/api/status") {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401, headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      if (url.pathname.endsWith("/signout")) {
+        callbackUrls.push(new URLSearchParams(String(init?.body)).get("callbackUrl") ?? "");
+        return Response.json({ url: `${origin}/api/auth/error?error=Configuration` });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const release = deferSessionInvalidationSignOut();
+    try {
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      assert.deepEqual(callbackUrls, []);
+      writePasswordChangeLogoutTarget(undefined, target);
+      release();
+      for (let i = 0; i < 100 && callbackUrls.length === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(callbackUrls, [target]);
+      assert.equal(consumePasswordChangeLogoutTarget(undefined, origin), target);
+    } finally {
+      release(true);
+      consumePasswordChangeLogoutTarget(undefined, origin);
+    }
+  });
+
+  it("keeps the manual logout target when deferred sign-out returns an auth error and allows retry", async (t) => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    const origin = "http://localhost";
+    let currentHref = `${origin}/graph`;
+    const navigations: string[] = [];
+    let signOutRequests = 0;
+    const callbackUrls: string[] = [];
+    let storedTarget: string | null = target;
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: {
+          get href() { return currentHref; },
+          set href(value: string) {
+            currentHref = value;
+            navigations.push(value);
+          },
+          origin,
+          assign(value: string) {
+            currentHref = new URL(value, origin).href;
+            navigations.push(currentHref);
+          },
+        },
+        sessionStorage: {
+          getItem: (key: string) => key === PASSWORD_CHANGE_LOGOUT_TARGET_KEY ? storedTarget : null,
+          removeItem: (key: string) => {
+            if (key === PASSWORD_CHANGE_LOGOUT_TARGET_KEY) storedTarget = null;
+          },
+        },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/api/status") {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401,
+          headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      if (url.pathname.endsWith("/signout")) {
+        signOutRequests += 1;
+        callbackUrls.push(new URLSearchParams(String(init?.body)).get("callbackUrl") ?? "");
+        const responseUrl = signOutRequests === 1
+          ? `${origin}/api/auth/error?error=Configuration`
+          : `${origin}${target}`;
+        return Response.json({ url: responseUrl });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const release = deferSessionInvalidationSignOut();
+    try {
+      const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      assert.equal(response.status, 401);
+      assert.equal(signOutRequests, 0);
+
+      release();
+      for (let i = 0; i < 100 && signOutRequests === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(signOutRequests, 1);
+      assert.deepEqual(navigations, []);
+      assert.equal(storedTarget, target);
+
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      for (let i = 0; i < 100 && signOutRequests < 2; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutRequests, 2);
+      assert.deepEqual(callbackUrls, [target, target]);
+      assert.deepEqual(navigations, [`${origin}${target}`]);
+      assert.equal(storedTarget, null);
+    } finally {
+      release(true);
+    }
+  });
+
+});
+
+type MockEventSourceInstance = {
+  url: string;
+  listeners: Record<string, (event: MessageEvent) => void>;
+  onerror: ((event?: unknown) => void) | null;
+  closed: boolean;
+};
+
+/** Installs a mock EventSource and returns the constructed instance plus a restore fn. */
+function installMockEventSource(): {
+  getInstance: () => MockEventSourceInstance;
+  restore: () => void;
+} {
+  const Original = globalThis.EventSource;
+  let instance: MockEventSourceInstance | undefined;
+
+  class MockEventSource {
+    url: string;
+
+    listeners: Record<string, (event: MessageEvent) => void> = {};
+
+    onerror: ((event?: unknown) => void) | null = null;
+
+    closed = false;
+
+    constructor(url: string) {
+      this.url = url;
+      instance = this as unknown as MockEventSourceInstance;
+    }
+
+    addEventListener(name: string, listener: (event: MessageEvent) => void) {
+      this.listeners[name] = listener;
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
+
+  globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+  return {
+    getInstance: () => {
+      if (!instance) throw new Error("EventSource was not constructed");
+      return instance;
+    },
+    restore: () => {
+      globalThis.EventSource = Original;
+    },
+  };
+}

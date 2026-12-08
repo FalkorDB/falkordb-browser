@@ -18,12 +18,18 @@ declare global {
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export const handlers = { GET: (request) => globalThis.__nextAuthRouteTest.handle('GET', request), POST: (request) => globalThis.__nextAuthRouteTest.handle('POST', request) };";
 const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
+const reauthenticationHandoffUrl = new URL("../../../../lib/reauthentication-handoff.ts", import.meta.url).href;
+// None of these requests carries a reauthentication handoff cookie, so token storage is never read.
+const storageModule = "data:text/javascript,export default { getStorage() { throw new Error('token storage is not used by these requests'); } };";
 
 const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
             if (specifier === "@/auth") return { url: authModule, shortCircuit: true };
             if (specifier === "../../utils") return nextResolve(utilsUrl, context);
+            if (specifier === "@/lib/reauthentication-handoff") return nextResolve(reauthenticationHandoffUrl, context);
+            if (specifier === "@/lib/token-storage/StorageFactory") return { url: storageModule, shortCircuit: true };
+            if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         return nextResolve(specifier, context);
     },

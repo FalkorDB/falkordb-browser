@@ -9,7 +9,12 @@ import { NextRequest, NextResponse } from "next/server.js";
 const rootRoute = new URL("./route.ts", import.meta.url).href;
 const userRoute = import.meta.resolve("./[user]/route.ts");
 const saveRoute = new URL("./save/route.ts", import.meta.url).href;
-const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__userRouteTestSession(request); }";
+const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__userRouteTestSession(request); } export async function closeCachedConnection() {} export function sessionConnectionKey(sessionId, connectionId) { return sessionId + ':' + connectionId; }";
+// Password reauthentication needs the caller's own connection id; these sessions have none,
+// so the handoff storage below is never reached.
+const unusedModule = (names: string[]) => `data:text/javascript,${encodeURIComponent(names.map((name) => name === "default"
+    ? "export default { getStorage() { throw new Error('token storage is not used by these tests'); } };"
+    : `export function ${name}() { throw new Error('${name} is not used by these tests'); }`).join(" "))}`;
 
 declare global {
     var __userRouteTestSession: ((request: Request) => Promise<unknown>) | undefined;
@@ -20,6 +25,11 @@ registerHooks({
         if (context.parentURL?.includes("/app/api/user/")) {
             if (specifier.includes("auth/[...nextauth]/options")) return { url: authModule, shortCircuit: true };
             if (specifier === "@/lib/aclGetUser") return { url: new URL("../../../lib/aclGetUser.ts", import.meta.url).href, shortCircuit: true };
+            if (specifier === "../../auth/encryption") return { url: unusedModule(["decrypt"]), shortCircuit: true };
+            if (specifier === "../../auth/tokenUtils") return { url: unusedModule(["storeEncryptedCredential"]), shortCircuit: true };
+            if (specifier === "@/lib/token-storage/StorageFactory") return { url: unusedModule(["default"]), shortCircuit: true };
+            if (specifier === "@/lib/connectionBinding") return nextResolve(new URL("../../../lib/connectionBinding.ts", import.meta.url).href, context);
+            if (specifier === "@/lib/reauthentication-handoff") return nextResolve(new URL("../../../lib/reauthentication-handoff.ts", import.meta.url).href, context);
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier.startsWith(".") && !/\.[a-z]+$/i.test(specifier)) return nextResolve(`${specifier}.ts`, context);
         }
@@ -159,7 +169,7 @@ test("updates a user with and without a replacement password", async () => {
     for (const body of [{ role: "Admin", keys: ["tenant:*"], password: "new-pass" }, { role: "Admin" }]) {
         const response = await single.PATCH(request("PATCH", json(body)), params);
         assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), { message: "User role updated" });
+        assert.deepEqual(await response.json(), { message: "User role updated", requiresReauthentication: false });
     }
     assert.deepEqual(calls, [
         ["configGet", "falkordbe.ldap_servers"],
