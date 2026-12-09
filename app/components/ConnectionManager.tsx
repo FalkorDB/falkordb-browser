@@ -12,6 +12,7 @@ import { ConnectionContext, IndicatorContext, SessionConnection } from "./provid
 import Button from "./ui/Button";
 import LoginForm, { LoginFormCredentials } from "../login/LoginForm";
 import { connectionResponseError } from "@/lib/login-errors";
+import { displayedActiveConnection } from "@/lib/active-connection";
 import { Tooltip } from "@radix-ui/react-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -40,6 +41,7 @@ export default function ConnectionManager() {
     runConnectionMutation,
     switchPending,
     waitingForConnectionUpdate,
+    graphReadGate,
   } = useContext(ConnectionContext);
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -170,14 +172,9 @@ export default function ConnectionManager() {
     });
   }, [toast, addConnection, setIndicator, runConnectionMutation]);
 
-  // Use the explicitly active connection, or fall back to the first one while
-  // activeConnectionId is still being resolved (e.g. on initial page load).
-  const effectiveActiveId = activeConnectionId ?? session?.activeConnectionId;
-
-  const activeConn =
-    additionalConnections.find(c => c.id === effectiveActiveId) ??
-    additionalConnections[0] ??
-    null;
+  const activeConn = displayedActiveConnection(
+    additionalConnections, activeConnectionId, session?.activeConnectionId, graphReadGate.capture(),
+  );
 
   const getConnectionLabel = (conn: SessionConnection) => `${conn.username}@${conn.host}:${conn.port}`;
 

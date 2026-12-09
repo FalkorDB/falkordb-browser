@@ -146,6 +146,7 @@ of updates made in other tabs. Logging out of the active connection clears its
 current graph and editor after removal succeeds; save or copy unsaved Cypher before
 confirming. If switching to a remaining connection fails, the graph view stays
 empty until you explicitly select a connection that is confirmed successfully.
+The menu does not mark a replacement active while that selection is unconfirmed.
 If timeout configuration does not respond within five seconds, restoration uses
 the 60-second fallback.
 

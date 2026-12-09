@@ -4,6 +4,17 @@ import * as activeConnection from "./active-connection.ts";
 import { classifyConnectionPin, decideDiscoveryPin, getActiveConnectionIdGlobal, getConnectionEpoch, releaseDiscoveryPinOwner, setActiveConnectionIdGlobal } from "./active-connection.ts";
 import switchSessionConnection, { ConnectionSwitchRejectedError, createConnectionList, createConnectionUpdateCoordinator } from "./connection-switch.ts";
 
+test("the connection menu does not mark a replacement active while removal blocks graph reads", () => {
+  const resolve = Reflect.get(activeConnection, "displayedActiveConnection");
+  assert.equal(typeof resolve, "function");
+  const connections = [{ id: "a" }, { id: "b" }];
+  assert.equal(resolve(connections, null, "removed", null), null);
+  assert.equal(resolve(connections, "b", "b", 1), connections[1]);
+  assert.equal(resolve(connections, null, "a", 1), connections[0]);
+  assert.equal(resolve(connections, null, "missing", 1), connections[0]);
+  assert.equal(resolve([], null, null, 1), null);
+});
+
 test("connection work belongs to the authenticated identity even while session status is loading", () => {
   assert.equal(activeConnection.isCurrentConnectionSession("a", "a", "authenticated"), true);
   assert.equal(activeConnection.isCurrentConnectionSession("a", "a", "loading"), true);

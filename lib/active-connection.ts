@@ -96,6 +96,17 @@ export function areGraphTabsReady(input: {
     && input.timeoutLoaded && input.tutorialRecoveryReady;
 }
 
+export function displayedActiveConnection<T extends { id: string }>(
+  connections: readonly T[],
+  activeId: string | null,
+  sessionId: string | null | undefined,
+  graphRead: number | null,
+): T | null {
+  if (graphRead === null) return null;
+  const effectiveId = activeId ?? sessionId;
+  return connections.find(connection => connection.id === effectiveId) ?? connections[0] ?? null;
+}
+
 export function createConnectionGraphReadGate() {
   let blocked = false;
   let revision = 0;
