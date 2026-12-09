@@ -57,6 +57,7 @@ test.describe("Graph operation race conditions", () => {
     let observeRefresh = false;
     let refreshCaptured = false;
     let discoveries = 0;
+    let graphRequests = 0;
     let capturedGraph = false;
     let page: Page | undefined;
     let graphCreated = false;
@@ -108,6 +109,7 @@ test.describe("Graph operation race conditions", () => {
       });
       await page.route("**/api/graph", async route => {
         if (route.request().method() !== "GET") return route.continue();
+        graphRequests += 1;
         const response = await route.fetch();
         expect(response.status()).toBe(200);
         const payload = await response.json() as { opts: string[] };
@@ -153,7 +155,10 @@ test.describe("Graph operation race conditions", () => {
       expect(await pinResponse?.finished()).toBeNull();
       await graphDelivered.promise;
       await expect(connections.trigger).toBeEnabled();
-      await expect(graph.graphSelector).toBeEnabled();
+      await expect(
+        graph.graphSelector,
+        `First graph response delivered; graph requests: ${graphRequests}, discoveries: ${discoveries}, pins: ${pins.length}`,
+      ).toBeEnabled();
       await expect.poll(() => outstanding.size, { message: "Connection/session requests did not drain" }).toBe(0);
       expect(discoveries).toBe(1);
       expect(pins).toHaveLength(1);
