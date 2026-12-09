@@ -11,8 +11,12 @@ export default class ConnectionManagerComponent extends BasePage {
         return this.page.getByTestId("connections-dropdown-content");
     }
 
-    private get addConnectionButton(): Locator {
+    public get addConnectionButton(): Locator {
         return this.dropdownContent.getByRole("menuitem", { name: "Add Connection" });
+    }
+
+    public get retryDiscovery(): Locator {
+        return this.dropdownContent.getByTestId("retry-connection-discovery");
     }
 
     private get addDialogUsername(): Locator {

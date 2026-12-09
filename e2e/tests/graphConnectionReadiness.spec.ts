@@ -1,9 +1,120 @@
-import { expect } from "@playwright/test";
+import { expect, type Request } from "@playwright/test";
 import { test } from "../infra/coverage";
 import { initializeLocalStorage } from "../infra/utils";
 import GraphPage from "../logic/POM/graphPage";
 import NavBarComponent from "../logic/POM/headerComponent";
+import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent";
 import urls from "../config/urls.json";
+
+test("@admin failed connection discovery requires an explicit retry and preserves the session", async ({ page }) => {
+  await page.addInitScript(initializeLocalStorage());
+  const connections = new ConnectionManagerComponent(page);
+  const retryGate = Promise.withResolvers<void>();
+  let discoveries = 0;
+  let signOuts = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
+  });
+  await page.route("**/api/connections", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    discoveries += 1;
+    if (discoveries === 1) return route.fulfill({ status: 503, json: { message: "Temporarily unavailable" } });
+    await retryGate.promise;
+    return route.continue();
+  });
+
+  try {
+    await page.goto(urls.graphUrl);
+    await connections.openDropdown();
+    await expect(connections.retryDiscovery).toBeVisible();
+    await expect(connections.connectionItems).toHaveCount(0);
+    await expect(connections.addConnectionButton).toHaveAttribute("aria-disabled", "true");
+    expect(discoveries).toBe(1);
+    expect(signOuts).toBe(0);
+    const update = connections.waitForSessionUpdate();
+    await connections.retryDiscovery.click();
+    await expect.poll(() => discoveries).toBe(2);
+    retryGate.resolve();
+    expect((await update).ok()).toBe(true);
+    await connections.openDropdown();
+    await expect(connections.connectionItems.first()).toBeVisible();
+    await expect(connections.retryDiscovery).toHaveCount(0);
+    expect(discoveries).toBe(2);
+    expect(signOuts).toBe(0);
+    expect((await connections.getSession()).ok()).toBe(true);
+  } finally {
+    retryGate.resolve();
+  }
+});
+
+test("@admin changing session identity clears stale connections and ignores an old discovery", async ({ page }) => {
+  await page.addInitScript(initializeLocalStorage());
+  const connections = new ConnectionManagerComponent(page);
+  const discoveryGate = Promise.withResolvers<void>();
+  const staleDiscovery = Promise.withResolvers<Request>();
+  let changeIdentity = false;
+  let holdDiscovery = false;
+  let discoveries = 0;
+  let signOuts = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
+  });
+  await page.goto(urls.graphUrl);
+  await connections.openDropdown();
+  await expect(connections.connectionItems.first()).toBeVisible();
+  await connections.closeDropdown();
+  await page.route("**/api/auth/session", async route => {
+    if (route.request().method() !== "GET" || !changeIdentity) return route.continue();
+    changeIdentity = false;
+    const response = await route.fetch();
+    const session: { user?: { id?: string } } = await response.json();
+    if (!session.user?.id) throw new Error("Expected an authenticated session identity");
+    session.user.id = `${session.user.id}-changed`;
+    return route.fulfill({ response, json: session });
+  });
+  await page.route("**/api/connections", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    discoveries += 1;
+    if (holdDiscovery) {
+      holdDiscovery = false;
+      staleDiscovery.resolve(route.request());
+      await discoveryGate.promise;
+      return route.fulfill({ json: { connections: [] } });
+    }
+    return route.continue();
+  });
+
+  try {
+    changeIdentity = true;
+    holdDiscovery = true;
+    await page.evaluate(() => {
+      const channel = new BroadcastChannel("next-auth");
+      channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+      channel.close();
+    });
+    const staleRequest = await staleDiscovery.promise;
+    await expect(connections.trigger).toBeDisabled();
+    const update = connections.waitForSessionUpdate();
+    await page.evaluate(() => {
+      const channel = new BroadcastChannel("next-auth");
+      channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+      channel.close();
+    });
+    expect((await update).ok()).toBe(true);
+    await connections.openDropdown();
+    await expect(connections.connectionItems.first()).toBeVisible();
+    discoveryGate.resolve();
+    const staleResponse = await staleRequest.response();
+    if (!staleResponse) throw new Error("Held discovery had no response");
+    expect(await staleResponse.finished()).toBeNull();
+    expect(discoveries).toBe(2);
+    expect((await connections.getSession()).ok()).toBe(true);
+    await expect(connections.connectionItems.first()).toBeVisible();
+    expect(signOuts).toBe(0);
+  } finally {
+    discoveryGate.resolve();
+  }
+});
 
 test("@admin session refresh during discovery preserves the graph list without overlapping syncs", async ({ page }) => {
   await page.addInitScript(initializeLocalStorage());

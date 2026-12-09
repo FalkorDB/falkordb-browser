@@ -427,6 +427,36 @@ test.describe("Connection Manager Tests: own session", () => {
       expect(await session.json()).toMatchObject({ activeConnectionId: secondaryId, user: { role: user.ReadWrite } });
     });
 
+    test(`@admin A failed replacement after active removal can be selected again`, async ({ page }) => {
+      await manager.openDropdown();
+      const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
+      if (!primaryId) throw new Error("Expected the remaining connection ID");
+      let updates = 0;
+      await page.route("**/api/auth/session", async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        updates += 1;
+        if (updates === 1) return route.fulfill({ status: 500, json: { message: "Intentional session update failure" } });
+        return route.continue();
+      });
+
+      await manager.requestRemoval(READ_WRITE_USERNAME);
+      await manager.confirmRemoval();
+      await expect(manager.errorToast("Failed to switch to remaining connection")).toBeVisible();
+      await expect(manager.logoutDialog).toBeHidden();
+      await manager.openDropdown();
+      await expect(manager.connectionItems).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
+      const retry = manager.waitForSessionUpdate();
+      await manager.selectConnection(ADMIN_USERNAME);
+      expect(await (await retry).json()).toMatchObject({ activeConnectionId: primaryId, connectionUpdateAccepted: true });
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+      const session = await manager.getSession();
+      expect(session.ok()).toBe(true);
+      expect(await session.json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+      expect(updates).toBe(2);
+    });
+
     test(`@admin A connection removal interrupted by a network error can be retried`, async ({ page }) => {
       await manager.openDropdown();
       const inactiveId = await manager.getConnectionId(ADMIN_USERNAME);
