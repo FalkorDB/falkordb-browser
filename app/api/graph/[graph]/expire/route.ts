@@ -1,5 +1,6 @@
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { NextResponse, NextRequest } from "next/server";
+import { ErrorReply } from "@redis/client";
 import { expireTutorialGraph, validateBody } from "../../../validate-body";
 import { getCorsHeaders, corsPreflight, resolveReadOnly } from "../../../utils";
 import { expireTutorialDemoGraph } from "../../tutorial-ttl";
@@ -39,24 +40,31 @@ export async function POST(
       return NextResponse.json({ message: "Only tutorial demo graphs can expire" }, { status: 400, headers });
     }
 
+    let body: unknown;
     try {
-      const validation = validateBody(expireTutorialGraph, await request.json());
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ message: "Invalid JSON body" }, { status: 400, headers });
+    }
 
-      if (!validation.success) {
-        return NextResponse.json({ message: validation.error }, { status: 400, headers });
-      }
+    const validation = validateBody(expireTutorialGraph, body);
 
+    if (!validation.success) {
+      return NextResponse.json({ message: validation.error }, { status: 400, headers });
+    }
+
+    try {
       if (!await expireTutorialDemoGraph(client, graphId, validation.data.ttl)) {
         return NextResponse.json({ message: `${graphId} graph not found` }, { status: 404, headers });
       }
 
       return NextResponse.json({ message: `${graphId} graph expiry updated` }, { headers });
     } catch (error) {
+      // The server refused the command (for example an ACL without PEXPIRE). Anything else, such as
+      // a lost connection, is not the caller's fault and must not leak its details.
+      if (!(error instanceof ErrorReply)) throw error;
       console.error(error);
-      return NextResponse.json(
-        { message: (error as Error).message },
-        { status: 400, headers }
-      );
+      return NextResponse.json({ message: error.message }, { status: 400, headers });
     }
   } catch (err) {
     console.error(err);

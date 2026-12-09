@@ -22,9 +22,14 @@ test.describe("Tutorial demo graph expiry (#2387)", () => {
         graphs = [];
     });
 
-    // Best-effort, so a cleanup failure never replaces the error that failed the test.
+    // Every graph is attempted first; a graph that is already gone is fine, any other failure is not.
     test.afterEach(async () => {
-        await Promise.all(graphs.map(name => apiCall.removeGraph(name, "admin").catch(() => undefined)));
+        const results = await Promise.allSettled(graphs.map(name => apiCall.removeGraph(name, "admin")));
+        const failures = results.flatMap((result, index) => {
+            if (result.status === "rejected") return [`${graphs[index]}: ${String(result.reason)}`];
+            return /deleted|empty key/.test(result.value.message) ? [] : [`${graphs[index]}: ${result.value.message}`];
+        });
+        expect(failures, "test graphs that could not be removed").toEqual([]);
     });
 
     test("@admin a demo graph can be created with an expiry and renewed", async ({ request }) => {

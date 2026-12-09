@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { ErrorReply } from "@redis/client";
 import { NextRequest, NextResponse } from "next/server.js";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
@@ -156,17 +157,22 @@ test("POST returns the authentication response unchanged", async () => {
     assert.equal(response.status, 401);
 });
 
-test("POST reports a failing PEXPIRE as a bad request and an unexpected failure as a server error", async (t) => {
+test("POST reports a server refusal as a bad request but a connection failure as a server error without its details", async (t) => {
     const errors = t.mock.method(console, "error", () => {});
-    harness({ expireError: new Error("NOPERM no permissions to run the 'pexpire' command") });
+    harness({ expireError: new ErrorReply("NOPERM no permissions to run the 'pexpire' command") });
 
     const denied = await POST(postRequest({ ttl: 600 }), routeParams());
     assert.equal(denied.status, 400);
     assert.deepEqual(await denied.json(), { message: "NOPERM no permissions to run the 'pexpire' command" });
 
+    harness({ expireError: new Error("connect ECONNREFUSED 10.0.0.5:6379") });
+    const unreachable = await POST(postRequest({ ttl: 600 }), routeParams());
+    assert.equal(unreachable.status, 500);
+    assert.deepEqual(await unreachable.json(), { message: "Internal server error" });
+
     harness({ sessionError: new Error("boom") });
     const failed = await POST(postRequest({ ttl: 600 }), routeParams());
     assert.equal(failed.status, 500);
     assert.deepEqual(await failed.json(), { message: "Internal server error" });
-    assert.equal(errors.mock.calls.length, 2);
+    assert.equal(errors.mock.calls.length, 3);
 });

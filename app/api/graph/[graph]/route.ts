@@ -99,17 +99,20 @@ export async function POST(
       if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
         const content = (await request.text()).trim();
         const body = (content ? JSON.parse(content) : null) as { query?: unknown; timeout?: unknown; ttl?: unknown } | null;
+        // A ttl is only meaningful with a query on a demo graph, so reject it instead of
+        // letting a body without a query fall through to the plain create path and ignore it.
+        const ttl = body && typeof body === "object" && body.ttl !== undefined ? parseTutorialDemoGraphTtl(body.ttl) : null;
+        if (body && typeof body === "object" && body.ttl !== undefined
+          && (ttl === null || body.query === undefined || !isTutorialDemoGraphName(graphId))) {
+          return NextResponse.json(
+            { message: "Invalid parameter ttl" },
+            { status: 400, headers: getCorsHeaders(request) }
+          );
+        }
         if (body && typeof body === "object" && body.query !== undefined) {
           if (typeof body.query !== "string") {
             return NextResponse.json(
               { message: "Invalid parameter query" },
-              { status: 400, headers: getCorsHeaders(request) }
-            );
-          }
-          const ttl = body.ttl === undefined ? null : parseTutorialDemoGraphTtl(body.ttl);
-          if (body.ttl !== undefined && (ttl === null || !isTutorialDemoGraphName(graphId))) {
-            return NextResponse.json(
-              { message: "Invalid parameter ttl" },
               { status: 400, headers: getCorsHeaders(request) }
             );
           }

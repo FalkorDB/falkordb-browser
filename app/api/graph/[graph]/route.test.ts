@@ -487,6 +487,30 @@ test("POST rejects a ttl for any graph that is not a tutorial demo graph or any 
     assert.deepEqual(state.expireCalls, []);
 });
 
+test("POST rejects a ttl that is sent without a query instead of ignoring it", async () => {
+    const state = harness();
+
+    for (const [name, body] of [
+        ["tutorial-social-demo-1a2b", { ttl: 1800 }],
+        ["tutorial-social-demo-1a2b", { ttl: 59 }],
+        ["graph-one", { ttl: 1800 }],
+    ] as const) {
+        const response = await POST(postRequest(name, body), routeParams(name));
+        assert.equal(response.status, 400, `${name} ${JSON.stringify(body)}`);
+        assert.deepEqual(await response.json(), { message: "Invalid parameter ttl" });
+    }
+    assert.deepEqual(state.selectedGraphIds, []);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST still creates a graph from an empty or ttl-free body", async () => {
+    const state = harness();
+
+    assert.equal((await POST(postRequest("graph-one", {}), routeParams("graph-one"))).status, 200);
+    assert.equal((await POST(request("graph-two", { method: "POST" }), routeParams("graph-two"))).status, 200);
+    assert.deepEqual(state.selectedGraphIds, ["graph-one", "graph-two"]);
+});
+
 test("POST leaves a read-only user's tutorial query without an expiry", async () => {
     const state = harness({ role: "Read-Only" });
     const name = "tutorial-social-demo-1a2b";
