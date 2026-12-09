@@ -616,20 +616,6 @@ export async function gate({
         jobs: workflow.includes('matrix.falkordb') ? e2eJobs : { ...LEGACY_JOBS[name] },
       };
     }
-    // Only the newly introduced Docker job is conditional. Older commits
-    // keep every existing safeguard without running code from their workflow.
-    if (name === 'Playwright Tests') {
-      const declared = workflow.split(/^      - /m).some((step) =>
-        /^name: (?:Record existing docker smoke tests|Collect docker coverage and exact build artifacts)\s*$/m.test(step)
-        || (step.includes('codecov/codecov-action') && /^ {10}name:\s*['"]?e2e-(?:\$\{\{ matrix\.falkordb \}\}x-)?docker['"]?\s*(?:#.*)?$/m.test(step)));
-      if (!declared) {
-        const jobs = { ...workflows[name].jobs };
-        for (const jobName of Object.keys(jobs)) {
-          if (jobName.startsWith('Run smoke tests against local docker build')) delete jobs[jobName];
-        }
-        workflows[name] = { ...workflows[name], jobs };
-      }
-    }
     if (!expected.includes(name) && filtersApply(files) && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
   }
   if (!smokeInBuild && !expected.includes('Playwright Tests')) expected.push('Playwright Tests');

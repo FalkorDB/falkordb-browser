@@ -16,7 +16,8 @@ export const FALKOR_FETCHABLE_SCHEMES = ["https", "file"] as const;
 
 /** FalkorDB rejected or could not open the CSV source (the cataloged LOAD CSV errors). */
 export function isCsvFetchError(message: string): boolean {
-    return CSV_UNSUPPORTED_URI_PATTERN.test(message) || CSV_OPEN_ERROR_PATTERN.test(message);
+    return /^(?:Failed reading CSV header row: )?(?:Unsupported URI|Error opening CSV URI)(?:$|:)/i.test(message)
+        || CSV_UNSUPPORTED_URI_PATTERN.test(message) || CSV_OPEN_ERROR_PATTERN.test(message);
 }
 
 /** Thrown when the CSV storage resolved a URL FalkorDB cannot fetch. */

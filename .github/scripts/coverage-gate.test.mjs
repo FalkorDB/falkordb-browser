@@ -693,7 +693,7 @@ test('gate: checks earlier matrix smoke jobs in Build', async () => {
   assert.match(earlier.posted[0], /success: 96.00%/);
 });
 
-test('gate: workflows without Docker collection do not require its steps or upload', async () => {
+test('gate: removing Docker collection cannot bypass required coverage', async () => {
   const legacy = world({
     runs: ALL_DONE,
     uploads: [FRESH.filter((u) => !/^e2e-[46]x-docker$/.test(u.name))],
@@ -704,9 +704,8 @@ test('gate: workflows without Docker collection do not require its steps or uplo
       ? job(j.name, ['Run smoke Playwright tests against local docker build'])
       : j),
   });
-  assert.equal(await gate(legacy.args), true);
-  assert.deepEqual(legacy.sleeps, []);
-  assert.match(legacy.posted[0], /success: 96.00%/);
+  assert.equal(await gate(legacy.args), false);
+  assert.match(legacy.posted[0], /failure: Playwright Tests: Run smoke tests against local docker build/);
 });
 
 test('gate: failed Docker recording or mapping fails both coverage statuses', async () => {

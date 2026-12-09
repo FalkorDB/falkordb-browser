@@ -47,6 +47,9 @@ registerHooks({
             if (specifier === "@/app/api/sse") {
                 return { url: sseUrl, shortCircuit: true };
             }
+            if (specifier === "@/lib/graphMetadata") {
+                return nextResolve(new URL("../../../../lib/graphMetadata.ts", import.meta.url).href, context);
+            }
             if (specifier.endsWith("/utils")) {
                 return { url: utilsUrl, shortCircuit: true };
             }
@@ -380,10 +383,10 @@ test("count endpoints report unexpected session failures as an SSE server error"
 
 test("info route selects each supported metadata query and read-only executor", async () => {
     const cases = [
-        ["(function)", "CALL dbms.procedures() YIELD name as info", "query"],
-        ["(property key)", "CALL db.propertyKeys() YIELD propertyKey as info", "query"],
-        ["(label)", "CALL db.labels() YIELD label as info", "roQuery"],
-        ["(relationship type)", "CALL db.relationshipTypes() YIELD relationshipType as info", "query"],
+        ["(function)", "CALL dbms.procedures() YIELD name RETURN name AS info", "roQuery"],
+        ["(property key)", "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS info", "roQuery"],
+        ["(label)", "CALL db.labels() YIELD label RETURN label AS info", "roQuery"],
+        ["(relationship type)", "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType AS info", "roQuery"],
     ] as const;
 
     for (const [type, query, mode] of cases) {
@@ -426,8 +429,8 @@ test("info route passes through authentication responses and reports query failu
     assert.equal(queryResponse.status, 400);
     assert.deepEqual(await queryResponse.json(), { message: "metadata query failed" });
     assert.deepEqual(queryState.graphCalls, [{
-        mode: "query",
-        query: "CALL db.labels() YIELD label as info",
+        mode: "roQuery",
+        query: "CALL db.labels() YIELD label RETURN label AS info",
     }]);
 });
 

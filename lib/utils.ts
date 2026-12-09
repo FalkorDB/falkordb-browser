@@ -459,7 +459,7 @@ export async function getSSEGraphResult(
           return new Error(message);
         }
 
-        const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query } : undefined);
+        const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query, executedQuery: query ?? undefined } : undefined);
         toast({ title: friendly.title, description: friendly.description, variant: "destructive", rawMessage: friendly.rawMessage, hint: friendly.hint, hintLink: friendly.hintLink, hintAction: friendly.hintAction, query: options?.query });
         if (status === 401 || status >= 500) setIndicator("offline");
         return new Error(message);
@@ -585,7 +585,8 @@ export async function getSSEGraphResult(
         return;
       }
 
-      const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query } : undefined);
+      const executedQuery = options?.query ? new URL(effectiveUrl, "http://localhost").searchParams.get("query") : null;
+      const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query, executedQuery: executedQuery ?? undefined } : undefined);
       toast({ title: friendly.title, description: friendly.description, variant: "destructive", rawMessage: friendly.rawMessage, hint: friendly.hint, hintLink: friendly.hintLink, hintAction: friendly.hintAction, query: options?.query });
 
       if (status === 401 || status >= 500) setIndicator("offline");
@@ -769,7 +770,7 @@ function isAllowlistedUserError(message: string): boolean {
 
 // Maps raw server/Redis/FalkorDB error messages to user-friendly descriptions.
 // Syntax errors are parsed and displayed with the error position highlighted.
-export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { query?: string }): UserFriendlyMessage {
+export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { query?: string; executedQuery?: string }): UserFriendlyMessage {
   const rawMessage = normalizeErrorMessage(raw).trim();
   if (!rawMessage) {
     if (status === 401) return { title: "Error", description: "Your session has expired. Please sign in again." };
@@ -777,7 +778,9 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
     return { title: "Error", description: "An unexpected error occurred. Please try again." };
   }
 
-  const parsed = parseSyntaxError(rawMessage, ctx?.query);
+  const parsed = ctx?.executedQuery
+    ? parseSyntaxError(rawMessage, ctx.executedQuery, { exactContext: true })
+    : parseSyntaxError(rawMessage, ctx?.query);
   if (parsed) {
     let { message, context, contextOffset } = parsed;
     // If a function-arg typo is the root cause, point the toast highlight at the typo.

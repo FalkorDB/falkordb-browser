@@ -11,6 +11,7 @@ describe("connection discovery pinning", () => {
     [null, null, "a", "changed"],
     [null, undefined, "a", "changed"],
     ["a", "a", "b", "changed"],
+    ["a", "b", "b", "changed"],
   ] as const) {
     it(`classifies ${String(current)} / ${String(session)} -> ${target} as ${expected}`, () => {
       assert.equal(classifyConnectionPin(current, session, target), expected);

@@ -66,6 +66,7 @@ function utf8OffsetToUtf16(text: string, position: number): number | null {
 
 // FalkorDB 6.x names `]` RBrace and `}` RBracket in parser errors.
 const MODERN_SYNTAX_TOKENS = new Map([
+  ["LParen", "("], ["LBrace", "["], ["LBracket", "{"],
   ["RParen", ")"], ["RBrace", "]"], ["RBracket", "}"], ["Comma", ","],
   ["Semicolon", ";"], ["Colon", ":"], ["Equal", "="], ["Star", "*"],
   ["Slash", "/"], ["Dot", "."], ["NotEqual", "<>"], ["Pipe", "|"],
@@ -73,7 +74,7 @@ const MODERN_SYNTAX_TOKENS = new Map([
 
 // Both server lines use UTF-8 byte offsets; 6.x replaces newlines in its context
 // and can report the whitespace immediately before the invalid token.
-export function parseSyntaxError(raw: string, query?: string): SyntaxErrorInfo | null {
+export function parseSyntaxError(raw: string, query?: string, options?: { exactContext?: boolean }): SyntaxErrorInfo | null {
   const match = raw.match(
     /errMsg:\s*([\s\S]+?)\s+line:\s*(\d+),\s*column:\s*(\d+),\s*offset:\s*\d+\s+errCtx:\s?([\s\S]+?)\s+errCtxOffset:\s*(\d+)/
   );
@@ -95,15 +96,40 @@ export function parseSyntaxError(raw: string, query?: string): SyntaxErrorInfo |
   const modern = raw.match(/^(Invalid input[\s\S]+?), errCtx: ([\s\S]*), pos (\d+)$/);
   if (!modern) return null;
   let context = modern[2];
-  let contextOffset = utf8OffsetToUtf16(context, Number(modern[3]));
-  if (contextOffset === null) return null;
+  const bytePosition = Number(modern[3]);
+  let contextOffset: number | null;
   if (query !== undefined) {
-    // The server parsed the executed text (auto LIMIT added, trailing `;` removed), so map
-    // onto the editor query only when the two agree up to the error.
-    const shared = Math.min(contextOffset, query.length);
-    if (query.slice(0, shared).replace(/[\r\n]/g, " ") !== context.slice(0, shared)) return null;
+    const queryBytes = new TextEncoder().encode(query).length;
+    const queryPosition = Math.min(bytePosition, queryBytes);
+    contextOffset = utf8OffsetToUtf16(query, queryPosition);
+    if (contextOffset === null) return null;
+
+    if (options?.exactContext !== false) {
+      let startByte = Math.max(0, queryPosition - 80);
+      let endByte = Math.min(queryBytes, queryPosition + 80);
+      let start = utf8OffsetToUtf16(query, startByte);
+      let end = utf8OffsetToUtf16(query, endByte);
+      while (start === null) start = utf8OffsetToUtf16(query, --startByte);
+      while (end === null) end = utf8OffsetToUtf16(query, ++endByte);
+      const expected = `${startByte ? "..." : ""}${query.slice(start, end).replace(/[\r\n]/g, " ")}${endByte < queryBytes ? "..." : ""}`;
+      if (context !== expected && context !== query.replace(/[\r\n]/g, " ")) return null;
+    }
+
+    // Modern servers can abbreviate the context to an 80-byte window.
+    const truncated = context.startsWith("...") && bytePosition > 80;
+    let startByte = truncated ? bytePosition - 80 : 0;
+    if (startByte > queryBytes) return null;
+    let start = utf8OffsetToUtf16(query, startByte);
+    while (start === null) {
+      start = utf8OffsetToUtf16(query, --startByte);
+    }
+    const excerpt = truncated ? context.slice(3) : context;
+    if (utf8OffsetToUtf16(excerpt, bytePosition - startByte) === null) return null;
+    if (query.slice(start, contextOffset).replace(/[\r\n]/g, " ") !== excerpt.slice(0, contextOffset - start)) return null;
     context = query;
-    contextOffset = shared;
+  } else {
+    contextOffset = utf8OffsetToUtf16(context, bytePosition);
+    if (contextOffset === null) return null;
   }
   const tokenMatch = modern[1].match(/^Invalid input (?:'([^']*)'|(\w+)\b)/);
   const token = tokenMatch?.[2] ? MODERN_SYNTAX_TOKENS.get(tokenMatch[2]) : tokenMatch?.[1];

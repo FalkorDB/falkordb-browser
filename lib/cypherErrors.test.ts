@@ -221,6 +221,11 @@ describe("parseSyntaxError", () => {
       context: query,
       contextOffset: 14,
     });
+
+    it("preserves an invalid 4.x byte context offset when it cannot be converted", () => {
+      const raw = "errMsg: Invalid input line: 1, column: 1, offset: 1 errCtx: 😀 errCtxOffset: 1";
+      assert.equal(parseSyntaxError(raw)?.contextOffset, 1);
+    });
   });
 
   it("locates a 6.x invalid token after preceding whitespace", () => {
@@ -237,6 +242,7 @@ describe("parseSyntaxError", () => {
 
   it("locates 6.x named punctuation tokens after preceding whitespace", () => {
     for (const [name, token] of [
+      ["LParen", "("], ["LBrace", "["], ["LBracket", "{"],
       ["RBrace", "]"], ["RBracket", "}"], ["Comma", ","], ["Semicolon", ";"],
       ["Colon", ":"], ["Equal", "="], ["Star", "*"], ["Slash", "/"], ["Dot", "."],
       ["NotEqual", "<>"], ["Pipe", "|"],
@@ -282,6 +288,71 @@ describe("parseSyntaxError", () => {
       line: 1,
       column: 15,
     });
+
+  });
+
+  it("maps a truncated live 6.x context to its absolute query position", () => {
+    const query = `RETURN ${"1+".repeat(100)} )`;
+    const raw = `Invalid input RParen, errCtx: ...${"1+".repeat(40)} ), pos 207`;
+    const parsed = parseSyntaxError(raw, query);
+    assert.ok(parsed);
+    assert.equal(parsed.context, query);
+    assert.equal(parsed.contextOffset, query.length - 1);
+    assert.equal(parsed.column, query.length);
+  });
+
+  it("maps a context truncated on both sides and rejects a different excerpt", () => {
+    const query = `RETURN ${"a".repeat(100)} + ) ${"z".repeat(120)}`;
+    const excerpt = `...${"a".repeat(78)} + ) ${"z".repeat(77)}...`;
+    const raw = `Invalid input RParen, errCtx: ${excerpt}, pos 109`;
+    assert.equal(parseSyntaxError(raw, query)?.contextOffset, query.indexOf(")"));
+    assert.equal(parseSyntaxError(raw.replace("a".repeat(78), "b".repeat(78)), query), null);
+  });
+
+  it("rounds a truncated UTF-8 window start to a character boundary", () => {
+    const query = `RETURN ${"😀".repeat(30)} + )`;
+    const raw = `Invalid input RParen, errCtx: ...${"😀".repeat(20)} + ), pos 129`;
+    assert.equal(parseSyntaxError(raw, query)?.contextOffset, query.indexOf(")"));
+  });
+
+  it("validates the whole executed-query excerpt and its truncation markers", () => {
+    const query = `RETURN ${"a".repeat(100)} + ) ${"z".repeat(120)}`;
+    const excerpt = `...${"a".repeat(78)} + ) ${"z".repeat(77)}...`;
+    const raw = `Invalid input RParen, errCtx: ${excerpt}, pos 109`;
+    assert.equal(parseSyntaxError(raw, query, { exactContext: true })?.contextOffset, query.indexOf(")"));
+    assert.equal(parseSyntaxError(raw.replace("z".repeat(77), "x".repeat(77)), query, { exactContext: true }), null);
+    assert.equal(parseSyntaxError(raw.replace("z".repeat(77) + "...", "z".repeat(77)), query, { exactContext: true }), null);
+    assert.equal(parseSyntaxError(raw.replace("z".repeat(77), "x".repeat(77)), query), null);
+  });
+
+  it("validates an exact excerpt with UTF-8 characters at both window boundaries", () => {
+    const query = `AAA😀${"b".repeat(77)})${"c".repeat(78)}😀z`;
+    const excerpt = `...😀${"b".repeat(77)})${"c".repeat(78)}😀...`;
+    const raw = `Invalid input RParen, errCtx: ${excerpt}, pos 84`;
+    assert.equal(parseSyntaxError(raw, query, { exactContext: true })?.contextOffset, 82);
+    assert.equal(parseSyntaxError(raw.replace("...😀", "😀"), query, { exactContext: true }), null);
+  });
+
+  it("accepts a full long context from a 6.x server without windowing", () => {
+    const query = `RETURN ${"a".repeat(200)} + )`;
+    const raw = `Invalid input RParen, errCtx: ${query}, pos 209`;
+    assert.equal(parseSyntaxError(raw, query)?.contextOffset, query.indexOf(")"));
+  });
+
+  it("does not interpret a literal leading ellipsis as a truncation marker near the start", () => {
+    const query = "... RETURN )";
+    const raw = "Invalid input RParen, errCtx: ... RETURN ), pos 10";
+    assert.equal(parseSyntaxError(raw, query)?.contextOffset, 11);
+  });
+
+  it("rejects a rewritten context whose byte position splits a UTF-8 character", () => {
+    const raw = "Invalid input RParen, errCtx: 😀 ), pos 1";
+    assert.equal(parseSyntaxError(raw, "abc )", { exactContext: false }), null);
+  });
+
+  it("rejects rewritten contexts that cannot map back to the editor", () => {
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: ...x, pos 200", "x", { exactContext: false }), null);
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: RETURN 2 + ), pos 10", "RETURN 1 + )", { exactContext: false }), null);
   });
 
   it("does not mistake a 6.x semantic error for a syntax error", () => {
@@ -303,7 +374,7 @@ describe("parseSyntaxError", () => {
     // The browser appends LIMIT and strips a trailing `;` before sending the query.
     const query = "MATCH (n\nRETURN n;";
     const raw = "Invalid input 'RETURN': expected ')', errCtx: MATCH (n RETURN n LIMIT 300, pos 8";
-    assert.deepEqual(parseSyntaxError(raw, query), {
+    assert.deepEqual(parseSyntaxError(raw, query, { exactContext: false }), {
       message: "Invalid input 'RETURN': expected ')'",
       context: query,
       contextOffset: 9,
@@ -315,7 +386,7 @@ describe("parseSyntaxError", () => {
   it("clamps a 6.x error inside text appended after the editor query to its end", () => {
     const query = "RETURN 1 +";
     const raw = "Invalid input 'LIMIT': expected an expression, errCtx: RETURN 1 + LIMIT 300, pos 11";
-    assert.deepEqual(parseSyntaxError(raw, query), {
+    assert.deepEqual(parseSyntaxError(raw, query, { exactContext: false }), {
       message: "Invalid input 'LIMIT': expected an expression",
       context: query,
       contextOffset: 10,
@@ -329,6 +400,9 @@ describe("parseSyntaxError", () => {
     assert.equal(parseSyntaxError(raw, "RETURN 2 + )"), null);
     assert.equal(parseSyntaxError("Invalid input RParen, errCtx: x, pos 2"), null);
     assert.equal(parseSyntaxError("Invalid input RParen, errCtx: 😀, pos 1"), null);
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: 😀, pos 1", "😀"), null);
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: ...x, pos 200", "x"), null);
+    assert.equal(parseSyntaxError("Invalid input RParen, errCtx: RETURN 1 +, pos 11", "RETURN 1 +"), null);
   });
 
   it("returns null when the string is not a parser error", () => {

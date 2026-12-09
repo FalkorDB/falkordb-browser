@@ -1,22 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import switchSessionConnection, { ConnectionSwitchRejectedError, shouldSupersedeBootstrapGraphLists } from "./connection-switch.ts";
-
-test("bootstrap invalidates graph lists only when the effective connection changes", () => {
-    const cases = [
-        { pinned: null, session: "a", target: "a", expected: false },
-        { pinned: "a", session: "a", target: "a", expected: false },
-        { pinned: "a", session: "b", target: "a", expected: false },
-        { pinned: null, session: "a", target: "b", expected: true },
-        { pinned: null, session: null, target: "a", expected: true },
-        { pinned: "a", session: "b", target: "b", expected: true },
-    ];
-
-    for (const { pinned, session, target, expected } of cases) {
-        assert.equal(shouldSupersedeBootstrapGraphLists(pinned, session, target), expected);
-    }
-});
+import switchSessionConnection, { ConnectionSwitchRejectedError } from "./connection-switch.ts";
 
 test("resolves when the session adopts the requested connection", async () => {
     let received: unknown;
