@@ -195,10 +195,16 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   the security scan) do not, and a Codecov upload error never fails a test job
   (`.github/scripts/coverage-gate.mjs`). The gate supports the legacy jobs and the
   FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
-  coverage. PR workflow edits cannot remove requirements inherited from the base.
+  coverage. When the gate runs, it reads requirements from the current target branch
+  rather than the PR's potentially stale base SHA. It checks again before success,
+  but a later base advance does not itself refresh an existing PR status: rerun
+  the gate and relevant coverage workflows after base requirements change.
   For PRs changing a workflow and more than 300 files, the gate conservatively
-  applies the base filters to all changed files; GitHub may have skipped a run
-  based on its first 300 files, requiring the PR to be split or the run restored.
+  applies that workflow's base filters to the changed files returned by GitHub;
+  unchanged workflows retain GitHub's trigger decision. GitHub may have skipped a
+  run based on its first 300 files, requiring the PR to be split or the run restored.
+  GitHub's PR-files API returns at most 3,000 files, so it cannot check files beyond
+  that limit.
   Dependabot runs only get Dependabot secrets, so
   `CODECOV_TOKEN` must also be set as a Dependabot secret for their coverage to upload.
   Manual (`workflow_dispatch`) runs do not upload: the gate does not count them, and their

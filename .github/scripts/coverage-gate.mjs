@@ -580,26 +580,29 @@ export async function gate({
   // files above leave out, still has a run of each workflow it triggered;
   // and a workflow its files call for is waited for even before it shows.
   const expected = [...new Set(['Build', ...runs.map((run) => run.name)])];
+  const baseSha = pr ? (await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`))).commit.sha : sha;
+  if (!baseSha) throw new Error('GitHub returned no base branch commit');
   let matrix = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
     const definitions = new Map();
-    for (const ref of new Set([pr?.base.sha ?? sha, sha])) {
+    for (const ref of new Set([baseSha, sha])) {
       let content;
       try {
         content = await gh(`contents/${file}?ref=${ref}`);
       } catch (error) {
-        if (error.status === 404 && ref === sha && ref !== pr?.base.sha) continue;
+        if (error.status === 404 && ref === sha && ref !== baseSha) continue;
         throw error;
       }
       const workflow = Buffer.from(content.content, 'base64').toString('utf8');
       definitions.set(ref, workflow);
-      if ((name === 'Build' || name === 'Playwright Tests') && workflow.includes('matrix.falkordb')) matrix = true;
+      if ((name === 'Build' || name === 'Playwright Tests')
+        && workflow.split('\n').some((line) => !/^\s*#/.test(line) && line.includes('matrix.falkordb'))) matrix = true;
     }
     // A changed workflow cannot exploit the 300-file limit to hide a base
     // requirement. Unchanged workflows retain GitHub's existing behavior.
-    const changed = pr && definitions.get(pr.base.sha) !== definitions.get(sha);
+    const changed = pr && definitions.get(baseSha) !== definitions.get(sha);
     for (const [ref, workflow] of definitions) {
-      if (!expected.includes(name) && (filtersApply(files) || (changed && ref === pr.base.sha))
+      if (!expected.includes(name) && (filtersApply(files) || (changed && ref === baseSha))
         && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
     }
   }
@@ -645,6 +648,10 @@ export async function gate({
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
   }
   matrix ||= [...jobs.values()].some((list) => list.some((job) => /FalkorDB [46]\.x/.test(job.name)));
+  if (matrix && !expected.includes('Playwright Tests')) {
+    for (const context of contexts) await post(context, { state: 'failure', description: 'Playwright Tests never ran for this matrix commit: the coverage is incomplete' });
+    return false;
+  }
   const workflows = matrix ? {
     ...COVERAGE_WORKFLOWS,
     Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
@@ -715,6 +722,9 @@ export async function gate({
   const report = await again(() => codecov(`${base}/report/?sha=${sha}`));
   if (typeof report.totals?.coverage !== 'number') throw new Error('Codecov has no coverage total for the commit');
   if (!Array.isArray(report.files)) throw new Error('Codecov has no report of the commit');
+  if (pr && (await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`))).commit.sha !== baseSha) {
+    throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+  }
   const project = verdict(report.totals.coverage, target);
   console.log(`${contexts[0]}: ${project.description}`);
   await post(contexts[0], project);

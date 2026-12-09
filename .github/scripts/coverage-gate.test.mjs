@@ -377,7 +377,7 @@ const FRESH = [fresh('unit', ['unit']), fresh('smoke', ['smoke']), ...E2E, fresh
 
 function world({
   pr = { number: 7 }, files = ['app/graph/page.tsx'], runs, uploads = [FRESH], coverage = 96,
-  patch = { hits: 19, misses: 1, partials: 0 }, reportErrors = [], githubHead = SHA, timeline = [],
+  patch = { hits: 19, misses: 1, partials: 0 }, reportErrors = [], githubHead = SHA, timeline = [], baseTip = 'base-sha',
   // A run's jobs: by default its coverage jobs, each ending as the run did.
   jobsOf = (r) => coverageJobs(r.name, r.conclusion),
   workflowOf = (file) => readFileSync(`${ROOT}${file}`, 'utf8'),
@@ -386,6 +386,7 @@ function world({
   const sleeps = [];
   let clock = 0;
   const pages = [...uploads];
+  const baseTips = Array.isArray(baseTip) ? [...baseTip] : [baseTip];
   // The pull request changes lines 1..n of app/graph/page.tsx, which the
   // report covers as `patch` says; line 100, covered too, is not changed.
   const n = patch ? patch.hits + patch.misses + patch.partials : 0;
@@ -395,6 +396,11 @@ function world({
   const reportFiles = [{ name: 'app/graph/page.tsx', line_coverage: [...states.map((state, i) => [i + 1, state]), [100, 0]] }];
   const gh = async (path) => {
     if (path === `pulls/${pr?.number}`) return { head: { sha: githubHead } };
+    if (path === 'branches/staging') {
+      const tip = baseTips.length > 1 ? baseTips.shift() : baseTips[0];
+      if (tip instanceof Error) throw tip;
+      return { commit: { sha: tip } };
+    }
     if (path.startsWith(`issues/${pr?.number}/timeline`)) return /[?&]page=1(&|$)/.test(path) ? timeline : [];
     if (path.startsWith(`pulls/${pr?.number}/files`)) return /[?&]page=1(&|$)/.test(path) ? changes : [];
     if (path.startsWith(`commits/${SHA}`)) return { files: /[?&]page=1(&|$)/.test(path) ? files.map((filename) => ({ filename })) : [] };
@@ -403,7 +409,7 @@ function world({
     if (path.startsWith('actions/runs?')) return { workflow_runs: /[?&]page=1(&|$)/.test(path) ? runs : [] };
     if (path.startsWith('contents/')) {
       const file = path.slice('contents/'.length).split('?')[0];
-      assert.ok([SHA, 'base-sha'].includes(path.split('?ref=')[1]));
+      assert.ok([SHA, 'base-sha', ...baseTips].includes(path.split('?ref=')[1]));
       return { content: Buffer.from(workflowOf(file, path.split('?ref=')[1])).toString('base64') };
     }
     throw new Error(`unexpected GitHub call ${path}`);
@@ -602,6 +608,48 @@ test('gate: a matrix base cannot be downgraded to legacy jobs', async () => {
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
+});
+
+test('gate: the current base tip prevents stale PR metadata from downgrading matrix requirements', async () => {
+  const stale = world({
+    baseTip: 'new-base-sha',
+    runs: ALL_DONE,
+    workflowOf: (file, ref) => ref === 'new-base-sha' && file.endsWith('/playwright.yml')
+      ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(stale.args), false);
+  assert.match(stale.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
+});
+
+test('gate: failure to resolve the current base tip fails closed', async () => {
+  const unavailable = world({ runs: ALL_DONE, baseTip: Object.assign(new Error('base unavailable'), { status: 503 }) });
+  await assert.rejects(gate(unavailable.args), /base unavailable/);
+});
+
+test('gate: base advancement during evaluation does not produce a success', async () => {
+  const advancing = world({ runs: ALL_DONE, baseTip: ['base-sha', 'new-base-sha'] });
+  await assert.rejects(gate(advancing.args), /base branch changed/);
+  assert.ok(advancing.posted.every((status) => !status.includes('success:')));
+});
+
+test('gate: a comment mentioning the matrix does not change legacy requirements', async () => {
+  const legacy = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => `${readFileSync(`${ROOT}${file}`, 'utf8')}\n# Future: matrix.falkordb\n`,
+  });
+  assert.equal(await gate(legacy.args), true);
+});
+
+test('gate: matrix jobs observed in Build cannot bypass absent Playwright coverage', async () => {
+  const files = Array.from({ length: 301 }, (_, i) => `docs/${i}.md`);
+  const missing = world({
+    files,
+    runs: [run('Build')],
+    jobsOf: () => [...coverageJobs('Build'), job('FalkorDB 4.x', [])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests/);
 });
 
 test('gate: deleting required workflow files cannot suppress their checks', async () => {

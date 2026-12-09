@@ -54,7 +54,8 @@ requires **85%** for the whole codebase (`coverage/project`) **and** for the lin
 changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage-gate.mjs`.
 That is the floor; your own bar is **95%** for the lines you change.
 The gate supports legacy and FalkorDB 4.x/6.x matrix jobs, requires each coverage
-upload (including Docker), and preserves the base workflow's trigger requirements.
+upload (including Docker), and reads the current target branch's trigger requirements
+when run. A later base advance does not automatically refresh an existing PR status.
 
 Rules for every change:
 
