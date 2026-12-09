@@ -73,6 +73,18 @@ async function mockTutorialConnectionSwitches(page: Page) {
     };
 }
 
+// Attempts every graph, accepts only the deleted or already-missing responses, and fails the test softly so a
+// cleanup problem never replaces the error that made the test fail.
+async function removeTutorialGraphs(apiCall: ApiCalls, names: Iterable<string>) {
+    const graphs = [...names];
+    const results = await Promise.allSettled(graphs.map(name => apiCall.removeGraph(name, "admin")));
+    const failures = results.flatMap((result, index) => {
+        if (result.status === "rejected") return [`${graphs[index]}: ${String(result.reason)}`];
+        return /deleted|empty key/.test(result.value.message) ? [] : [`${graphs[index]}: ${result.value.message}`];
+    });
+    expect.soft(failures, "tutorial graphs that could not be removed").toEqual([]);
+}
+
 /*
  * Full tutorial walkthrough test.
  *
@@ -1309,7 +1321,7 @@ test.describe("Tutorial", () => {
             // Live graph pages poll graph info and can recreate a deleted graph.
             await page.close();
             await reopened.close();
-            for (const name of created) await apiCall.removeGraph(name, "admin");
+            await removeTutorialGraphs(apiCall, created);
         }
     });
 
@@ -1326,18 +1338,26 @@ test.describe("Tutorial", () => {
                 return nativeSetItem.call(this, key, value);
             };
         });
-        let names: string[] = [];
+        // Tracked from the requests before navigating, so a setup that stalls still leaves exact names to remove.
+        const names = new Set<string>();
+        page.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (request.method() === "POST" && pathname.startsWith("/api/graph/tutorial-social-")
+                && getQueryRequestParam(request, "query")?.includes("CREATE")) {
+                names.add(decodeURIComponent(pathname.split("/")[3]));
+            }
+        });
         try {
             await page.goto(urls.graphUrl);
             await new TutorialPanel(page).waitForStep("Welcome to FalkorDB Browser", 30000);
-            names = await readOwnedTutorialGraphs(page);
-            expect(names).toHaveLength(2);
+            expect(await readOwnedTutorialGraphs(page)).toHaveLength(2);
+            expect(names.size).toBe(2);
             await page.getByTestId("skipTutorial").click();
             await expect(page.getByTestId("tutorialSpotlight")).toHaveCount(0);
-            await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => names.includes(name)), { timeout: 30000 }).toBe(false);
+            await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => names.has(name)), { timeout: 30000 }).toBe(false);
         } finally {
             await page.close();
-            for (const name of names) await apiCall.removeGraph(name, "admin");
+            await removeTutorialGraphs(apiCall, names);
         }
     });
 
