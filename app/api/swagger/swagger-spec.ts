@@ -896,7 +896,13 @@ const swaggerSpec = {
                 required: ["query"],
                 properties: {
                   query: { type: "string", description: "Cypher query to execute" },
-                  timeout: { type: "number", description: "Query timeout in seconds" }
+                  timeout: { type: "number", description: "Query timeout in seconds" },
+                  ttl: {
+                    type: "integer",
+                    minimum: 60,
+                    maximum: 86400,
+                    description: "Tutorial demo graphs only (names like tutorial-social-demo-<id>): seconds after which the graph expires, set once the query succeeds. Any other graph name returns 400."
+                  }
                 }
               }
             }
@@ -1344,6 +1350,65 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request - missing sourceName parameter"
+          },
+          "500": {
+            description: "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/graph/{graph}/expire": {
+      post: {
+        tags: ["Graph"],
+        summary: "Set a tutorial demo graph's expiry",
+        description: "Sets how long a tutorial demo graph lives from now so graphs left behind by a closed tab expire on their own. The open tutorial calls it periodically. Only tutorial demo graph names (tutorial-social-demo-<id> and tutorial-social-test-<id>) are accepted.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            in: "path",
+            name: "graph",
+            required: true,
+            schema: {
+              type: "string"
+            },
+            description: "Tutorial demo graph name"
+          }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["ttl"],
+                properties: {
+                  ttl: { type: "integer", minimum: 60, maximum: 86400, description: "Seconds until the graph expires" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Expiry updated",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message"],
+                  properties: { message: { type: "string", example: "tutorial-social-demo-1a2b graph expiry updated" } }
+                }
+              }
+            }
+          },
+          "400": {
+            description: "Bad request - invalid ttl or the name is not a tutorial demo graph"
+          },
+          "403": {
+            description: "Read-only users cannot change a graph's expiry"
+          },
+          "404": {
+            description: "The graph does not exist (for example it already expired)"
           },
           "500": {
             description: "Internal server error"

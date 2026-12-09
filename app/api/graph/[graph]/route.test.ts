@@ -10,6 +10,8 @@ const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const queryStreamUrl = new URL("../../query-stream.ts", import.meta.url).href;
+const tutorialTtlUrl = new URL("../tutorial-ttl.ts", import.meta.url).href;
+const tutorialDemoGraphsUrl = new URL("../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphPrimaryRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery(graph, query, isReadOnly, options) { return globalThis.__graphPrimaryRouteTest.runQuery(graph, query, isReadOnly, options); }";
 
@@ -50,6 +52,8 @@ registerHooks({
             if (specifier.endsWith("/query-stream")) {
                 return { url: queryStreamUrl, shortCircuit: true };
             }
+            if (specifier === "../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
+            if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         if (context.parentURL === utilsUrl && specifier === "./run-query.ts") {
@@ -90,11 +94,14 @@ function harness(options: {
     deleteError?: Error;
     renameResult?: boolean | null;
     renameError?: Error;
+    expireResult?: number;
+    expireError?: Error;
 } = {}) {
     const selectedGraphIds: string[] = [];
     const graphCalls: GraphQueryCall[] = [];
     const runQueryCalls: QueryRunCall[] = [];
     const renameCalls: RenameCall[] = [];
+    const expireCalls: { key: string; milliseconds: number }[] = [];
     const graph: GraphStub = {
         async query(query) {
             graphCalls.push({ graphId: selectedGraphIds.at(-1) ?? "", mode: "query", query });
@@ -124,6 +131,11 @@ function harness(options: {
                         return graph;
                     },
                     connection: Promise.resolve({
+                        async pExpire(key: string, milliseconds: number) {
+                            expireCalls.push({ key, milliseconds });
+                            if (options.expireError) throw options.expireError;
+                            return options.expireResult ?? 1;
+                        },
                         async renameNX(sourceName: string, destinationName: string) {
                             renameCalls.push({ sourceName, destinationName });
                             if (options.renameError) throw options.renameError;
@@ -140,7 +152,7 @@ function harness(options: {
         },
     };
 
-    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, graph };
+    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, expireCalls, graph };
 }
 
 function request(path: string, init?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
@@ -428,4 +440,65 @@ test("handlers return their documented server-error shape when session resolutio
     const patched = await PATCH(patchRequest("graph-one", { sourceName: "source-graph" }), routeParams());
     assert.equal(patched.status, 500);
     assert.deepEqual(await patched.json(), { message: "Internal server error" });
+});
+
+test("POST sets the expiry of a tutorial demo graph once its create query has run", async () => {
+    const state = harness();
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+    assert.equal(state.runQueryCalls.length, 1);
+    assert.deepEqual(state.expireCalls, [{ key: name, milliseconds: 1_800_000 }]);
+});
+
+test("POST does not set an expiry unless a ttl is requested", async () => {
+    const state = harness();
+    const name = "tutorial-social-demo-1a2b";
+
+    await (await POST(postRequest(name, { query: "RETURN 1" }), routeParams(name))).text();
+
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST rejects a ttl for any graph that is not a tutorial demo graph or any out-of-range ttl", async () => {
+    const state = harness();
+    const cases: [string, unknown][] = [
+        ["graph-one", 1800],
+        ["tutorial-social-demo-1a2b", 59],
+        ["tutorial-social-demo-1a2b", 86_401],
+        ["tutorial-social-demo-1a2b", "1800"],
+        ["tutorial-social-demo-1a2b", null],
+    ];
+
+    for (const [name, ttl] of cases) {
+        const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl }), routeParams(name));
+        assert.equal(response.status, 400, `${name} ${String(ttl)}`);
+        assert.deepEqual(await response.json(), { message: "Invalid parameter ttl" });
+    }
+    assert.deepEqual(state.runQueryCalls, []);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST leaves a read-only user's tutorial query without an expiry", async () => {
+    const state = harness({ role: "Read-Only" });
+    const name = "tutorial-social-demo-1a2b";
+
+    await (await POST(postRequest(name, { query: "RETURN 1", ttl: 1800 }), routeParams(name))).text();
+
+    assert.equal(state.runQueryCalls[0].isReadOnly, true);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST still returns the query result when the expiry cannot be set", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    const state = harness({ expireError: new Error("NOPERM no permissions to run the 'pexpire' command") });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+    assert.equal(state.expireCalls.length, 1);
+    assert.equal(errors.mock.calls.length, 1);
 });

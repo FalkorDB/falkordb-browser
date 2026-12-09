@@ -140,6 +140,13 @@ the 60-second fallback.
   Web Locks protect active tabs; without them, other tabs' records must be inactive
   for 24 hours. Failed cleanup retains ownership for retry without extending that
   inactivity window. Clearing browser storage removes ownership evidence.
+- The sample graphs also expire on the server (30 minutes), and the open tutorial
+  renews them every five minutes. Samples left behind by a closed tab, including
+  from a browser profile with no ownership record, therefore remove themselves.
+  The expiry is set by the server (`POST /api/graph/{graph}/expire`, and the
+  `ttl` option when a demo graph is created) and only accepts tutorial sample
+  names. If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs
+  and cleanup falls back to the ownership records above.
 - Unconfirmed creations are retained for manual verification, with a notice at
   most once per connection per browser session. They are never automatically
   deleted, even after a timeout or reload.

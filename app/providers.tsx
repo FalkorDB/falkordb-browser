@@ -40,7 +40,7 @@ import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta,
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
 import { reconcilePendingQueryHistoryProfileUpdates, updateQueryHistoryProfile, type QueryHistoryProfileUpdate } from "./graph/queryHistoryProfile";
-import { TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
+import { TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY, TUTORIAL_DEMO_GRAPH_TTL_SECONDS, TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, refreshTutorialDemoGraphTtl, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
 
 /**
  * A live snapshot of everything the graph view is showing.
@@ -3254,6 +3254,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         if (cancelled) return;
         // The session sync may still be running; keep renewing once the connection is readable.
         let connection: TutorialConnection | null = null;
+        let renewals = 0;
         const renew = () => {
           if (tutorialSampleActivationRef.current !== tutorialActivationRef.current) return;
           const current = readTutorialConnection(false);
@@ -3262,6 +3263,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
           if (current.scope !== connection.scope || current.cid !== connection.cid) return;
           const ownership = readTutorialDemoOwnership(connection.scope, ownerId);
           if (ownership.names.length > 0) writeTutorialDemoOwnership(connection.scope, ownerId, ownership.names);
+          // Best effort and not tied to ownership: a missed renewal only lets abandoned graphs expire sooner.
+          if (ownership.names.length > 0 && renewals++ % TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY === 0) {
+            void refreshTutorialDemoGraphTtl(ownership.names, connection.cid);
+          }
         };
         renew();
         heartbeat = window.setInterval(() => {
@@ -3458,8 +3463,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       // The demo queries are internal setup, so silence the SSE parse detail and
       // report the failure once below.
       const loads = await Promise.allSettled([
-        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[0])}?query=${prepareArg(socialQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true }),
-        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[1])}?query=${prepareArg(socialTestQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true })
+        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[0])}?query=${prepareArg(socialQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS }),
+        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[1])}?query=${prepareArg(socialTestQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS })
       ]);
 
       const failedLoad = loads.find((load): load is PromiseRejectedResult => load.status === "rejected");

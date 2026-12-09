@@ -4,6 +4,8 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { renameGraph, validateBody } from "../../validate-body";
 import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../utils";
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
+import { expireTutorialDemoGraph } from "../tutorial-ttl";
+import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
 
@@ -14,13 +16,19 @@ async function streamQuery(
   query: string | null,
   timeout: number,
   isReadOnly: boolean,
+  ttl: number | null = null,
 ): Promise<Response> {
   return queryStream(request.signal, async () => {
     if (!query) throw new QueryInputError("Missing parameter query");
     if (Number.isNaN(timeout)) throw new QueryInputError("Invalid parameter timeout");
 
     const graph = client.selectGraph(graphId);
-    return runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
+    const result = await runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
+    if (ttl !== null && !isReadOnly) {
+      // Best effort: a user whose ACL lacks PEXPIRE can still run the tutorial, its graphs just do not expire on their own.
+      await expireTutorialDemoGraph(client, graphId, ttl).catch((error) => console.error("Could not set the tutorial graph expiry", error));
+    }
+    return result;
   }, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
@@ -90,7 +98,7 @@ export async function POST(
     try {
       if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
         const content = (await request.text()).trim();
-        const body = (content ? JSON.parse(content) : null) as { query?: unknown; timeout?: unknown } | null;
+        const body = (content ? JSON.parse(content) : null) as { query?: unknown; timeout?: unknown; ttl?: unknown } | null;
         if (body && typeof body === "object" && body.query !== undefined) {
           if (typeof body.query !== "string") {
             return NextResponse.json(
@@ -98,8 +106,15 @@ export async function POST(
               { status: 400, headers: getCorsHeaders(request) }
             );
           }
+          const ttl = body.ttl === undefined ? null : parseTutorialDemoGraphTtl(body.ttl);
+          if (body.ttl !== undefined && (ttl === null || !isTutorialDemoGraphName(graphId))) {
+            return NextResponse.json(
+              { message: "Invalid parameter ttl" },
+              { status: 400, headers: getCorsHeaders(request) }
+            );
+          }
           const timeout = Number(body.timeout ?? 0) * 1000;
-          return streamQuery(request, client, graphId, body.query, timeout, isReadOnly);
+          return streamQuery(request, client, graphId, body.query, timeout, isReadOnly, ttl);
         }
       }
 

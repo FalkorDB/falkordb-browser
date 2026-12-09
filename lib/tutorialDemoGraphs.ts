@@ -4,6 +4,13 @@
 export const DEMO_GRAPH_PREFIX = "tutorial-social-";
 export const TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX = "tutorialDemoGraphOwnership:";
 export const TUTORIAL_DEMO_OWNER_TTL_MS = 24 * 60 * 60 * 1000;
+// The demo graphs expire on the server unless an open tutorial keeps renewing them, so
+// graphs abandoned by a closed tab are removed even when no browser remembers them.
+export const TUTORIAL_DEMO_GRAPH_TTL_SECONDS = 30 * 60;
+// Renewed on every 5th ownership heartbeat (one per minute), well inside the expiry.
+export const TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY = 5;
+const TUTORIAL_DEMO_GRAPH_TTL_MIN_SECONDS = 60;
+const TUTORIAL_DEMO_GRAPH_TTL_MAX_SECONDS = 24 * 60 * 60;
 
 export type TutorialDemoOwnership = {
   scope: string;
@@ -16,6 +23,34 @@ export type TutorialDemoOwnership = {
 export function isTutorialDemoGraphName(name: unknown): name is string {
   const escapedPrefix = DEMO_GRAPH_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return typeof name === "string" && new RegExp(`^${escapedPrefix}(?:demo|test)-[a-zA-Z0-9-]+$`).test(name);
+}
+
+export function parseTutorialDemoGraphTtl(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value)
+    && value >= TUTORIAL_DEMO_GRAPH_TTL_MIN_SECONDS && value <= TUTORIAL_DEMO_GRAPH_TTL_MAX_SECONDS
+    ? value
+    : null;
+}
+
+// Renews the expiry of the given demo graphs on `cid`'s connection and returns the names
+// that could not be renewed (already expired, deleted, or the request failed).
+export async function refreshTutorialDemoGraphTtl(
+  names: string[],
+  cid: string | null,
+  request: typeof fetch = fetch,
+): Promise<string[]> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...(cid ? { "X-Connection-Id": cid } : {}) };
+  const body = JSON.stringify({ ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS });
+  const unique = [...new Set(names.filter(isTutorialDemoGraphName))];
+  const results = await Promise.all(unique.map(async name => {
+    try {
+      const response = await request(`/api/graph/${encodeURIComponent(name)}/expire`, { method: "POST", headers, body });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }));
+  return unique.filter((_, index) => !results[index]);
 }
 
 export function protectTutorialGraphRead(url: string, allowCreation = false): string {

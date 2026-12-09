@@ -552,6 +552,39 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin the demo graphs expire on the server unless the open tutorial keeps renewing them (#2387)", async () => {
+        test.setTimeout(60_000);
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "true");
+            // Only the 60s ownership heartbeat may be accelerated (see the heartbeat test above).
+            localStorage.setItem("refreshInterval", "30");
+            const nativeInterval = window.setInterval.bind(window);
+            window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) =>
+                nativeInterval(handler, timeout === 60_000 ? 200 : timeout, ...args)) as typeof window.setInterval;
+        });
+        const createdTtls = new Map<string, unknown>();
+        const renewed: string[] = [];
+        page.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (!pathname.startsWith("/api/graph/tutorial-social-")) return;
+            const name = decodeURIComponent(pathname.split("/")[3]);
+            if (pathname.endsWith("/expire")) {
+                expect(request.postDataJSON()).toEqual({ ttl: 1800 });
+                renewed.push(name);
+            } else if (request.method() === "POST" && getQueryRequestParam(request, "query")?.includes("CREATE")) {
+                createdTtls.set(name, request.postDataJSON().ttl);
+            }
+        });
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+        expect([...createdTtls.values()]).toEqual([1800, 1800]);
+        // Two renewal rounds for both graphs, so it is periodic and not a one-off after setup.
+        await expect.poll(() => renewed.length, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
+        expect(new Set(renewed)).toEqual(new Set(createdTtls.keys()));
+    });
+
     test("@admin graph styling track selects its demo graph", async () => {
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();

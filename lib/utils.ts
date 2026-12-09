@@ -388,7 +388,7 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
@@ -468,7 +468,7 @@ export async function getSSEGraphResult(
       fetch(requestUrl.toString(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, timeout: timeout ?? 0 }),
+        body: JSON.stringify({ query, timeout: timeout ?? 0, ...(options.ttl === undefined ? {} : { ttl: options.ttl }) }),
         signal,
         credentials: "same-origin",
       }).then(async (response) => {
