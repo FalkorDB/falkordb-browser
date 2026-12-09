@@ -20,6 +20,14 @@ export default class TutorialPanel extends GraphPage {
     return this.page.getByTestId("skipTutorial");
   }
 
+  get codeCopyButton(): Locator {
+    return this.page.getByRole("button", { name: "Copy", exact: true });
+  }
+
+  get stepHeading(): Locator {
+    return this.page.locator(".fixed.bg-background h3");
+  }
+
   async isTutorialVisible(): Promise<boolean> {
     return waitForElementToBeVisible(this.tutorialSpotlight);
   }
@@ -56,6 +64,26 @@ export default class TutorialPanel extends GraphPage {
     await this.page.mouse.click(10, 10);
   }
 
+  async temporarilyRemoveGraphSelector(): Promise<() => Promise<void>> {
+    await this.page.getByTestId("selectGraph").waitFor({ state: "attached" });
+    const saved = await this.page.evaluateHandle(() => {
+      const target = document.querySelector('[data-testid="selectGraph"]');
+      if (!target?.parentNode) throw new Error("Graph selector is unavailable");
+      const parent = target.parentNode;
+      const next = target.nextSibling;
+      target.remove();
+      return { target, parent, next };
+    });
+    return async () => {
+      await saved.evaluate(({ target, parent, next }) => parent.insertBefore(target, next));
+      await saved.dispose();
+    };
+  }
+
+  get nextStepButton(): Locator {
+    return this.page.getByTestId("tutorialNext");
+  }
+
   /**
    * Get the current tutorial step title text.
    */
@@ -72,6 +100,17 @@ export default class TutorialPanel extends GraphPage {
   async clickNextButton(): Promise<void> {
     const nextBtn = this.page.locator(".fixed.bg-background button").filter({ hasText: /^(Next|Finish)$/ });
     await interactWhenVisible(nextBtn, (el) => el.click(), "Tutorial Next/Finish");
+  }
+
+  async waitForTargetOverlay(): Promise<void> {
+    await this.page.locator('[data-tutorial-overlay="true"][style*="z-index: 51"]').waitFor({ state: "visible" });
+  }
+
+  async scrollTutorialCanvas(deltaY: number): Promise<void> {
+    const box = await this.canvasElement.boundingBox();
+    if (!box) throw new Error("Tutorial canvas has no bounding box");
+    await this.page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
+    await this.page.mouse.wheel(0, deltaY);
   }
 
   /**
@@ -196,6 +235,27 @@ export default class TutorialPanel extends GraphPage {
       await this.page.waitForTimeout(300);
     }
     throw new Error(`Timed out waiting for tutorial step: "${title}"`);
+  }
+
+  async selectTrack(index: number): Promise<void> {
+    await this.page.getByTestId(`track-${index}`).click();
+  }
+
+  async renderedRelationships(): Promise<string[]> {
+    return this.page.evaluate(() => {
+      const readGraph: unknown = Reflect.get(window, "graph");
+      if (typeof readGraph !== "function") return [];
+      const graph: unknown = readGraph();
+      if (!graph || typeof graph !== "object") return [];
+      const links: unknown = "links" in graph ? graph.links
+        : "elements" in graph && graph.elements && typeof graph.elements === "object" && "links" in graph.elements
+          ? graph.elements.links : undefined;
+      if (!Array.isArray(links)) return [];
+      const relationships = links.flatMap((link: unknown) =>
+        link && typeof link === "object" && "relationship" in link && typeof link.relationship === "string"
+          ? [link.relationship] : []);
+      return [...new Set(relationships)].sort();
+    });
   }
 
   /**

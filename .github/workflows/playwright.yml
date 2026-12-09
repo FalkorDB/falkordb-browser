@@ -223,6 +223,28 @@ jobs:
         run: |
           node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6379
           node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6380
+      - name: Start ACL persistence fixture
+        run: |
+          acl_dir="$RUNNER_TEMP/falkordb-reauth-acl"
+          mkdir -p "$acl_dir"
+          cp e2e/fixtures/acl-users.acl "$acl_dir/users.acl"
+          chmod 777 "$acl_dir"
+          cat > "$acl_dir/redis.conf" <<'EOF'
+          protected-mode no
+          aclfile /var/lib/falkordb/data/users.acl
+          EOF
+          docker run --detach --rm --name falkordb-reauth-acl --publish 6381:6379 \
+            --volume "$acl_dir:/var/lib/falkordb/data" \
+            --env REDIS_ARGS="/var/lib/falkordb/data/redis.conf" \
+            falkordb/falkordb:v4.18.10
+          timeout 60s bash -c 'until echo PING | nc -w 2 localhost 6381 | grep -q PONG; do sleep 1; done'
+          aclfile="$(docker exec falkordb-reauth-acl redis-cli --raw CONFIG GET aclfile | tail -n 1)"
+          if [ "$aclfile" != "/var/lib/falkordb/data/users.acl" ]; then
+            echo "::error::ACL persistence fixture loaded unexpected aclfile: $aclfile"
+            docker logs falkordb-reauth-acl
+            exit 1
+          fi
+          echo "ACL persistence fixture (port 6381) is ready"
       - name: Run Playwright tests (shard ${{ matrix.shard }} of 6)
         env:
           OPENAI_TOKEN: ${{ secrets.OPENAI_TOKEN }}
@@ -249,29 +271,56 @@ jobs:
           # 3 parallel workers exceed the default 200 req/min per API path.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
+          status=0
           npx playwright test \
             --grep-invert "@tls|@cluster" \
             --project="[Admin] Chromium" \
             --project="[Read-Write] - Chromium" \
             --project="[Read-Only] - Chromium" \
-            --project="[Admin: Settings - Chromium]" \
             --project="[Admin: Mobile] Chromium" \
             --shard=${{ matrix.shard }}/6 \
             --workers=3 \
-            --reporter=dot,list,html
+            --reporter=dot,list,html || status=$?
+          # The settings specs set server-wide graph config (RESULTSET_SIZE 0,
+          # 1 ms timeouts) on the shared database, which empties or times out
+          # any query another project runs meanwhile. Run them only afterwards,
+          # with their own results and report folders so neither run wipes the other's.
+          # --no-deps reuses the auth files the first run's setup project wrote.
+          # Their serial groups leave some shards with no settings test, hence
+          # --pass-with-no-tests; the listing check fails the job if the
+          # project selects no test at all.
+          if ! npx playwright test --list --no-deps \
+            --grep-invert "@tls|@cluster" \
+            --project="[Admin: Settings - Chromium]" | grep -Eq '^Total: [1-9][0-9]* tests? in'; then
+            echo "::error::The [Admin: Settings - Chromium] project selects no tests"
+            status=1
+          fi
+          PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/settings \
+            npx playwright test \
+            --grep-invert "@tls|@cluster" \
+            --project="[Admin: Settings - Chromium]" \
+            --no-deps \
+            --shard=${{ matrix.shard }}/6 \
+            --workers=3 \
+            --output=test-results/settings \
+            --pass-with-no-tests \
+            --reporter=dot,list,html || status=$?
+          exit $status
+      - name: Stop ACL persistence fixture
+        if: always()
+        run: |
+          if docker container inspect falkordb-reauth-acl >/dev/null 2>&1; then
+            docker rm --force falkordb-reauth-acl
+          else
+            echo "ACL persistence fixture was already removed"
+          fi
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -397,20 +446,14 @@ jobs:
           export PAT_FALKORDB_USERNAME=default
           export PAT_FALKORDB_GRAPH_NAME=token_management
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --project="[Stateless] - Chromium" --workers=1 --reporter=dot,list,html
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -546,6 +589,15 @@ jobs:
           # TLS tests and the client-certificate one.
           tls-auth-clients optional
           EOF
+          cat > redis-mtls.conf << 'EOF'
+          protected-mode no
+          tls-port 6379
+          port 0
+          tls-cert-file /var/lib/falkordb/tls/redis.crt
+          tls-key-file /var/lib/falkordb/tls/redis.key
+          tls-ca-cert-file /var/lib/falkordb/tls/ca.crt
+          tls-auth-clients yes
+          EOF
       - name: Start FalkorDB with TLS
         run: |
           echo "Starting FalkorDB with TLS configuration..."
@@ -555,7 +607,14 @@ jobs:
             -v $(pwd)/tls:/var/lib/falkordb/tls \
             ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
           echo "Container started with ID: $(docker ps -q -f name=falkordb-tls)"
-      - name: Wait for FalkorDB TLS to be ready
+      - name: Start FalkorDB with mutual TLS
+        run: |
+          docker run -d --name falkordb-mtls -p 6381:6379 \
+            -v $(pwd)/redis-mtls.conf:/var/lib/falkordb/data/redis.conf \
+            -e REDIS_ARGS="/var/lib/falkordb/data/redis.conf" \
+            -v $(pwd)/tls:/var/lib/falkordb/tls \
+            ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
+      - name: Wait for FalkorDB TLS and mutual TLS to be ready
         run: |
           if timeout 60 bash -c '
             until docker exec falkordb-tls redis-cli --tls \
@@ -581,34 +640,62 @@ jobs:
             openssl x509 -in tls/redis.crt -text -noout | head -10 || echo "Invalid certificate"
             exit 1
           fi
+          echo "Checking mutual TLS container status:"
+          docker ps -a --filter name=falkordb-mtls
+          if ! docker ps --filter name=falkordb-mtls --filter status=running | grep -q falkordb-mtls; then
+            echo "Mutual TLS container failed to start or exited"
+            docker logs falkordb-mtls 2>&1 || true
+            exit 1
+          fi
+          if ! timeout 60s bash -c '
+            until docker exec falkordb-mtls redis-cli --tls \
+              --cacert /var/lib/falkordb/tls/ca.crt \
+              --cert /var/lib/falkordb/tls/client.crt \
+              --key /var/lib/falkordb/tls/client.key \
+              ping 2>/dev/null | grep -q PONG; do sleep 1; done
+          '; then
+            echo "Mutual TLS FalkorDB did not respond to a client-certificate PING"
+            docker logs falkordb-mtls 2>&1 || true
+            docker exec falkordb-mtls redis-cli --tls \
+              --cacert /var/lib/falkordb/tls/ca.crt \
+              --cert /var/lib/falkordb/tls/client.crt \
+              --key /var/lib/falkordb/tls/client.key ping || true
+            exit 1
+          fi
+          if ! timeout 60s bash -c 'until (echo > /dev/tcp/127.0.0.1/6381) >/dev/null 2>&1; do sleep 1; done'; then
+            echo "Mutual TLS FalkorDB host port is unavailable"
+            docker ps -a --filter name=falkordb-mtls
+            docker logs falkordb-mtls 2>&1 || true
+            exit 1
+          fi
       - name: Run TLS tests
         env:
           SKIP_SERVER_IDENTITY_CHECK: "true"
           FALKORDB_LINE: ${{ matrix.falkordb }}
+          E2E_AUTH_SERVER_LOG: nextjs.log
         run: |
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --workers=1 --reporter=dot,list,html --project="[TLS - Chromium]" --project="[TLS - Firefox]"
       - name: Cleanup TLS certificates
         if: always()
         run: |
           rm -rf tls/
-          rm -f redis.conf
+          rm -f redis.conf redis-mtls.conf
       - name: Stop FalkorDB TLS container
         if: always()
         run: docker stop falkordb-tls || true
+      - name: Stop FalkorDB mutual TLS container
+        if: always()
+        run: |
+          docker stop falkordb-mtls || true
+          docker rm falkordb-mtls || true
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -741,7 +828,8 @@ jobs:
           # default 200 req/min on /api/auth/session; a 429 there signs the page out.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --grep "@cluster" --workers=4 --reporter=dot,list,html
       - name: Cleanup cluster
@@ -755,14 +843,7 @@ jobs:
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -862,6 +943,7 @@ jobs:
           push: false
           load: true
           tags: falkordb-browser:smoke
+          no-cache-filters: base,runner
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Start FalkorDB core container
@@ -905,6 +987,7 @@ jobs:
           push: false
           load: true
           tags: falkordb-browser:coverage
+          no-cache-filters: base,runner
           cache-from: type=gha
       - name: Start coverage-only browser container
         id: docker-coverage

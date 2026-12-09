@@ -700,6 +700,60 @@ const swaggerSpec = {
         }
       }
     },
+    "/api/upload": {
+      post: {
+        tags: ["Graph"],
+        summary: "Stage a file for upload",
+        description: "Stages one file for the authenticated user. Non-dump files are limited to 5 MiB; dump restore is currently disabled.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "multipart/form-data": {
+              schema: {
+                type: "object",
+                required: ["file"],
+                properties: { file: { type: "string", format: "binary" } },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "File staged successfully",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["id", "path", "status"],
+                  properties: {
+                    id: { type: "string" },
+                    path: { type: "string" },
+                    status: { type: "integer", example: 200 },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid multipart request or file" },
+          "401": { description: "Authentication failed" },
+          "403": { description: "Read-only access or dump restore disabled" },
+          "413": {
+            description: "File exceeds the upload size limit",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["error"],
+                  properties: { error: { type: "string", example: "File is too large." } },
+                },
+              },
+            },
+          },
+          "500": { description: "Failed to store or validate the upload" },
+        },
+      },
+    },
     "/api/graph": {
       get: {
         tags: ["Graph"],
@@ -1200,7 +1254,7 @@ const swaggerSpec = {
       get: {
         tags: ["Graph"],
         summary: "Get graph element counts",
-        description: "Get the count of nodes and relationships in a graph",
+        description: "Get the count of nodes and relationships in a graph as Server-Sent Events. The counts always run read-only, so a missing graph yields an `error` event instead of being created",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -3092,7 +3146,7 @@ const swaggerSpec = {
                   },
                   password: {
                     type: "string",
-                    description: "New password for the user (optional, omit to keep current password). Must be at least 8 characters with uppercase, lowercase, digit, and special character."
+                    description: "New password for the user (optional, omit to keep current password). Must be at least 8 characters with uppercase, lowercase, digit, and special character. The literal \"undefined\" is rejected as a missing-credential sentinel."
                   }
                 },
                 required: ["role"]
@@ -3103,16 +3157,62 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "User updated successfully",
+            headers: {
+              "Set-Cookie": {
+                schema: { type: "string" },
+                description: "Set for a browser session with an active connection after its own password is changed. PAT self-updates may not set this five-minute HttpOnly handoff cookie."
+              }
+            },
             content: {
               "application/json": {
                 schema: {
-                  type: "object",
-                  properties: {
-                    message: {
-                      type: "string",
-                      example: "User role updated"
+                  oneOf: [
+                    {
+                      type: "object",
+                      properties: {
+                        message: {
+                          type: "string",
+                          example: "User role updated"
+                        },
+                        requiresReauthentication: { type: "boolean", enum: [false] }
+                      },
+                      required: ["message", "requiresReauthentication"],
+                      additionalProperties: false
+                    },
+                    {
+                      type: "object",
+                      properties: {
+                        message: {
+                          type: "string",
+                          example: "User role updated"
+                        },
+                        requiresReauthentication: { type: "boolean", enum: [true] },
+                        aclSaveStatus: {
+                          type: "string",
+                          enum: ["saved", "failed", "unknown"],
+                          description: "When reauthentication is required, reports the ACL SAVE result: saved on success, failed on a database error reply, or unknown when the outcome could not be confirmed and the server may have completed the save"
+                        },
+                        reauthenticationConnection: {
+                          type: "object",
+                          description: "When reauthentication is required, the database connection to use for the next sign-in. TLS material is retained server-side in a short-lived HttpOnly handoff; the user must enter the new password.",
+                          required: ["host", "port", "username", "tls"],
+                          properties: {
+                            host: { type: "string" },
+                            port: { type: "integer" },
+                            username: { type: "string" },
+                            tls: { type: "boolean" }
+                          }
+                        }
+                      },
+                      required: [
+                        "message",
+                        "requiresReauthentication",
+                        "aclSaveStatus",
+                        "reauthenticationConnection"
+                      ],
+                      additionalProperties: false
                     }
-                  }
+                  ]
                 }
               }
             }

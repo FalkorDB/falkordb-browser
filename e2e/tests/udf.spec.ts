@@ -185,4 +185,143 @@ test.describe("UDF page", () => {
     await expect(udfPage.errorToastDetails).toHaveText(message);
     expect(await apiCall.listUdfs()).not.toContain(name);
   });
+
+  test("@admin a dropped file names the library after itself", async () => {
+    const name = newLibraryName();
+    const code = libraryCode(name, ["fromFile"]);
+    const udfPage = await browser.createNewPage(UdfPage);
+    await udfPage.openUdfPage();
+
+    await udfPage.chooseLibraryFile(`${name}.js`, code);
+    await expect(udfPage.nameInput).toHaveValue(name);
+    await udfPage.clickLoadButton();
+
+    await expect(udfPage.loadDialog).toBeHidden();
+    await expect(udfPage.successToast).toContainText("UDF loaded successfully");
+    await expect.poll(() => udfPage.getLibraryNames()).toContain(name);
+    await expect.poll(() => udfPage.getFunctionNames()).toEqual(["fromFile"]);
+    expect(await apiCall.listUdfs()).toContain(name);
+  });
+
+  test("@admin deleting the shown library removes it and clears the editor", async () => {
+    const shown = newLibraryName();
+    const other = newLibraryName();
+    const shownCode = libraryCode(shown, ["alphaOne"]);
+    await apiCall.loadUdf(shown, shownCode);
+    await apiCall.loadUdf(other, libraryCode(other, ["betaOne"]));
+    const udfPage = await browser.createNewPage(UdfPage);
+    await udfPage.openUdfPage();
+    await udfPage.selectLibrary(shown);
+    await expectEditorShows(udfPage, shownCode);
+
+    await udfPage.openDeleteDialog(shown);
+    await expect(udfPage.deleteButton).toHaveText(`Delete ${shown}`);
+    await udfPage.confirmDelete();
+
+    await expect(udfPage.successToast).toContainText(`UDF deleted successfully (${shown})`);
+    await expect(udfPage.loadDialog).toBeHidden();
+    await expect.poll(() => udfPage.getLibraryNames()).not.toContain(shown);
+    expect(await udfPage.getLibraryNames()).toContain(other);
+    await expect.poll(() => udfPage.getEditorText()).toContain("Select a Library to view its code");
+    expect(await udfPage.getFunctionNames()).toEqual([]);
+    expect(await apiCall.listUdfs()).not.toContain(shown);
+  });
+
+  test("@admin a rejected delete keeps the library, and retrying deletes it", async () => {
+    const shown = newLibraryName();
+    const target = newLibraryName();
+    const shownCode = libraryCode(shown, ["alphaOne"]);
+    await apiCall.loadUdf(shown, shownCode);
+    await apiCall.loadUdf(target, libraryCode(target, ["betaOne"]));
+    const udfPage = await browser.createNewPage(UdfPage);
+    const page = await browser.getPage();
+    await udfPage.openUdfPage();
+    await udfPage.selectLibrary(shown);
+    await expectEditorShows(udfPage, shownCode);
+
+    // Only the first DELETE is refused; the retry reaches the server.
+    let rejected = 0;
+    await page.route(`**/api/udf/${target}`, (route) => {
+      if (route.request().method() !== "DELETE" || rejected > 0) return route.fallback();
+      rejected += 1;
+      return route.fulfill({ status: 400, json: { message: "refused" } });
+    });
+    await udfPage.openDeleteDialog(target);
+    await udfPage.confirmDelete();
+
+    await expect(udfPage.errorToast).toContainText("Failed to delete UDF");
+    await expect(udfPage.deleteButton).toHaveText(`Delete ${target}`);
+    await expect(udfPage.deleteButton).toBeEnabled();
+    expect(await udfPage.getLibraryNames()).toContain(target);
+    expect(await apiCall.listUdfs()).toContain(target);
+
+    await udfPage.confirmDelete();
+
+    await expect(udfPage.successToast).toContainText(`UDF deleted successfully (${target})`);
+    await expect(udfPage.loadDialog).toBeHidden();
+    await expect.poll(() => udfPage.getLibraryNames()).not.toContain(target);
+    expect(rejected).toBe(1);
+    expect(await apiCall.listUdfs()).not.toContain(target);
+    // Another library was deleted, so the shown one stays on screen.
+    await expectEditorShows(udfPage, shownCode);
+    expect(await udfPage.getFunctionNames()).toEqual(["alphaOne"]);
+  });
+
+  test("@admin flush reports a refusal, and clears the panel once it succeeds", async () => {
+    const name = newLibraryName();
+    const code = libraryCode(name, ["alphaOne"]);
+    await apiCall.loadUdf(name, code);
+    const udfPage = await browser.createNewPage(UdfPage);
+    const page = await browser.getPage();
+    await udfPage.openUdfPage();
+    await udfPage.selectLibrary(name);
+    await expectEditorShows(udfPage, code);
+
+    // A real flush deletes every library on the server, including those of tests
+    // running in parallel, so both answers are stubbed: first a refusal, then success.
+    let flushes = 0;
+    await page.route("**/api/udf", (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      flushes += 1;
+      return route.fulfill(flushes === 1 ? { status: 400, json: { message: "refused" } } : { status: 200, json: {} });
+    });
+    await udfPage.openFlushDialog();
+    await udfPage.confirmFlush();
+
+    await expect(udfPage.errorToast).toContainText("Failed to flush UDFs");
+    await expect(udfPage.flushButton).toBeEnabled();
+    expect(await udfPage.getLibraryNames()).toContain(name);
+    await expectEditorShows(udfPage, code);
+
+    await udfPage.confirmFlush();
+
+    await expect(udfPage.successToast).toContainText("UDFs flushed successfully");
+    await expect(udfPage.loadDialog).toBeHidden();
+    await expect.poll(() => udfPage.getLibraryNames()).toEqual([]);
+    await expect.poll(() => udfPage.getEditorText()).toContain("Select a Library to view its code");
+    expect(flushes).toBe(2);
+  });
+
+  test("@admin a library that cannot be reached reports it and keeps the shown one", async () => {
+    const shown = newLibraryName();
+    const unreachable = newLibraryName();
+    const shownCode = libraryCode(shown, ["alphaOne"]);
+    await apiCall.loadUdf(shown, shownCode);
+    await apiCall.loadUdf(unreachable, libraryCode(unreachable, ["betaOne"]));
+    const udfPage = await browser.createNewPage(UdfPage);
+    const page = await browser.getPage();
+    await udfPage.openUdfPage();
+    await udfPage.selectLibrary(shown);
+    await expectEditorShows(udfPage, shownCode);
+
+    await page.route(`**/api/udf/${unreachable}`, (route) =>
+      (route.request().method() === "GET" ? route.abort("connectionreset") : route.fallback()));
+    await udfPage.expandLibrary(unreachable);
+
+    await expect(udfPage.errorToast).toContainText(`Failed to load the library ${unreachable}`);
+    // The panel opens the library the editor still shows again.
+    await expect.poll(() => udfPage.getFunctionNames()).toEqual(["alphaOne"]);
+    await expectEditorShows(udfPage, shownCode);
+    expect(await udfPage.getEditorText()).not.toContain(unreachable);
+  });
 });
