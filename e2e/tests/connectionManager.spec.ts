@@ -427,6 +427,53 @@ test.describe("Connection Manager Tests: own session", () => {
       expect(await session.json()).toMatchObject({ activeConnectionId: secondaryId, user: { role: user.ReadWrite } });
     });
 
+    test(`@admin A stale removal confirmation cannot sign out a changed connection list`, async ({ page }) => {
+      await manager.openDropdown();
+      const removedFromListId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      if (!removedFromListId) throw new Error("Expected the connection ID");
+      await manager.requestRemoval(READ_WRITE_USERNAME);
+      await expect(manager.logoutDialog).toBeVisible();
+      let deletes = 0;
+      let signOuts = 0;
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === "DELETE" && path.startsWith("/api/connections/")) deletes += 1;
+        if (path === "/api/auth/signout") signOuts += 1;
+      });
+      await page.route("**/api/auth/session", async route => {
+        const response = await route.fetch();
+        if (!response.ok()) throw new Error(`Session request returned HTTP ${response.status()}`);
+        const session: { user?: { id?: string } } = await response.json();
+        if (!session.user?.id) throw new Error("Expected an authenticated session identity");
+        session.user.id = `${session.user.id}-changed`;
+        return route.fulfill({ response, json: session });
+      });
+      await page.route("**/api/connections", async route => {
+        if (route.request().method() !== "GET") return route.continue();
+        const response = await route.fetch();
+        if (!response.ok()) throw new Error(`Connection list returned HTTP ${response.status()}`);
+        const body: { connections: { id: string }[] } = await response.json();
+        body.connections = body.connections.filter(connection => connection.id !== removedFromListId);
+        return route.fulfill({ response, json: body });
+      });
+      const update = manager.waitForSessionUpdate();
+      await page.evaluate(() => {
+        const channel = new BroadcastChannel("next-auth");
+        channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+        channel.close();
+      });
+      expect((await update).ok()).toBe(true);
+      await expect(manager.trigger).toBeEnabled();
+      await manager.confirmRemoval();
+      await expect(manager.errorToast("Connection list changed")).toBeVisible();
+      await expect(manager.logoutDialog).toBeHidden();
+      expect(deletes).toBe(0);
+      expect(signOuts).toBe(0);
+      const remaining = await page.request.get(new URL("/api/connections", page.url()).href);
+      expect(remaining.ok()).toBe(true);
+      expect((await remaining.json()).connections).toHaveLength(2);
+    });
+
     test(`@admin A failed replacement after active removal can be selected again`, async ({ page }) => {
       await manager.openDropdown();
       const primaryId = await manager.getConnectionId(ADMIN_USERNAME);

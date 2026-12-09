@@ -1,10 +1,18 @@
-import { expect, type Request } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 import { test } from "../infra/coverage";
 import { initializeLocalStorage } from "../infra/utils";
 import GraphPage from "../logic/POM/graphPage";
 import NavBarComponent from "../logic/POM/headerComponent";
 import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent";
 import urls from "../config/urls.json";
+
+async function refreshSession(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("next-auth");
+    channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+    channel.close();
+  });
+}
 
 test("@admin failed connection discovery requires an explicit retry and preserves the session", async ({ page }) => {
   await page.addInitScript(initializeLocalStorage());
@@ -87,19 +95,11 @@ test("@admin changing session identity clears stale connections and ignores an o
   try {
     changeIdentity = true;
     holdDiscovery = true;
-    await page.evaluate(() => {
-      const channel = new BroadcastChannel("next-auth");
-      channel.postMessage({ event: "session", data: { trigger: "getSession" } });
-      channel.close();
-    });
+    await refreshSession(page);
     const staleRequest = await staleDiscovery.promise;
     await expect(connections.trigger).toBeDisabled();
     const update = connections.waitForSessionUpdate();
-    await page.evaluate(() => {
-      const channel = new BroadcastChannel("next-auth");
-      channel.postMessage({ event: "session", data: { trigger: "getSession" } });
-      channel.close();
-    });
+    await refreshSession(page);
     expect((await update).ok()).toBe(true);
     await connections.openDropdown();
     await expect(connections.connectionItems.first()).toBeVisible();
@@ -113,6 +113,52 @@ test("@admin changing session identity clears stale connections and ignores an o
     expect(signOuts).toBe(0);
   } finally {
     discoveryGate.resolve();
+  }
+});
+
+test("@admin a new session waits for an earlier connection update before discovery", async ({ page }) => {
+  await page.addInitScript(initializeLocalStorage());
+  const connections = new ConnectionManagerComponent(page);
+  const firstUpdate = Promise.withResolvers<void>();
+  const updateGate = Promise.withResolvers<void>();
+  let useNewIdentity = false;
+  let newIdentity: string | null = null;
+  let updates = 0;
+  await page.route("**/api/auth/session", async route => {
+    const method = route.request().method();
+    if (method === "GET" && !useNewIdentity) return route.continue();
+    if (method === "POST") {
+      updates += 1;
+      if (updates === 1) {
+        firstUpdate.resolve();
+        await updateGate.promise;
+      }
+    } else if (method !== "GET") {
+      return route.continue();
+    }
+    const response = await route.fetch();
+    if (!response.ok()) throw new Error(`Session request returned HTTP ${response.status()}`);
+    const session: { user?: { id?: string } } = await response.json();
+    if (!session.user?.id) throw new Error("Expected an authenticated session identity");
+    newIdentity ??= `${session.user.id}-changed`;
+    session.user.id = newIdentity;
+    return route.fulfill({ response, json: session });
+  });
+
+  try {
+    await page.goto(urls.graphUrl);
+    await firstUpdate.promise;
+    useNewIdentity = true;
+    await refreshSession(page);
+    await expect(connections.waitingForConnectionUpdate).toBeVisible();
+    expect(updates).toBe(1);
+    updateGate.resolve();
+    await expect(connections.waitingForConnectionUpdate).toBeHidden();
+    await connections.openDropdown();
+    await expect(connections.connectionItems.first()).toBeVisible();
+    expect(updates).toBe(2);
+  } finally {
+    updateGate.resolve();
   }
 });
 
@@ -170,11 +216,7 @@ test("@admin session refresh during discovery preserves the graph list without o
     const refreshedSession = page.waitForResponse(response =>
       new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "GET",
     );
-    await page.evaluate(() => {
-      const channel = new BroadcastChannel("next-auth");
-      channel.postMessage({ event: "session", data: { trigger: "getSession" } });
-      channel.close();
-    });
+    await refreshSession(page);
     expect((await refreshedSession).ok()).toBe(true);
     releaseGraphs();
     await expect(graph.graphPage).toHaveAttribute("data-graph-names-ready", "true");

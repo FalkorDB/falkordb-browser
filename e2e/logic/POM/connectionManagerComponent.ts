@@ -19,6 +19,10 @@ export default class ConnectionManagerComponent extends BasePage {
         return this.dropdownContent.getByTestId("retry-connection-discovery");
     }
 
+    public get waitingForConnectionUpdate(): Locator {
+        return this.page.getByRole("status").filter({ hasText: "Waiting for a connection update." });
+    }
+
     private get addDialogUsername(): Locator {
         return this.addDialog.locator("#Username");
     }
