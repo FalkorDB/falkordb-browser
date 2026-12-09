@@ -8,7 +8,7 @@ import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, 
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import { createConnectionList, createConnectionMutationCoordinator, createConnectionSelector, createConnectionSwitchGate, createConnectionUpdateCoordinator } from "@/lib/connection-switch";
-import { areGraphTabsReady, captureGraphSessionOwner, createConnectionGraphOwner, createConnectionGraphReadGate, createDiscoveryCoordinator, isCurrentConnectionSession, isCurrentDiscoveryCycle, pinDiscoveryConnection, requestDiscoveryRetry, shouldReleaseConnectionSwitchAfterGraphReset, shouldShowConnectionUpdateWait, shouldStartDiscovery, waitForCurrentConnectionUpdate, type DiscoveryPinOwner, type DiscoveryPinRecovery } from "@/lib/active-connection";
+import { areGraphTabsReady, captureGraphSessionOwner, createConnectionGraphOwner, createConnectionGraphReadGate, createDiscoveryCoordinator, isCurrentConnectionSession, isCurrentDiscoveryCycle, pinDiscoveryConnection, requestDiscoveryRetry, shouldReleaseConnectionSwitchAfterGraphReset, shouldReuseBootstrapGraphList, shouldShowConnectionUpdateWait, shouldStartDiscovery, waitForCurrentConnectionUpdate, type DiscoveryPinOwner, type DiscoveryPinRecovery } from "@/lib/active-connection";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -720,6 +720,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // querySeq / optionsSeq: the newest query / newest graph-list refresh wins.
   const querySeqRef = useRef(0);
   const optionsSeqRef = useRef(0);
+  const pendingGraphListRef = useRef<(() => boolean) | null>(null);
+  const bootstrapGraphListRef = useRef<{ id: string; epoch: number; isCurrent: () => boolean } | null>(null);
   // loadingOwnerRef: the querySeq that currently owns the isQueryLoading spinner.
   const loadingOwnerRef = useRef<number | null>(null);
   // Connection-switch gate. `pendingSwitches` counts in-flight switches (graph ops
@@ -3030,37 +3032,42 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // securedFetch rejects on a network error and `json()` on a non-JSON body;
     // treat both like a failed refresh so readiness still arrives and the
     // graph page is never left locked.
-    const res = await fetchOptions(
-      gToast, gInd, indicator, cid,
-      () => isSessionOwnerCurrent() && getConnectionEpoch() === epoch && graphReadGate.isCurrent(graphRead),
-    ).catch((error: unknown) => {
-      console.error("Failed to fetch graphs:", error);
-      gToast({ title: "Error", description: "Failed to fetch graphs", variant: "destructive" });
-      return null;
-    });
+    pendingGraphListRef.current = isCurrent;
+    try {
+      const res = await fetchOptions(
+        gToast, gInd, indicator, cid,
+        () => isSessionOwnerCurrent() && getConnectionEpoch() === epoch && graphReadGate.isCurrent(graphRead),
+      ).catch((error: unknown) => {
+        console.error("Failed to fetch graphs:", error);
+        gToast({ title: "Error", description: "Failed to fetch graphs", variant: "destructive" });
+        return null;
+      });
 
-    // GRAPH.LIST omits offloaded graphs and the selector merges the stubs back
-    // in, so settle the stubs first: publishing the list on its own would take
-    // a newly offloaded graph out of the merged list until they land. The probe
-    // is pinned to the connection this list was read for, so the two can never
-    // describe different servers.
-    if (!isCurrent()) return;
-    if (res) await refreshOffloadedGraphs(cid);
+      // GRAPH.LIST omits offloaded graphs and the selector merges the stubs back
+      // in, so settle the stubs first: publishing the list on its own would take
+      // a newly offloaded graph out of the merged list until they land. The probe
+      // is pinned to the connection this list was read for, so the two can never
+      // describe different servers.
+      if (!isCurrent()) return;
+      if (res) await refreshOffloadedGraphs(cid);
 
-    // The list is connection-scoped: apply only if this is still the newest
-    // refresh for the same connection (a later switch/refresh owns it otherwise).
-    if (!isCurrent()) return;
-    if (res) {
-      setGraphNames(res.opts);
-      setGraphNamesUnknown(false);
-    } else if (options?.clear) {
-      setGraphNames([]);
-      setGraphNamesUnknown(true);
+      // The list is connection-scoped: apply only if this is still the newest
+      // refresh for the same connection (a later switch/refresh owns it otherwise).
+      if (!isCurrent()) return;
+      if (res) {
+        setGraphNames(res.opts);
+        setGraphNamesUnknown(false);
+      } else if (options?.clear) {
+        setGraphNames([]);
+        setGraphNamesUnknown(true);
+      }
+      graphNamesPublishedRef.current = true;
+      setGraphNamesLoaded(true);
+      // Auto-select is graph-scoped: only apply if the graph context is unchanged.
+      if (res?.autoSelect && contextGenRef.current === ctx && isCurrent()) handleSetGraphName(res.autoSelect);
+    } finally {
+      if (pendingGraphListRef.current === isCurrent) pendingGraphListRef.current = null;
     }
-    graphNamesPublishedRef.current = true;
-    setGraphNamesLoaded(true);
-    // Auto-select is graph-scoped: only apply if the graph context is unchanged.
-    if (res?.autoSelect && contextGenRef.current === ctx && isCurrent()) handleSetGraphName(res.autoSelect);
   }, [toast, setIndicator, indicator, tutorialOpen, tutorialRecoveryReady, handleSetGraphName, refreshOffloadedGraphs, graphReadGate, captureGraphReadSessionOwner]);
 
   // A stored tab may name a graph that has since been dropped. Rather than
@@ -3108,7 +3115,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const resetGraph = graphConnectionOwner.transition(activeConnectionId, clearUnpinned);
     const bootstrap = sameConnectionBootstrapRef.current;
     sameConnectionBootstrapRef.current = null;
-    if (!resetGraph && prev === null && activeConnectionId === bootstrap?.id && getConnectionEpoch() === bootstrap.epoch) return;
+    if (!resetGraph && prev === null && activeConnectionId === bootstrap?.id && getConnectionEpoch() === bootstrap.epoch) {
+      const pending = pendingGraphListRef.current;
+      bootstrapGraphListRef.current = pending && pending() ? { ...bootstrap, isCurrent: pending } : null;
+      return;
+    }
+    bootstrapGraphListRef.current = null;
     setGraphNamesLoaded(false);
     graphNamesLoadedRef.current = false;
     graphNamesPublishedRef.current = false;
@@ -3157,8 +3169,14 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // no "already fetched" flag can consume a fetch that never started.
   useEffect(() => {
     if (status !== "authenticated") return;
+    const bootstrap = bootstrapGraphListRef.current;
+    if (shouldReuseBootstrapGraphList(
+      bootstrap, activeConnectionId, getConnectionEpoch(), pendingGraphListRef.current,
+      indicator === "online" && !tutorialOpen && tutorialRecoveryReady,
+    )) return;
+    bootstrapGraphListRef.current = null;
     handleFetchOptions({ clear: !graphNamesPublishedRef.current });
-  }, [activeConnectionId, handleFetchOptions, status]);
+  }, [activeConnectionId, handleFetchOptions, indicator, status, tutorialOpen, tutorialRecoveryReady]);
 
   const handleCloseTutorial = () => {
     setTutorialOpen(false);

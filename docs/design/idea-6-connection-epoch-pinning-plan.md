@@ -240,7 +240,9 @@ restored tabs and the editor wait on it.
 
 The reset effect skips the **same‑connection bootstrap** (`null → A` where discovery confirmed the
 session's existing connection, recorded in `sameConnectionBootstrapRef` with the epoch): the loaded list
-and restored tabs are kept, and a later epoch bump invalidates the record. When discovery instead adopts a
+and restored tabs are kept, and a later epoch bump invalidates the record. A still-current list request
+started before that bootstrap is reused across session refreshes instead of being superseded by a duplicate;
+if it is absent or loses ownership, the normal fetch runs. When discovery instead adopts a
 different connection, `pinAndSync` bumps `contextGen` and supersedes in-flight graph lists
 (`supersedeGraphLists`) first: `null → B` bumps no epoch, so a tab query restored, or a graph list read,
 under the session's connection would otherwise commit into B's state.

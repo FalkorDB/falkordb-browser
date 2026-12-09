@@ -107,6 +107,17 @@ export function displayedActiveConnection<T extends { id: string }>(
   return connections.find(connection => connection.id === effectiveId) ?? connections[0] ?? null;
 }
 
+export function shouldReuseBootstrapGraphList(
+  bootstrap: { id: string; epoch: number; isCurrent: () => boolean } | null,
+  activeId: string | null,
+  epoch: number,
+  pending: (() => boolean) | null,
+  ready: boolean,
+): boolean {
+  return bootstrap !== null && bootstrap.id === activeId && bootstrap.epoch === epoch
+    && pending === bootstrap.isCurrent && bootstrap.isCurrent() && ready;
+}
+
 export function createConnectionGraphReadGate() {
   let blocked = false;
   let revision = 0;

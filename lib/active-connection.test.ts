@@ -15,6 +15,22 @@ test("the connection menu does not mark a replacement active while removal block
   assert.equal(resolve([], null, null, 1), null);
 });
 
+test("a same-connection bootstrap reuses only its still-current pending graph list", () => {
+  const reuse = Reflect.get(activeConnection, "shouldReuseBootstrapGraphList");
+  assert.equal(typeof reuse, "function");
+  let current = true;
+  const isCurrent = () => current;
+  const bootstrap = { id: "a", epoch: 1, isCurrent };
+  assert.equal(reuse(null, "a", 1, isCurrent, true), false);
+  assert.equal(reuse(bootstrap, "b", 1, isCurrent, true), false);
+  assert.equal(reuse(bootstrap, "a", 2, isCurrent, true), false);
+  assert.equal(reuse(bootstrap, "a", 1, null, true), false);
+  assert.equal(reuse(bootstrap, "a", 1, isCurrent, false), false);
+  assert.equal(reuse(bootstrap, "a", 1, isCurrent, true), true);
+  current = false;
+  assert.equal(reuse(bootstrap, "a", 1, isCurrent, true), false);
+});
+
 test("connection work belongs to the authenticated identity even while session status is loading", () => {
   assert.equal(activeConnection.isCurrentConnectionSession("a", "a", "authenticated"), true);
   assert.equal(activeConnection.isCurrentConnectionSession("a", "a", "loading"), true);
