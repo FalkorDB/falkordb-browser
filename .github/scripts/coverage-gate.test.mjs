@@ -494,6 +494,9 @@ jobs:
           name: e2e-\${{ matrix.falkordb }}x-shard-\${{ matrix.shard }}
   run-stateless-tests:
     name: Run stateless tests (FalkorDB \${{ matrix.falkordb }}.x)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
     steps:
       - name: Run stateless tests
       - name: Stop the server
@@ -504,6 +507,9 @@ jobs:
           name: e2e-\${{ matrix.falkordb }}x-stateless
   run-tls-tests:
     name: Run TLS tests (FalkorDB \${{ matrix.falkordb }}.x)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
     steps:
       - name: Run TLS tests
       - name: Stop the server
@@ -514,6 +520,9 @@ jobs:
           name: e2e-\${{ matrix.falkordb }}x-tls
   run-cluster-tests:
     name: Run cluster tests (FalkorDB \${{ matrix.falkordb }}.x)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
     steps:
       - name: Run cluster tests
       - name: Stop the server
@@ -524,6 +533,9 @@ jobs:
           name: e2e-\${{ matrix.falkordb }}x-cluster
   run-smoke-docker-tests:
     name: Run smoke tests against local docker build (FalkorDB \${{ matrix.falkordb }}.x)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
     steps:
       - name: Record existing docker smoke tests
       - name: Collect docker coverage and exact build artifacts
@@ -532,7 +544,18 @@ jobs:
           flags: e2e
           name: e2e-\${{ matrix.falkordb }}x-docker
 `;
+function assertMatrixDimensions(workflow) {
+  const blocks = jobBlocks(workflow);
+  for (const id of ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests']) {
+    const block = blocks.find((b) => b.id === id);
+    assert.ok(block, id);
+    assert.match(block.text, /^    strategy:\n(?:^      .*\n)*^      matrix:\n(?:^        .*\n)*^        falkordb: \[4, 6\]$/m, id);
+  }
+  assert.match(blocks.find((b) => b.id === 'test-shards').text, /^        shard: \[1, 2, 3, 4, 5, 6\]$/m);
+}
+
 test('matrix fixture names every expected job, coverage step and upload', () => {
+  assertMatrixDimensions(MATRIX_WORKFLOW);
   const blocks = jobBlocks(MATRIX_WORKFLOW);
   for (const expected of MATRIX_JOBS) {
     const block = blocks.find((b) => namesJob(b, expected.name));
@@ -554,6 +577,16 @@ const matrixWorld = (options = {}) => world({
   jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
     : r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name),
   ...options,
+});
+
+test('matrix fixture check rejects missing matrix dimensions', () => {
+  for (const id of ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests']) {
+    const start = MATRIX_WORKFLOW.indexOf(`  ${id}:\n`);
+    const dimension = MATRIX_WORKFLOW.indexOf('        falkordb: [4, 6]\n', start);
+    const mutated = MATRIX_WORKFLOW.slice(0, dimension) + MATRIX_WORKFLOW.slice(dimension + '        falkordb: [4, 6]\n'.length);
+    assert.throws(() => assertMatrixDimensions(mutated), undefined, id);
+  }
+  assert.throws(() => assertMatrixDimensions(MATRIX_WORKFLOW.replace('        shard: [1, 2, 3, 4, 5, 6]\n', '')));
 });
 
 test('gate: matrix requires every 4.x and 6.x coverage job and upload', async () => {
@@ -640,6 +673,91 @@ test('gate: a comment mentioning the matrix does not change legacy requirements'
   assert.equal(await gate(legacy.args), true);
 });
 
+test('gate: an inline comment mentioning matrix does not change legacy requirements', async () => {
+  const legacy = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8')
+      .replace(/^name: (.*)$/m, 'name: $1 # matrix.falkordb')
+      .replace(/^    name: (.+)$/m, '    name: "$1 # ordinary text" # ${{ matrix.falkordb }}'),
+  });
+  assert.equal(await gate(legacy.args), true);
+});
+
+test('gate: quoted hashes do not mask genuine matrix job names', async () => {
+  const matrix = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => file.endsWith('/playwright.yml')
+      ? MATRIX_WORKFLOW.replace('name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: "Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)" # quoted # comment')
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: (r) => r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name, r.conclusion),
+    uploads: [MATRIX_UPLOADS],
+  });
+  assert.equal(await gate(matrix.args), true);
+});
+
+test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow', async () => {
+  const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "**/*.md"\n');
+  const skipped = world({
+    files: ['README.md'],
+    runs: [run('Build')],
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(skipped.args), true);
+  const noSmoke = world({
+    files: ['README.md'],
+    runs: [run('Build')],
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(noSmoke.args), false);
+  assert.match(noSmoke.posted[0], /No smoke coverage/);
+});
+
+test('gate: a PR cannot move smoke to a skipped matrix workflow', async () => {
+  const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "**/*.md"\n');
+  const skipped = world({
+    files: ['README.md'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+      ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(skipped.args), false);
+  assert.match(skipped.posted[0], /Build: smoke-tests/);
+  const legacySmoke = world({
+    files: ['README.md'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+      ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(legacySmoke.args), true);
+});
+
+test('gate: a PR cannot filter out a matrix required by the trusted base', async () => {
+  const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "**/*.md"\n');
+  const skipped = world({
+    files: ['README.md'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml')
+      ? (ref === SHA ? filtered : MATRIX_WORKFLOW) : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(skipped.args), false);
+  assert.match(skipped.posted[0], /Playwright Tests never ran/);
+  const big = world({
+    files: [...Array.from({ length: 300 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml')
+      ? (ref === SHA ? filtered.replace('"**/*.md"', '"**"') : MATRIX_WORKFLOW) : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(big.args), false);
+  assert.match(big.posted[0], /Playwright Tests never ran/);
+});
+
 test('gate: matrix jobs observed in Build cannot bypass absent Playwright coverage', async () => {
   const files = Array.from({ length: 301 }, (_, i) => `docs/${i}.md`);
   const missing = world({
@@ -649,7 +767,7 @@ test('gate: matrix jobs observed in Build cannot bypass absent Playwright covera
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
   assert.equal(await gate(missing.args), false);
-  assert.match(missing.posted[0], /Playwright Tests/);
+  assert.match(missing.posted[0], /smoke/);
 });
 
 test('gate: deleting required workflow files cannot suppress their checks', async () => {

@@ -195,7 +195,10 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   the security scan) do not, and a Codecov upload error never fails a test job
   (`.github/scripts/coverage-gate.mjs`). The gate supports the legacy jobs and the
   FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
-  coverage. When the gate runs, it reads requirements from the current target branch
+  coverage when Playwright runs. If the trusted base has moved smoke coverage to a
+  path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
+  smoke coverage; before that migration, Build must still produce its smoke coverage.
+  When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. It checks again before success,
   but a later base advance does not itself refresh an existing PR status: rerun
   the gate and relevant coverage workflows after base requirements change.

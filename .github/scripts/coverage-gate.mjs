@@ -94,6 +94,38 @@ const MATRIX_PLAYWRIGHT = {
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
 
+// Read job names in the workflow layout used here, ignoring YAML comments
+// without treating a hash inside a quoted name as the start of a comment.
+function matrixJobs(workflow) {
+  const jobs = [];
+  let inJobs = false;
+  let id;
+  for (const line of workflow.split('\n')) {
+    if (/^jobs:\s*(?:#.*)?$/.test(line)) { inJobs = true; continue; }
+    if (!inJobs || !line.trim() || /^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const job = /^  ([\w-]+):\s*(?:#.*)?$/.exec(line);
+    if (job) { id = job[1]; continue; }
+    const name = /^    name:\s*(.*)$/.exec(line);
+    if (!id || !name) continue;
+    let value = name[1];
+    let quote;
+    for (let i = 0; i < value.length; i += 1) {
+      const c = value[i];
+      if (quote === '"' && c === '\\') { i += 1; continue; }
+      if (quote === "'" && c === "'" && value[i + 1] === "'") { i += 1; continue; }
+      if (quote && c === quote) quote = undefined;
+      else if (!quote && (c === '"' || c === "'")) quote = c;
+      else if (!quote && c === '#' && (i === 0 || /\s/.test(value[i - 1]))) {
+        value = value.slice(0, i);
+        break;
+      }
+    }
+    if (/\$\{\{\s*matrix\.falkordb\s*\}\}/.test(value)) jobs.push({ id, name: value.trim().replace(/^['"]|['"]$/g, '') });
+  }
+  return jobs;
+}
+
 /** A GitHub path filter glob as a regular expression over a repository path. */
 export function globToRegExp(glob) {
   let re = '';
@@ -583,6 +615,7 @@ export async function gate({
   const baseSha = pr ? (await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`))).commit.sha : sha;
   if (!baseSha) throw new Error('GitHub returned no base branch commit');
   let matrix = false;
+  let baseMatrixSmoke = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
     const definitions = new Map();
     for (const ref of new Set([baseSha, sha])) {
@@ -595,8 +628,13 @@ export async function gate({
       }
       const workflow = Buffer.from(content.content, 'base64').toString('utf8');
       definitions.set(ref, workflow);
-      if ((name === 'Build' || name === 'Playwright Tests')
-        && workflow.split('\n').some((line) => !/^\s*#/.test(line) && line.includes('matrix.falkordb'))) matrix = true;
+      if (name === 'Build' || name === 'Playwright Tests') {
+        const matrixNames = matrixJobs(workflow);
+        if (matrixNames.length) matrix = true;
+        if (name === 'Playwright Tests' && ref === baseSha
+          && matrixNames.some((job) => job.id === 'smoke-tests'
+            && /^Smoke tests \(FalkorDB \$\{\{\s*matrix\.falkordb\s*\}\}\.x\)$/.test(job.name))) baseMatrixSmoke = true;
+      }
     }
     // A changed workflow cannot exploit the 300-file limit to hide a base
     // requirement. Unchanged workflows retain GitHub's existing behavior.
@@ -606,7 +644,6 @@ export async function gate({
         && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
     }
   }
-  if (matrix && !expected.includes('Playwright Tests')) expected.push('Playwright Tests');
   // A pull request's workflows test it merged into its base: a run made
   // before it last moved to another base measured the old one (a re-run
   // too, which keeps its run's base). Only a push or a reopen tests it anew.
@@ -648,11 +685,11 @@ export async function gate({
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
   }
   matrix ||= [...jobs.values()].some((list) => list.some((job) => /FalkorDB [46]\.x/.test(job.name)));
-  if (matrix && !expected.includes('Playwright Tests')) {
-    for (const context of contexts) await post(context, { state: 'failure', description: 'Playwright Tests never ran for this matrix commit: the coverage is incomplete' });
-    return false;
-  }
-  const workflows = matrix ? {
+  // Only the trusted base can authorize carrying smoke forward when its
+  // path-filtered Playwright workflow did not run. Before that migration,
+  // retain the legacy Build smoke requirement even if the head uses a matrix.
+  const matrixRequirements = matrix && (expected.includes('Playwright Tests') || baseMatrixSmoke);
+  const workflows = matrixRequirements ? {
     ...COVERAGE_WORKFLOWS,
     Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
     'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
