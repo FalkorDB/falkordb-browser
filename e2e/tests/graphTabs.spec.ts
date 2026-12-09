@@ -394,24 +394,39 @@ test.describe("@admin Graph tabs", () => {
         let signedOut = false;
         let syncRequested = false;
         let signedOutRequests = 0;
+        let signOutSignalTime = 0;
+        let nullSessionDelivered = false;
+        let syncReleased = false;
+        const requestPhases: { startedBeforeSignal: boolean | null; nullSessionDelivered: boolean; syncReleased: boolean }[] = [];
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") {
                 syncRequested = true;
                 await syncGate;
                 signedOut = true;
             }
-            await route.fulfill({ json: signedOut ? null : session });
+            const returnsNull = signedOut;
+            await route.fulfill({ json: returnsNull ? null : session });
+            if (returnsNull && route.request().method() === "GET") nullSessionDelivered = true;
         });
         await page.route("**/api/connections", route => route.fulfill({
             json: { connections },
         }));
         await page.route("**/api/graph", route => {
-            if (signedOut) signedOutRequests += 1;
+            if (signedOut) {
+                signedOutRequests += 1;
+                const startTime = route.request().timing().startTime;
+                requestPhases.push({
+                    startedBeforeSignal: startTime > 0 ? startTime < signOutSignalTime : null,
+                    nullSessionDelivered,
+                    syncReleased,
+                });
+            }
             return route.fulfill({ json: { opts: [graphOne, graphTwo] } });
         });
         try {
             await page.goto(urls.graphUrl);
             await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
+            signOutSignalTime = Date.now();
             signedOut = true;
             await page.evaluate(() => {
                 const channel = new BroadcastChannel("next-auth");
@@ -419,9 +434,10 @@ test.describe("@admin Graph tabs", () => {
                 channel.close();
             });
             await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
+            syncReleased = true;
             releaseSync();
             await page.waitForLoadState("networkidle");
-            expect(signedOutRequests).toBe(0);
+            expect(signedOutRequests, `Graph request phases: ${JSON.stringify(requestPhases)}`).toBe(0);
         } finally {
             releaseSync();
         }
