@@ -443,7 +443,6 @@ test.describe("Connection Manager Tests: own session", () => {
       await manager.confirmRemoval();
       await expect(manager.errorToast("Failed to switch to remaining connection")).toBeVisible();
       await expect(manager.logoutDialog).toBeHidden();
-      await manager.openDropdown();
       await expect(manager.connectionItems).toHaveCount(1);
       await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
       const retry = manager.waitForSessionUpdate();
