@@ -65,6 +65,7 @@ function harness(options: {
     sessionError?: Error;
     expireResult?: number;
     expireError?: Error;
+    pttlResult?: number;
 } = {}) {
     const expireCalls: { key: string; milliseconds: number }[] = [];
     globalThis.__graphExpireRouteTest = {
@@ -75,6 +76,9 @@ function harness(options: {
                 user: { role: options.role ?? "Admin" },
                 client: {
                     connection: Promise.resolve({
+                        async pTTL() {
+                            return options.pttlResult ?? 1_500_000;
+                        },
                         async pExpire(key: string, milliseconds: number) {
                             expireCalls.push({ key, milliseconds });
                             if (options.expireError) throw options.expireError;
@@ -110,13 +114,26 @@ test("POST sets the expiry of an existing demo graph in milliseconds", async () 
     assert.deepEqual(state.expireCalls, [{ key: DEMO, milliseconds: 600_000 }]);
 });
 
-test("POST reports a demo graph that no longer exists", async () => {
-    harness({ expireResult: 0 });
+test("POST reports a demo graph that no longer exists, including one that expired a moment ago", async () => {
+    for (const options of [{ pttlResult: -2 }, { expireResult: 0 }]) {
+        const state = harness(options);
+
+        const response = await POST(postRequest({ ttl: 600 }), routeParams());
+
+        assert.equal(response.status, 404);
+        assert.deepEqual(await response.json(), { message: `${DEMO} graph not found` });
+        assert.equal(state.expireCalls.length, options.expireResult === 0 ? 1 : 0);
+    }
+});
+
+test("POST only renews an expiry: a graph that does not expire is left alone, whatever its name", async () => {
+    const state = harness({ pttlResult: -1 });
 
     const response = await POST(postRequest({ ttl: 600 }), routeParams());
 
-    assert.equal(response.status, 404);
-    assert.deepEqual(await response.json(), { message: `${DEMO} graph not found` });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { message: `${DEMO} graph has no expiry to renew` });
+    assert.deepEqual(state.expireCalls, []);
 });
 
 test("POST refuses any graph name that is not a tutorial demo graph before touching the server", async () => {

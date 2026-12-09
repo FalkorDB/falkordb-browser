@@ -901,7 +901,7 @@ const swaggerSpec = {
                     type: "integer",
                     minimum: 60,
                     maximum: 86400,
-                    description: "Tutorial demo graphs only (names like tutorial-social-demo-<id>): seconds after which the graph expires, set once the query succeeds. Any other graph name returns 400."
+                    description: "Tutorial demo graphs only (names like tutorial-social-demo-<id>): seconds after which the graph expires, set once the query succeeds. Only a graph this request creates gets an expiry; an existing graph keeps whatever it has. Any other graph name, or a ttl without a query, returns 400."
                   }
                 }
               }
@@ -1361,7 +1361,7 @@ const swaggerSpec = {
       post: {
         tags: ["Graph"],
         summary: "Set a tutorial demo graph's expiry",
-        description: "Sets how long a tutorial demo graph lives from now so graphs left behind by a closed tab expire on their own. The open tutorial calls it periodically. Only tutorial demo graph names (tutorial-social-demo-<id> and tutorial-social-test-<id>) are accepted.",
+        description: "Renews the expiry of a tutorial demo graph that is still counting down, so graphs left behind by a closed tab expire on their own while an open tutorial keeps its own alive. Only tutorial demo graph names (tutorial-social-demo-<id> and tutorial-social-test-<id>) are accepted, and a graph without an expiry is never made to expire by this route.",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1409,6 +1409,9 @@ const swaggerSpec = {
           },
           "404": {
             description: "The graph does not exist (for example it already expired)"
+          },
+          "409": {
+            description: "The graph exists but has no expiry to renew"
           },
           "500": {
             description: "Internal server error"

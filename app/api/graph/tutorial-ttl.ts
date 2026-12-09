@@ -10,9 +10,14 @@ export async function expireTutorialDemoGraph(client: ExpireClient, graphId: str
   return Boolean(await (await client.connection).pExpire(graphId, ttlSeconds * 1000));
 }
 
-// A rename keeps the key's expiry, so a demo graph still counting down must not be
-// renamed into a user's graph that would then vanish.
-export async function isExpiringTutorialDemoGraph(client: TtlClient, graphId: string): Promise<boolean> {
-  if (!isTutorialDemoGraphName(graphId)) return false;
-  return Number(await (await client.connection).pTTL(graphId)) > 0;
+export type TutorialDemoGraphExpiry = "missing" | "persistent" | "expiring";
+
+// A demo name is not proof that a graph is a tutorial sample, so an expiry is only ever added to
+// a graph this API creates and afterwards only renewed while it is still counting down.
+// Every other name is "persistent" and is never asked about.
+export async function tutorialDemoGraphExpiry(client: TtlClient, graphId: string): Promise<TutorialDemoGraphExpiry> {
+  if (!isTutorialDemoGraphName(graphId)) return "persistent";
+  const ttl = Number(await (await client.connection).pTTL(graphId));
+  if (ttl === -2) return "missing";
+  return ttl > 0 ? "expiring" : "persistent";
 }

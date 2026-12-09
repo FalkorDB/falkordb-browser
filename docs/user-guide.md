@@ -145,7 +145,9 @@ the 60-second fallback.
   from a browser profile with no ownership record, therefore remove themselves.
   The expiry is set by the server (`POST /api/graph/{graph}/expire`, and the
   `ttl` option when a demo graph is created) and only accepts tutorial sample
-  names. If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs
+  names, and an expiry is only set on a graph that request creates and renewed
+  while it is still running, so an existing graph with a demo-looking name is
+  never made to expire. If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs
   and cleanup falls back to the ownership records above. A sample that still
   has its expiry cannot be renamed to a normal graph name (the rename would
   keep the expiry); duplicate it to keep a copy.

@@ -4,7 +4,7 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { renameGraph, validateBody } from "../../validate-body";
 import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../utils";
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
-import { expireTutorialDemoGraph, isExpiringTutorialDemoGraph } from "../tutorial-ttl";
+import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../tutorial-ttl";
 import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
@@ -23,8 +23,11 @@ async function streamQuery(
     if (Number.isNaN(timeout)) throw new QueryInputError("Invalid parameter timeout");
 
     const graph = client.selectGraph(graphId);
+    // Only a graph this request creates gets an expiry; an existing one keeps whatever it has.
+    const createsGraph = ttl !== null && !isReadOnly
+      && await tutorialDemoGraphExpiry(client, graphId).then((expiry) => expiry === "missing", () => false);
     const result = await runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
-    if (ttl !== null && !isReadOnly) {
+    if (createsGraph) {
       // Best effort: a user whose ACL lacks PEXPIRE can still run the tutorial, its graphs just do not expire on their own.
       await expireTutorialDemoGraph(client, graphId, ttl).catch((error) => console.error("Could not set the tutorial graph expiry", error));
     }
@@ -176,7 +179,7 @@ export async function PATCH(
 
       const { sourceName } = validation.data;
 
-      if (!isTutorialDemoGraphName(graphId) && await isExpiringTutorialDemoGraph(client, sourceName)) {
+      if (!isTutorialDemoGraphName(graphId) && await tutorialDemoGraphExpiry(client, sourceName) === "expiring") {
         return NextResponse.json(
           { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" },
           { status: 400, headers: getCorsHeaders(request) }

@@ -64,6 +64,20 @@ test.describe("Tutorial demo graph expiry (#2387)", () => {
         expect(opts).not.toContain(missing);
     });
 
+    test("@admin a graph with a demo-looking name that does not expire is never made to expire", async ({ request }) => {
+        const persistent = demoName("expiryPersistent");
+        graphs.push(persistent);
+        expect((await create(request, persistent)).status()).toBe(200);
+
+        // Renewing only works on a running expiry, and a ttl on a create only applies to a graph that create makes.
+        const renewed = await expire(request, persistent, 600);
+        expect(renewed.status()).toBe(409);
+        expect(await renewed.json()).toEqual({ message: `${persistent} graph has no expiry to renew` });
+        expect((await create(request, persistent, 600)).status()).toBe(200);
+        expect((await expire(request, persistent, 600)).status()).toBe(409);
+        expect((await apiCall.getGraphs("admin")).opts).toContain(persistent);
+    });
+
     test("@admin an out-of-range or malformed ttl is rejected", async ({ request }) => {
         const name = demoName("expiryBad");
         graphs.push(name);

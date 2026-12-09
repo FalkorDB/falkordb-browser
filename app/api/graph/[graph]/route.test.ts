@@ -97,6 +97,7 @@ function harness(options: {
     expireResult?: number;
     expireError?: Error;
     pttlResult?: number;
+    pttlError?: Error;
 } = {}) {
     const selectedGraphIds: string[] = [];
     const graphCalls: GraphQueryCall[] = [];
@@ -135,7 +136,8 @@ function harness(options: {
                     connection: Promise.resolve({
                         async pTTL(key: string) {
                             pttlCalls.push(key);
-                            return options.pttlResult ?? -1;
+                            if (options.pttlError) throw options.pttlError;
+                            return options.pttlResult ?? -2;
                         },
                         async pExpire(key: string, milliseconds: number) {
                             expireCalls.push({ key, milliseconds });
@@ -457,6 +459,30 @@ test("POST sets the expiry of a tutorial demo graph once its create query has ru
     assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
     assert.equal(state.runQueryCalls.length, 1);
     assert.deepEqual(state.expireCalls, [{ key: name, milliseconds: 1_800_000 }]);
+});
+
+test("POST never gives an existing graph an expiry, whatever its name", async () => {
+    for (const pttlResult of [-1, 1_500_000]) {
+        const state = harness({ pttlResult });
+        const name = "tutorial-social-demo-1a2b";
+
+        const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+        assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+        assert.equal(state.runQueryCalls.length, 1);
+        assert.deepEqual(state.expireCalls, [], `pttl ${pttlResult}`);
+    }
+});
+
+test("POST skips the expiry, and still runs the query, when it cannot tell whether the graph exists", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const state = harness({ pttlError: new Error("NOPERM") });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+    assert.deepEqual(state.expireCalls, []);
 });
 
 test("POST does not set an expiry unless a ttl is requested", async () => {
