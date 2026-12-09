@@ -105,6 +105,7 @@ function harness(options: {
     const renameCalls: RenameCall[] = [];
     const expireCalls: { key: string; milliseconds: number }[] = [];
     const pttlCalls: string[] = [];
+    const order: string[] = [];
     const graph: GraphStub = {
         async query(query) {
             graphCalls.push({ graphId: selectedGraphIds.at(-1) ?? "", mode: "query", query });
@@ -136,11 +137,13 @@ function harness(options: {
                     connection: Promise.resolve({
                         async pTTL(key: string) {
                             pttlCalls.push(key);
+                            order.push("pttl");
                             if (options.pttlError) throw options.pttlError;
                             return options.pttlResult ?? -2;
                         },
                         async pExpire(key: string, milliseconds: number) {
                             expireCalls.push({ key, milliseconds });
+                            order.push("pexpire");
                             if (options.expireError) throw options.expireError;
                             return options.expireResult ?? 1;
                         },
@@ -155,12 +158,13 @@ function harness(options: {
         },
         async runQuery(queryGraph, query, isReadOnly, queryOptions) {
             runQueryCalls.push({ graph: queryGraph, query, isReadOnly, options: queryOptions });
+            order.push("query");
             if (options.queryError) throw options.queryError;
             return options.queryResult ?? { data: [{ n: 1 }] };
         },
     };
 
-    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, expireCalls, pttlCalls, graph };
+    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, expireCalls, pttlCalls, order, graph };
 }
 
 function request(path: string, init?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
@@ -459,6 +463,8 @@ test("POST sets the expiry of a tutorial demo graph once its create query has ru
     assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
     assert.equal(state.runQueryCalls.length, 1);
     assert.deepEqual(state.expireCalls, [{ key: name, milliseconds: 1_800_000 }]);
+    // Whether the graph exists has to be read before the query creates it.
+    assert.deepEqual(state.order, ["pttl", "query", "pexpire"]);
 });
 
 test("POST never gives an existing graph an expiry, whatever its name", async () => {
@@ -471,11 +477,12 @@ test("POST never gives an existing graph an expiry, whatever its name", async ()
         assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
         assert.equal(state.runQueryCalls.length, 1);
         assert.deepEqual(state.expireCalls, [], `pttl ${pttlResult}`);
+        assert.deepEqual(state.order, ["pttl", "query"]);
     }
 });
 
 test("POST skips the expiry, and still runs the query, when it cannot tell whether the graph exists", async (t) => {
-    t.mock.method(console, "error", () => {});
+    const errors = t.mock.method(console, "error", () => {});
     const state = harness({ pttlError: new Error("NOPERM") });
     const name = "tutorial-social-demo-1a2b";
 
@@ -483,6 +490,7 @@ test("POST skips the expiry, and still runs the query, when it cannot tell wheth
 
     assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
     assert.deepEqual(state.expireCalls, []);
+    assert.equal(errors.mock.calls.length, 1);
 });
 
 test("POST does not set an expiry unless a ttl is requested", async () => {
@@ -492,6 +500,7 @@ test("POST does not set an expiry unless a ttl is requested", async () => {
     await (await POST(postRequest(name, { query: "RETURN 1" }), routeParams(name))).text();
 
     assert.deepEqual(state.expireCalls, []);
+    assert.deepEqual(state.pttlCalls, []);
 });
 
 test("POST rejects a ttl for any graph that is not a tutorial demo graph or any out-of-range ttl", async () => {
@@ -545,6 +554,7 @@ test("POST leaves a read-only user's tutorial query without an expiry", async ()
 
     assert.equal(state.runQueryCalls[0].isReadOnly, true);
     assert.deepEqual(state.expireCalls, []);
+    assert.deepEqual(state.pttlCalls, []);
 });
 
 test("POST sets no expiry when the create query fails", async (t) => {

@@ -25,7 +25,10 @@ async function streamQuery(
     const graph = client.selectGraph(graphId);
     // Only a graph this request creates gets an expiry; an existing one keeps whatever it has.
     const createsGraph = ttl !== null && !isReadOnly
-      && await tutorialDemoGraphExpiry(client, graphId).then((expiry) => expiry === "missing", () => false);
+      && await tutorialDemoGraphExpiry(client, graphId).then((expiry) => expiry === "missing", (error) => {
+        console.error("Could not tell whether the tutorial graph exists, so it gets no expiry", error);
+        return false;
+      });
     const result = await runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
     if (createsGraph) {
       // Best effort: a user whose ACL lacks PEXPIRE can still run the tutorial, its graphs just do not expire on their own.

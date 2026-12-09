@@ -1402,7 +1402,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - invalid ttl or the name is not a tutorial demo graph"
+            description: "Bad request - malformed body, invalid ttl, the name is not a tutorial demo graph, or the server refused the command (for example an ACL without PEXPIRE)"
           },
           "403": {
             description: "Read-only users cannot change a graph's expiry"
@@ -1414,7 +1414,7 @@ const swaggerSpec = {
             description: "The graph exists but has no expiry to renew"
           },
           "500": {
-            description: "Internal server error"
+            description: "Internal server error, including a lost connection to the database"
           }
         }
       }
