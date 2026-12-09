@@ -51,6 +51,7 @@ test.describe("Graph operation race conditions", () => {
     const releaseGraphs = Promise.withResolvers<void>();
     const releaseAdditionalGraphs = Promise.withResolvers<void>();
     const releasePins = Promise.withResolvers<void>();
+    const releaseDiscovery = Promise.withResolvers<void>();
     const pins: string[] = [];
     const outstanding = new Set<Request>();
     let observeRefresh = false;
@@ -73,7 +74,10 @@ test.describe("Graph operation race conditions", () => {
       page.on("requestfinished", request => { outstanding.delete(request); });
       page.on("requestfailed", request => { outstanding.delete(request); });
       await page.route("**/api/connections", async route => {
-        if (route.request().method() === "GET") discoveries += 1;
+        if (route.request().method() === "GET") {
+          discoveries += 1;
+          if (discoveries === 1) await releaseDiscovery.promise;
+        }
         return route.continue();
       });
       await page.route("**/api/auth/session**", async route => {
@@ -118,11 +122,12 @@ test.describe("Graph operation race conditions", () => {
         if (firstGraph) graphDelivered.resolve();
       });
       await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
+      await expect.poll(() => capturedGraph, { message: "Graph list request did not reach the gate" }).toBe(true);
+      await graphReceived.promise;
+      releaseDiscovery.resolve();
       await expect.poll(() => pins.length, { message: "Bootstrap pin request did not start" }).toBeGreaterThan(0);
       const firstPinRequest = await firstPin.promise;
       await expect(graph.create).toBeVisible();
-      await expect.poll(() => capturedGraph, { message: "Graph list request did not reach the gate" }).toBe(true);
-      await graphReceived.promise;
       observeRefresh = true;
       await page.evaluate(() => {
         const channel = new BroadcastChannel("next-auth");
@@ -160,6 +165,7 @@ test.describe("Graph operation race conditions", () => {
       expect(discoveries).toBe(1);
       expect(pins).toHaveLength(1);
     } finally {
+      releaseDiscovery.resolve();
       releaseOneSessionGet.resolve();
       releaseOtherSessionGets.resolve();
       releaseGraphs.resolve();
