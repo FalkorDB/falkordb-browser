@@ -403,8 +403,8 @@ function world({
     if (path.startsWith('actions/runs?')) return { workflow_runs: /[?&]page=1(&|$)/.test(path) ? runs : [] };
     if (path.startsWith('contents/')) {
       const file = path.slice('contents/'.length).split('?')[0];
-      assert.equal(path.split('?ref=')[1], SHA);
-      return { content: Buffer.from(workflowOf(file)).toString('base64') };
+      assert.ok([SHA, 'base-sha'].includes(path.split('?ref=')[1]));
+      return { content: Buffer.from(workflowOf(file, path.split('?ref=')[1])).toString('base64') };
     }
     throw new Error(`unexpected GitHub call ${path}`);
   };
@@ -430,7 +430,7 @@ function world({
     now: () => clock,
     post: async (context, { state, description }) => { posted.push(`${context} ${state}: ${description}`); },
     contexts: pr ? ['coverage/project', 'coverage/patch'] : ['coverage/project (push)'],
-    pr: pr ? { base: { ref: 'staging' }, ...pr } : undefined,
+    pr: pr ? { base: { ref: 'staging', sha: 'base-sha' }, ...pr } : undefined,
     sha: SHA,
     repo: 'FalkorDB/falkordb-browser',
     target: 95,
@@ -438,6 +438,192 @@ function world({
   return { args, posted, sleeps };
 }
 const ALL_DONE = [run('Build'), run('Playwright Tests'), run('Desktop app')];
+
+const MATRIX_JOBS = [
+  ...[4, 6].map((line) => job(`Smoke tests (FalkorDB ${line}.x)`, ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'])),
+  ...[4, 6].flatMap((line) => [
+    ...[1, 2, 3, 4, 5, 6].map((n) => job(`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, [`Run Playwright tests (shard ${n} of 6)`, 'Stop the server', 'Build the e2e coverage report'])),
+    ...['stateless', 'TLS', 'cluster'].map((type) => job(`Run ${type} tests (FalkorDB ${line}.x)`, [`Run ${type} tests`, 'Stop the server', 'Build the e2e coverage report'])),
+    job(`Run smoke tests against local docker build (FalkorDB ${line}.x)`, ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts']),
+  ]),
+];
+const MATRIX_UPLOADS = [
+  fresh('unit', ['unit']),
+  ...[4, 6].flatMap((line) => [
+    fresh(`smoke-${line}x`, ['smoke']),
+    ...[1, 2, 3, 4, 5, 6].map((n) => fresh(`e2e-${line}x-shard-${n}`, ['e2e'])),
+    ...['stateless', 'tls', 'cluster', 'docker'].map((kind) => fresh(`e2e-${line}x-${kind}`, ['e2e'])),
+  ]),
+  fresh('desktop', ['desktop']), MOBILE,
+];
+const MATRIX_WORKFLOW = `name: Playwright Tests
+on:
+  pull_request:
+jobs:
+  smoke-tests:
+    name: Smoke tests (FalkorDB \${{ matrix.falkordb }}.x)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
+    steps:
+      - name: Run smoke tests against FalkorDB
+      - name: Build the smoke coverage report
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: smoke
+          name: smoke-\${{ matrix.falkordb }}x
+  test-shards:
+    name: Run tests (FalkorDB \${{ matrix.falkordb }}.x, shard \${{ matrix.shard }}/6)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Run Playwright tests (shard \${{ matrix.shard }} of 6)
+      - name: Stop the server
+      - name: Build the e2e coverage report
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: e2e
+          name: e2e-\${{ matrix.falkordb }}x-shard-\${{ matrix.shard }}
+  run-stateless-tests:
+    name: Run stateless tests (FalkorDB \${{ matrix.falkordb }}.x)
+    steps:
+      - name: Run stateless tests
+      - name: Stop the server
+      - name: Build the e2e coverage report
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: e2e
+          name: e2e-\${{ matrix.falkordb }}x-stateless
+  run-tls-tests:
+    name: Run TLS tests (FalkorDB \${{ matrix.falkordb }}.x)
+    steps:
+      - name: Run TLS tests
+      - name: Stop the server
+      - name: Build the e2e coverage report
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: e2e
+          name: e2e-\${{ matrix.falkordb }}x-tls
+  run-cluster-tests:
+    name: Run cluster tests (FalkorDB \${{ matrix.falkordb }}.x)
+    steps:
+      - name: Run cluster tests
+      - name: Stop the server
+      - name: Build the e2e coverage report
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: e2e
+          name: e2e-\${{ matrix.falkordb }}x-cluster
+  run-smoke-docker-tests:
+    name: Run smoke tests against local docker build (FalkorDB \${{ matrix.falkordb }}.x)
+    steps:
+      - name: Record existing docker smoke tests
+      - name: Collect docker coverage and exact build artifacts
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: e2e
+          name: e2e-\${{ matrix.falkordb }}x-docker
+`;
+test('matrix fixture names every expected job, coverage step and upload', () => {
+  const blocks = jobBlocks(MATRIX_WORKFLOW);
+  for (const expected of MATRIX_JOBS) {
+    const block = blocks.find((b) => namesJob(b, expected.name));
+    assert.ok(block, expected.name);
+    for (const step of expected.steps) {
+      assert.ok([...block.text.matchAll(/^      - name: (.+)$/gm)].some((m) => namePattern(m[1]).test(step.name)), step.name);
+    }
+  }
+  for (const upload of MATRIX_UPLOADS.filter((u) => /^(smoke|e2e)-[46]x/.test(u.name))) {
+    assert.ok(blocks.some((block) => uploadSteps(block).some((step) => namePattern(uploadStepName(step)).test(upload.name))), upload.name);
+  }
+});
+const matrixWorld = (options = {}) => world({
+  runs: ALL_DONE,
+  uploads: [MATRIX_UPLOADS],
+  workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+    ? MATRIX_WORKFLOW
+    : readFileSync(`${ROOT}${file}`, 'utf8'),
+  jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+    : r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name),
+  ...options,
+});
+
+test('gate: matrix requires every 4.x and 6.x coverage job and upload', async () => {
+  assert.equal(await gate(matrixWorld().args), true);
+  for (const omitted of MATRIX_JOBS) {
+    const missing = matrixWorld({ jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+      : r.name === 'Playwright Tests' ? MATRIX_JOBS.filter((j) => j !== omitted) : coverageJobs(r.name) });
+    assert.equal(await gate(missing.args), false, omitted.name);
+    assert.match(missing.posted[0], /failure:/);
+  }
+  for (const omitted of MATRIX_UPLOADS.filter((u) => /^(smoke|e2e)-[46]x/.test(u.name))) {
+    const missing = matrixWorld({ uploads: [MATRIX_UPLOADS.filter((u) => u !== omitted)] });
+    assert.equal(await gate({ ...missing.args, deadline: 0 }), false, omitted.name);
+    assert.match(missing.posted[0], /failure:/);
+  }
+});
+
+test('gate: PR workflow filters cannot suppress base-required coverage', async () => {
+  const missing = world({
+    runs: [run('Build'), run('Desktop app')],
+    workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+      ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+  const big = world({
+    files: [...Array.from({ length: 300 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+      ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(big.args), false);
+  assert.match(big.posted[0], /Playwright Tests never ran/);
+});
+
+test('gate: matrix jobs cannot be downgraded by editing the PR workflow', async () => {
+  const missing = matrixWorld({
+    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+      : r.name === 'Playwright Tests' ? MATRIX_JOBS.filter((j) => j.name !== 'Run TLS tests (FalkorDB 6.x)') : coverageJobs(r.name),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Run TLS tests \(FalkorDB 6\.x\)/);
+});
+
+test('gate: a matrix base cannot be downgraded to legacy jobs', async () => {
+  const missing = world({
+    runs: ALL_DONE,
+    workflowOf: (file, ref) => ref === 'base-sha' && file.endsWith('/playwright.yml') ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
+});
+
+test('gate: deleting required workflow files cannot suppress their checks', async () => {
+  for (const file of ['nextjs.yml', 'playwright.yml']) {
+    const missing = world({
+      runs: file === 'nextjs.yml' ? [run('Playwright Tests'), run('Desktop app')] : [run('Build'), run('Desktop app')],
+      workflowOf: (path, ref) => {
+        if (ref === SHA && path.endsWith(`/${file}`)) throw Object.assign(new Error('not found'), { status: 404 });
+        return readFileSync(`${ROOT}${path}`, 'utf8');
+      },
+    });
+    assert.equal(await gate(missing.args), false);
+    assert.match(missing.posted[0], /never ran/);
+  }
+});
+
+test('gate: Build is required even beyond GitHub path filter limits', async () => {
+  const files = Array.from({ length: 301 }, (_, i) => `docs/${i}.md`);
+  const missing = world({ files, runs: [run('Playwright Tests')] });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Build never ran/);
+});
 
 test('gate: pending while a workflow the change triggers is running or not started', async () => {
   const running = world({ runs: [run('Build'), run('Playwright Tests', null, 'in_progress')] });
@@ -529,7 +715,7 @@ test('gate: waits for a delayed required Docker upload even when visible uploads
   assert.match(delayed.posted[0], /success: 96.00%/);
 });
 
-test('gate: older workflows without Docker collection do not require its steps or upload', async () => {
+test('gate: removing Docker collection cannot disable its coverage requirement', async () => {
   const legacy = world({
     runs: ALL_DONE,
     uploads: [FRESH.filter((u) => u.name !== 'e2e-docker')],
@@ -540,9 +726,8 @@ test('gate: older workflows without Docker collection do not require its steps o
       ? job(j.name, ['Run smoke Playwright tests against local docker build'])
       : j),
   });
-  assert.equal(await gate(legacy.args), true);
-  assert.deepEqual(legacy.sleeps, []);
-  assert.match(legacy.posted[0], /success: 96.00%/);
+  assert.equal(await gate(legacy.args), false);
+  assert.match(legacy.posted[0], /failure: Playwright Tests: Run smoke tests against local docker build/);
 });
 
 test('gate: failed Docker recording or mapping fails both coverage statuses', async () => {

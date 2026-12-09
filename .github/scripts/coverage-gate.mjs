@@ -73,6 +73,24 @@ export const COVERAGE_WORKFLOWS = {
   },
 };
 
+const MATRIX_SMOKE = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
+  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
+}]));
+const MATRIX_PLAYWRIGHT = {
+  ...MATRIX_SMOKE,
+  ...Object.fromEntries([4, 6].flatMap((line) => [
+    ...[1, 2, 3, 4, 5, 6].map((n) => [`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, {
+      upload: `e2e-${line}x-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
+    }]),
+    ...['stateless', 'TLS', 'cluster'].map((type) => [`Run ${type} tests (FalkorDB ${line}.x)`, {
+      upload: `e2e-${line}x-${type.toLowerCase()}`, steps: [`Run ${type} tests`, ...E2E_STEPS],
+    }]),
+    [`Run smoke tests against local docker build (FalkorDB ${line}.x)`, {
+      upload: `e2e-${line}x-docker`, steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
+    }],
+  ])),
+};
+
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
 
@@ -275,11 +293,11 @@ export function failedUploads(uploads) {
  * The flags the expected workflows upload that the commit has no upload of
  * its own for (a carried-forward one is an earlier commit's).
  */
-export function missingFlags(expected, uploads) {
+export function missingFlags(expected, uploads, workflows = COVERAGE_WORKFLOWS) {
   const uploaded = new Set(uploads
     .filter((u) => u.upload_type !== 'carriedforward' && u.state !== 'error')
     .flatMap((u) => u.flags));
-  return expected.flatMap((name) => COVERAGE_WORKFLOWS[name].flags).filter((flag) => !uploaded.has(flag));
+  return expected.flatMap((name) => workflows[name].flags).filter((flag) => !uploaded.has(flag));
 }
 
 /**
@@ -561,33 +579,31 @@ export async function gate({
   // runs at once, so a push of several commits, whose earlier commits the
   // files above leave out, still has a run of each workflow it triggered;
   // and a workflow its files call for is waited for even before it shows.
-  const expected = [...new Set(runs.map((run) => run.name))];
-  const workflows = { ...COVERAGE_WORKFLOWS };
+  const expected = [...new Set(['Build', ...runs.map((run) => run.name)])];
+  let matrix = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
-    let content;
-    try {
-      content = await gh(`contents/${file}?ref=${sha}`);
-    } catch (error) {
-      // A commit without the workflow does not run it; any other failure
-      // stops the gate rather than leave the workflow out.
-      if (error.status === 404) continue;
-      throw error;
-    }
-    const workflow = Buffer.from(content.content, 'base64').toString('utf8');
-    // Only the newly introduced Docker job is conditional. Older commits
-    // keep every existing safeguard without running code from their workflow.
-    if (name === 'Playwright Tests') {
-      const declared = workflow.split(/^      - /m).some((step) =>
-        /^name: (?:Record existing docker smoke tests|Collect docker coverage and exact build artifacts)\s*$/m.test(step)
-        || (step.includes('codecov/codecov-action') && /^ {10}name:\s*['"]?e2e-docker['"]?\s*(?:#.*)?$/m.test(step)));
-      if (!declared) {
-        const jobs = { ...COVERAGE_WORKFLOWS[name].jobs };
-        delete jobs['Run smoke tests against local docker build'];
-        workflows[name] = { ...COVERAGE_WORKFLOWS[name], jobs };
+    const definitions = new Map();
+    for (const ref of new Set([pr?.base.sha ?? sha, sha])) {
+      let content;
+      try {
+        content = await gh(`contents/${file}?ref=${ref}`);
+      } catch (error) {
+        if (error.status === 404 && ref === sha && ref !== pr?.base.sha) continue;
+        throw error;
       }
+      const workflow = Buffer.from(content.content, 'base64').toString('utf8');
+      definitions.set(ref, workflow);
+      if ((name === 'Build' || name === 'Playwright Tests') && workflow.includes('matrix.falkordb')) matrix = true;
     }
-    if (!expected.includes(name) && filtersApply(files) && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
+    // A changed workflow cannot exploit the 300-file limit to hide a base
+    // requirement. Unchanged workflows retain GitHub's existing behavior.
+    const changed = pr && definitions.get(pr.base.sha) !== definitions.get(sha);
+    for (const [ref, workflow] of definitions) {
+      if (!expected.includes(name) && (filtersApply(files) || (changed && ref === pr.base.sha))
+        && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
+    }
   }
+  if (matrix && !expected.includes('Playwright Tests')) expected.push('Playwright Tests');
   // A pull request's workflows test it merged into its base: a run made
   // before it last moved to another base measured the old one (a re-run
   // too, which keeps its run's base). Only a push or a reopen tests it anew.
@@ -628,6 +644,12 @@ export async function gate({
     const { id } = latest.get(name);
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
   }
+  matrix ||= [...jobs.values()].some((list) => list.some((job) => /FalkorDB [46]\.x/.test(job.name)));
+  const workflows = matrix ? {
+    ...COVERAGE_WORKFLOWS,
+    Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
+    'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+  } : COVERAGE_WORKFLOWS;
   const failed = unsuccessful(expected, runs, jobs, workflows);
   if (failed.length) {
     console.log(`Did not produce their coverage: ${failed.join(', ')}`);
@@ -674,7 +696,7 @@ export async function gate({
     return false;
   }
 
-  const missing = missingFlags(expected, uploads);
+  const missing = missingFlags(expected, uploads, workflows);
   if (missing.length) {
     console.log(`No upload of ${missing.join(', ')}`);
     for (const context of contexts) await post(context, { state: 'failure', description: `No ${missing.join(', ')} coverage was uploaded for this commit` });

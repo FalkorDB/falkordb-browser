@@ -12,6 +12,7 @@
 # every coverage workflow of the commit has finished and Codecov has processed
 # its uploads (.github/scripts/coverage-gate.mjs). Codecov posts its statuses
 # whenever a pull request changes, before the tests are done, so they are off.
+# The gate checks every legacy or 4.x/6.x matrix job and upload, including Docker.
 
 codecov:
   require_ci_to_pass: yes
