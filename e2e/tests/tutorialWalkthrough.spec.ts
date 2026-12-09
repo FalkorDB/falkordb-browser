@@ -565,24 +565,24 @@ test.describe("Tutorial", () => {
                 nativeInterval(handler, timeout === 60_000 ? 200 : timeout, ...args)) as typeof window.setInterval;
         });
         const createdTtls = new Map<string, unknown>();
-        const renewed: string[] = [];
+        const renewed: { name: string; body: unknown }[] = [];
         page.on("request", request => {
             const { pathname } = new URL(request.url());
             if (!pathname.startsWith("/api/graph/tutorial-social-")) return;
             const name = decodeURIComponent(pathname.split("/")[3]);
             if (pathname.endsWith("/expire")) {
-                expect(request.postDataJSON()).toEqual({ ttl: 1800 });
-                renewed.push(name);
+                renewed.push({ name, body: request.postDataJSON() });
             } else if (request.method() === "POST" && getQueryRequestParam(request, "query")?.includes("CREATE")) {
                 createdTtls.set(name, request.postDataJSON().ttl);
             }
         });
         await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-        expect([...createdTtls.values()]).toEqual([1800, 1800]);
+        await expect.poll(() => [...createdTtls.values()], { timeout: 30000 }).toEqual([1800, 1800]);
         // Two renewal rounds for both graphs, so it is periodic and not a one-off after setup.
         await expect.poll(() => renewed.length, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
-        expect(new Set(renewed)).toEqual(new Set(createdTtls.keys()));
+        expect(new Set(renewed.map(({ name }) => name))).toEqual(new Set(createdTtls.keys()));
+        for (const { body } of renewed) expect(body).toEqual({ ttl: 1800 });
     });
 
     test("@admin graph styling track selects its demo graph", async () => {

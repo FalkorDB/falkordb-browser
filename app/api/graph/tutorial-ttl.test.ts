@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { expireTutorialDemoGraph } from "./tutorial-ttl.ts";
+import { expireTutorialDemoGraph, isExpiringTutorialDemoGraph } from "./tutorial-ttl.ts";
 
 const fakeClient = (reply: unknown, calls: [string, number][] = []) => ({
   connection: Promise.resolve({
@@ -24,6 +24,26 @@ describe("expireTutorialDemoGraph (#2387)", () => {
     for (const name of ["my-graph", "tutorial-social-demo", "social-demo-a1", "tutorial-social-demo-a/b"]) {
       assert.equal(await expireTutorialDemoGraph(fakeClient(1, calls), name, 600), false);
     }
+    assert.deepEqual(calls, []);
+  });
+});
+
+describe("isExpiringTutorialDemoGraph (#2387)", () => {
+  const ttlClient = (reply: unknown, calls: string[] = []) => ({
+    connection: Promise.resolve({
+      pTTL: async (key: string) => { calls.push(key); return reply; },
+    }),
+  });
+
+  it("is true only for a demo graph whose expiry is still counting down", async () => {
+    assert.equal(await isExpiringTutorialDemoGraph(ttlClient(1_500_000), "tutorial-social-demo-a1"), true);
+    assert.equal(await isExpiringTutorialDemoGraph(ttlClient(-1), "tutorial-social-demo-a1"), false);
+    assert.equal(await isExpiringTutorialDemoGraph(ttlClient(-2), "tutorial-social-demo-a1"), false);
+  });
+
+  it("answers without asking the server for any other graph name", async () => {
+    const calls: string[] = [];
+    assert.equal(await isExpiringTutorialDemoGraph(ttlClient(1_500_000, calls), "my-graph"), false);
     assert.deepEqual(calls, []);
   });
 });

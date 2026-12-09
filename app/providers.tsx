@@ -3126,7 +3126,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     if (window.sessionStorage.getItem(noticeKey)) return;
     toast({
       title: "Tutorial samples retained",
-      description: "Some earlier tutorial creations could not be confirmed. Their names were retained for manual verification and will not be deleted automatically.",
+      description: "Some earlier tutorial creations could not be confirmed. Their names were retained for manual verification and will not be deleted by the app.",
     });
     window.sessionStorage.setItem(noticeKey, "true");
   }, [toast]);
@@ -3593,7 +3593,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         toast({
           title: "Tutorial cleanup failed",
           description: hasPendingOwnership
-            ? "Some confirmed tutorial samples may remain and cleanup will be retried on your next visit. Unconfirmed samples were retained for manual verification and will not be deleted automatically."
+            ? "Some confirmed tutorial samples may remain and cleanup will be retried on your next visit. Unconfirmed samples were retained for manual verification and will not be deleted by the app."
             : "Some tutorial samples may remain. Cleanup will be retried on your next visit.",
         });
       }
@@ -3608,7 +3608,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         toast({
           title: "Tutorial cleanup failed",
           description: hasPendingOwnership
-            ? "Could not verify your graph list. It will be refreshed before restoring a selection. Unconfirmed samples were retained for manual verification and will not be deleted automatically."
+            ? "Could not verify your graph list. It will be refreshed before restoring a selection. Unconfirmed samples were retained for manual verification and will not be deleted by the app."
             : "Could not verify your graph list. It will be refreshed before restoring a selection.",
         });
       }

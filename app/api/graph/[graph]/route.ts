@@ -4,7 +4,7 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { renameGraph, validateBody } from "../../validate-body";
 import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../utils";
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
-import { expireTutorialDemoGraph } from "../tutorial-ttl";
+import { expireTutorialDemoGraph, isExpiringTutorialDemoGraph } from "../tutorial-ttl";
 import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
@@ -172,6 +172,14 @@ export async function PATCH(
       }
 
       const { sourceName } = validation.data;
+
+      if (!isTutorialDemoGraphName(graphId) && await isExpiringTutorialDemoGraph(client, sourceName)) {
+        return NextResponse.json(
+          { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" },
+          { status: 400, headers: getCorsHeaders(request) }
+        );
+      }
+
       const data = await (
         await client.connection
       ).renameNX(sourceName, graphId);

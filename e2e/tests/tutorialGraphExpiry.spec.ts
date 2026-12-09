@@ -70,6 +70,35 @@ test.describe("Tutorial demo graph expiry (#2387)", () => {
         expect((await request.post(graphUrl(name, "/expire"), { headers, data: {} })).status()).toBe(400);
     });
 
+    test("@admin a demo graph that still expires cannot be renamed into a normal graph, but can be duplicated", async ({ request }) => {
+        const expiring = demoName("expiryRename");
+        const plain = demoName("expiryPlain");
+        const target = getRandomString("expiryRenamed");
+        const keepCopy = getRandomString("expiryCopy");
+        const other = demoName("expiryRenamedDemo");
+        graphs.push(expiring, plain, target, keepCopy, other);
+        expect((await create(request, expiring, 1800)).status()).toBe(200);
+        expect((await create(request, plain)).status()).toBe(200);
+
+        const rename = (source: string, name: string) =>
+            request.patch(graphUrl(name), { headers, data: { sourceName: source } });
+
+        const refused = await rename(expiring, target);
+        expect(refused.status()).toBe(400);
+        expect(await refused.json()).toEqual({ message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" });
+        expect((await apiCall.getGraphs("admin")).opts).toEqual(expect.arrayContaining([expiring]));
+        expect((await apiCall.getGraphs("admin")).opts).not.toContain(target);
+
+        // A copy never carries the expiry, so it can be kept; a demo graph without an expiry or a rename to
+        // another demo name is not at risk and still works.
+        const copied = await request.patch(graphUrl(keepCopy, "/duplicate"), { headers, data: { sourceName: expiring } });
+        expect(copied.status()).toBe(200);
+        expect((await rename(plain, target)).status()).toBe(200);
+        expect((await rename(expiring, other)).status()).toBe(200);
+        const { opts } = await apiCall.getGraphs("admin");
+        expect(opts).toEqual(expect.arrayContaining([keepCopy, target, other]));
+    });
+
     test("@readonly a read-only user cannot change a graph's expiry", async ({ request }) => {
         expect((await expire(request, demoName("expiryRo"), 600)).status()).toBe(403);
     });

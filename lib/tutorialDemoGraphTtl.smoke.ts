@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { FalkorDB } from "falkordb";
-import { expireTutorialDemoGraph } from "../app/api/graph/tutorial-ttl.ts";
+import { expireTutorialDemoGraph, isExpiringTutorialDemoGraph } from "../app/api/graph/tutorial-ttl.ts";
 
 const ENABLED = process.env.FALKORDB_SMOKE === "1";
 const URL = process.env.FALKORDB_URL ?? "redis://localhost:6379";
@@ -43,6 +43,10 @@ test(
             await db.selectGraph(demo).query("CREATE (:Person {name: 'c'})");
             await db.selectGraph(demo).roQuery("MATCH (n) RETURN count(n)");
             assert.ok(Number(await connection.pTTL(demo)) > 0, "queries must not clear the expiry");
+
+            assert.equal(await isExpiringTutorialDemoGraph(db, demo), true);
+            assert.equal(await isExpiringTutorialDemoGraph(db, userGraph), false);
+            assert.equal(await isExpiringTutorialDemoGraph(db, missing), false);
 
             assert.equal(await expireTutorialDemoGraph(db, missing, 1800), false);
             assert.equal(await expireTutorialDemoGraph(db, userGraph, 1800), false);

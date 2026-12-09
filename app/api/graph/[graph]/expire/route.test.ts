@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { NextRequest, NextResponse } from "next/server.js";
+
+const routeUrl = new URL("./route.ts", import.meta.url).href;
+const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
+const validateBodyUrl = new URL("../../../validate-body.ts", import.meta.url).href;
+const tutorialTtlUrl = new URL("../../tutorial-ttl.ts", import.meta.url).href;
+const tutorialDemoGraphsUrl = new URL("../../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
+const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphExpireRouteTest.getClient(request); }";
+
+type RouteTestState = {
+    getClient(request: Request): Promise<unknown>;
+};
+
+declare global {
+    var __graphExpireRouteTest: RouteTestState | undefined;
+}
+
+registerHooks({
+    resolve(specifier, context, nextResolve) {
+        if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/api/auth/[...nextauth]/options") return { url: authModule, shortCircuit: true };
+            if (specifier === "../../../utils") return { url: utilsUrl, shortCircuit: true };
+            if (specifier === "../../../validate-body") return { url: validateBodyUrl, shortCircuit: true };
+            if (specifier === "../../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
+            if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
+            if (specifier === "next/server") return nextResolve("next/server.js", context);
+        }
+        return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+        if (url === routeUrl) {
+            const source = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+                fileName: fileURLToPath(url),
+                compilerOptions: {
+                    module: ts.ModuleKind.ESNext,
+                    target: ts.ScriptTarget.ES2022,
+                    inlineSourceMap: true,
+                    inlineSources: true,
+                },
+            }).outputText;
+            return { format: "module", source, shortCircuit: true };
+        }
+        return nextLoad(url, context);
+    },
+});
+
+const { POST } = await import("./route.ts");
+
+after(() => {
+    delete globalThis.__graphExpireRouteTest;
+});
+
+const DEMO = "tutorial-social-demo-1a2b";
+
+function harness(options: {
+    role?: string;
+    authResponse?: NextResponse;
+    sessionError?: Error;
+    expireResult?: number;
+    expireError?: Error;
+} = {}) {
+    const expireCalls: { key: string; milliseconds: number }[] = [];
+    globalThis.__graphExpireRouteTest = {
+        async getClient() {
+            if (options.sessionError) throw options.sessionError;
+            if (options.authResponse) return options.authResponse;
+            return {
+                user: { role: options.role ?? "Admin" },
+                client: {
+                    connection: Promise.resolve({
+                        async pExpire(key: string, milliseconds: number) {
+                            expireCalls.push({ key, milliseconds });
+                            if (options.expireError) throw options.expireError;
+                            return options.expireResult ?? 1;
+                        },
+                    }),
+                },
+            };
+        },
+    };
+    return { expireCalls };
+}
+
+function postRequest(body: unknown, rawBody?: string): NextRequest {
+    return new NextRequest(`http://example.test/api/graph/${DEMO}/expire`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: rawBody ?? JSON.stringify(body),
+    });
+}
+
+function routeParams(graph = DEMO) {
+    return { params: Promise.resolve({ graph }) };
+}
+
+test("POST sets the expiry of an existing demo graph in milliseconds", async () => {
+    const state = harness();
+
+    const response = await POST(postRequest({ ttl: 600 }), routeParams());
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { message: `${DEMO} graph expiry updated` });
+    assert.deepEqual(state.expireCalls, [{ key: DEMO, milliseconds: 600_000 }]);
+});
+
+test("POST reports a demo graph that no longer exists", async () => {
+    harness({ expireResult: 0 });
+
+    const response = await POST(postRequest({ ttl: 600 }), routeParams());
+
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { message: `${DEMO} graph not found` });
+});
+
+test("POST refuses any graph name that is not a tutorial demo graph before touching the server", async () => {
+    const state = harness();
+
+    for (const name of ["my-graph", "tutorial-social-demo", "tutorial-social-other-1a2b", "tutorial-social-demo-1a2b\n"]) {
+        const response = await POST(postRequest({ ttl: 600 }), routeParams(name));
+        assert.equal(response.status, 400, name);
+        assert.deepEqual(await response.json(), { message: "Only tutorial demo graphs can expire" });
+    }
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST rejects a missing, malformed or out-of-range ttl", async () => {
+    const state = harness();
+
+    for (const body of [{}, { ttl: "600" }, { ttl: 59 }, { ttl: 86_401 }, { ttl: 1.5 }]) {
+        assert.equal((await POST(postRequest(body), routeParams())).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await POST(postRequest(null, "{not json"), routeParams())).status, 400);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST refuses read-only users before validating or touching the server", async () => {
+    const state = harness({ role: "Read-Only" });
+
+    const response = await POST(postRequest({ ttl: 600 }), routeParams());
+
+    assert.equal(response.status, 403);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST returns the authentication response unchanged", async () => {
+    harness({ authResponse: NextResponse.json({ message: "Not authenticated" }, { status: 401 }) });
+
+    const response = await POST(postRequest({ ttl: 600 }), routeParams());
+
+    assert.equal(response.status, 401);
+});
+
+test("POST reports a failing PEXPIRE as a bad request and an unexpected failure as a server error", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    harness({ expireError: new Error("NOPERM no permissions to run the 'pexpire' command") });
+
+    const denied = await POST(postRequest({ ttl: 600 }), routeParams());
+    assert.equal(denied.status, 400);
+    assert.deepEqual(await denied.json(), { message: "NOPERM no permissions to run the 'pexpire' command" });
+
+    harness({ sessionError: new Error("boom") });
+    const failed = await POST(postRequest({ ttl: 600 }), routeParams());
+    assert.equal(failed.status, 500);
+    assert.deepEqual(await failed.json(), { message: "Internal server error" });
+    assert.equal(errors.mock.calls.length, 2);
+});

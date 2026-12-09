@@ -146,10 +146,13 @@ the 60-second fallback.
   The expiry is set by the server (`POST /api/graph/{graph}/expire`, and the
   `ttl` option when a demo graph is created) and only accepts tutorial sample
   names. If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs
-  and cleanup falls back to the ownership records above.
+  and cleanup falls back to the ownership records above. A sample that still
+  has its expiry cannot be renamed to a normal graph name (the rename would
+  keep the expiry); duplicate it to keep a copy.
 - Unconfirmed creations are retained for manual verification, with a notice at
-  most once per connection per browser session. They are never automatically
-  deleted, even after a timeout or reload.
+  most once per connection per browser session. The app never deletes them
+  automatically, even after a timeout or reload; only their server-side expiry
+  (above) removes them once nothing renews it.
 - Graph selection and saved-tab loads wait for recovery. Setup and Replay waits
   are bounded; a late creation remains tracked. Switching connections or closing
   on mobile cannot publish an old tutorial into a newer one; switching while the
