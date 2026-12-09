@@ -27,7 +27,7 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
 - **Cypher query editor (Monaco)**
   - Editor-style experience for writing Cypher.
   - Keyboard shortcuts include:
-    - Run: `Enter` (and `Cmd/Ctrl + Enter` in the query-history editor)
+    - Run: `Enter` or `Cmd/Ctrl + Enter`, in both the main and query-history editors
     - Insert newline: `Shift + Enter`
   - Includes Cypher keyword/function completion (based on the Browser’s built-in lists).
 - **Results views**
@@ -45,6 +45,9 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
   - Search and filter previous queries.
   - Filter by graph name.
   - Delete single queries, multi-select delete, or “delete all”.
+- **Keyboard navigation in searchable lists** (graph selector and query history)
+  - From the search box, `Tab` / `↓` highlight the next row and `Shift + Tab` / `↑` the previous one; `Enter` opens the highlighted row.
+  - `Tab` past the last row moves on to the row actions, pagination and the next control; `Shift + Tab` walks back the same way and returns to the last row.
 - **Per-query metadata**
   - Review metadata / explain / profile for past queries.
 
@@ -72,7 +75,7 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
       - **Network egress (SSRF):** any account that can run Cypher can also issue `LOAD CSV FROM 'https://…'` directly from the query editor, so the database can fetch arbitrary HTTPS URLs it can reach. This is treated as accepted risk (query-capable users are trusted); for untrusted multi-tenant deployments, restrict the database container's outbound network to the object store only.
       - **HTTPS-only fetch:** FalkorDB fetches the CSV itself and only accepts `https://` or `file://` URIs — plain `http://` is rejected ("Unsupported URI"). If the storage resolves an `http://` URL (e.g. a MinIO/S3 endpoint over http, or a non-HTTPS `CSV_SERVE_BASE_URL`) the import fails fast with a clear error instead of silently importing 0 rows. Use an HTTPS-reachable store, or the local `file://` mode.
       - **Large-file execution & timeouts:** the import runs as a single, atomic `LOAD CSV` query, so there is no row-by-row progress to report (the dialog shows an indeterminate "processing" state). The request streams a keep-alive heartbeat while the query runs so idle proxies/load balancers don't drop long imports. The Browser does **not** impose its own query timeout: FalkorDB runs the import to completion. To bound or abort a runaway import, configure the database's **`TIMEOUT_MAX`** (a per-query `TIMEOUT` alone does **not** abort write queries such as `LOAD CSV`). On serverless (Vercel Functions) the platform's max function duration bounds the request, so very large imports need a self-hosted deployment (or a raised function limit).
-    - execute Cypher batch files (`.txt` / `.cypher`) statement-by-statement.
+    - execute Cypher batch files (`.txt` / `.cypher`) statement-by-statement. `.txt` uploads first drop markdown code fences, full-line comments (`//`, `--`, `#`) and `:begin` / `:commit` wrappers, but never inside quoted literals or block comments, so multiline literal contents are preserved. `.cypher` files are split as-is.
 
 ### Graph Info panel
 - **Memory Usage tracking** Exposes current memory utilization of the graph in MB.
@@ -111,6 +114,7 @@ The `/settings` area includes multiple sections:
 - **Users** (Admin)
   - List users and adjust roles.
   - Add and delete users.
+  - Changing your own password signs you out and prefills the database connection. Existing TLS material is retained server-side in a five-minute, HttpOnly handoff, so enter only the new password; TLS secrets and the handoff reference are not placed in the URL or browser-readable page state. If automatic sign-out fails, sign out manually to continue with the same connection details. If you switch to another connection before the change completes, you stay signed in to it and a warning names the closed connection to add again with the new password. If FalkorDB rejects the ACL save, a warning says it failed; if the save cannot be confirmed (for example, the connection drops), the warning says it may already be saved.
 - **Personal Access Tokens**
   - Generate tokens (with optional expiration).
   - Tokens are shown once at creation (copy-to-clipboard UX).
@@ -147,6 +151,8 @@ With an OpenAI, Groq, xAI, Ollama or LM Studio model configured in Settings:
 1. Open **Query History**.
 2. Filter by graph, search, and select a previous query.
 3. Review **Metadata / Explain / Profile**.
+4. Press **Ctrl+Enter** (or **Cmd+Enter** on macOS) to run a query in the
+   history or main editor. The shortcut remains available after closing history.
 
 ### 4) Export a graph
 1. Open graph management.

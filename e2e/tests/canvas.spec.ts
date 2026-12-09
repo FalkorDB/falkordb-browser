@@ -960,11 +960,14 @@ test.describe('Canvas Tests', () => {
             const before = await graph.getNodesScreenPositions();
             await graph.elementDoubleClick(before[0].screenX, before[0].screenY);
 
-            // Alice moves while the layout settles, so re-read her position.
             const expanded = await graph.getNodesScreenPositions();
             expect(expanded.length).toBe(2);
-            const alice = expanded.find(n => n.id === before[0].id)!;
 
+            // Expansion can place Alice behind the toolbar; fit both nodes before clicking.
+            await graph.clickCenterControl();
+            await graph.waitForScaleToStabilize();
+            const fitted = await graph.readNodesScreenPositions();
+            const alice = fitted.find(n => n.id === before[0].id)!;
             await graph.elementDoubleClick(alice.screenX, alice.screenY);
             expect((await graph.getNodesScreenPositions()).length).toBe(1);
         } finally {

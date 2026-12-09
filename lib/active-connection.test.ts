@@ -1,7 +1,7 @@
-import test from "node:test";
+import test, { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as activeConnection from "./active-connection.ts";
-import { decideDiscoveryPin, getActiveConnectionIdGlobal, getConnectionEpoch, releaseDiscoveryPinOwner, setActiveConnectionIdGlobal } from "./active-connection.ts";
+import { classifyConnectionPin, decideDiscoveryPin, getActiveConnectionIdGlobal, getConnectionEpoch, releaseDiscoveryPinOwner, setActiveConnectionIdGlobal } from "./active-connection.ts";
 import switchSessionConnection, { ConnectionSwitchRejectedError, createConnectionList, createConnectionUpdateCoordinator } from "./connection-switch.ts";
 
 test("connection work belongs to the authenticated identity even while session status is loading", () => {
@@ -195,6 +195,29 @@ test("removing the active connection blocks old graph reads until a replacement 
   assert.notEqual(replacement, null);
   assert.equal(gate.isCurrent(replacement), true);
   assert.equal(gate.isCurrent(original), false);
+});
+
+test("tutorial tabs remain unavailable after active removal until a replacement is confirmed", () => {
+  const gate = activeConnection.createConnectionGraphReadGate();
+  const ready = () => activeConnection.areGraphTabsReady({
+    tutorialOpen: true, graphNamesLoaded: false, timeoutLoaded: true,
+    tutorialRecoveryReady: true, graphRead: gate.capture(),
+  });
+  assert.equal(ready(), true);
+  gate.block();
+  assert.equal(ready(), false);
+  gate.release();
+  assert.equal(ready(), true);
+});
+
+test("graph tabs require graph names outside tutorial and completed initialization", () => {
+  const base = { tutorialOpen: false, graphNamesLoaded: true, timeoutLoaded: true, tutorialRecoveryReady: true, graphRead: 0 };
+  assert.equal(activeConnection.areGraphTabsReady(base), true);
+  for (const change of [
+    { graphNamesLoaded: false }, { timeoutLoaded: false }, { tutorialRecoveryReady: false }, { graphRead: null },
+  ]) {
+    assert.equal(activeConnection.areGraphTabsReady({ ...base, ...change }), false);
+  }
 });
 
 test("discovery invalidates old reads without opening a removal block", () => {
@@ -588,4 +611,19 @@ test("connection epochs invalidate a switch and a rollback to the original conne
   assert.equal(getConnectionEpoch(), switched + 1);
   setActiveConnectionIdGlobal(null);
   assert.equal(getActiveConnectionIdGlobal(), null);
+});
+describe("connection discovery pinning", () => {
+  for (const [current, session, target, expected] of [
+    ["a", "a", "a", "already-pinned"],
+    ["a", "b", "a", "already-pinned"],
+    [null, "a", "a", "same-session-bootstrap"],
+    [null, "a", "b", "changed"],
+    [null, null, "a", "changed"],
+    [null, undefined, "a", "changed"],
+    ["a", "a", "b", "changed"],
+  ] as const) {
+    it(`classifies ${String(current)} / ${String(session)} -> ${target} as ${expected}`, () => {
+      assert.equal(classifyConnectionPin(current, session, target), expected);
+    });
+  }
 });

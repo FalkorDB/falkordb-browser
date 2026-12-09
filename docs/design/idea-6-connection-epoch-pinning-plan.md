@@ -27,6 +27,9 @@ control when restoration may finish.
 
 The delayed-discovery and create-dialog scenarios in `e2e/tests/graphTabs.spec.ts`
 cover this bootstrap window as well as loss of readiness during restoration.
+Overlapping discovery runs that pin the already-active connection preserve the
+bootstrap marker and do not supersede its graph-list requests; session updates
+are still validated. `lib/active-connection.test.ts` covers the pin decisions.
 
 `lib/utils.ts`
 - `_activeConnectionId` — injected as `X-Connection-Id` by `securedFetch`, `uploadFileWithProgress`,
@@ -285,7 +288,8 @@ The removal dialog warns the user to save or copy unsaved Cypher, closes after s
 does not release the switch gate while the replacement update is pending. A removed-owner graph-read
 gate is established before unpinning, invalidates existing graph-list and offload probes, and
 blocks new reads (including tutorial verification) and late publication until an explicit,
-current-owner replacement is confirmed. A rejected replacement leaves it blocked; an actual
+current-owner replacement is confirmed. While blocked it also holds graph tabs and creation
+controls unavailable, including in tutorial mode. A rejected replacement leaves it blocked; an actual
 authentication ownership change resets it. Ordinary failed same-session bootstrap recovery remains unchanged.
 An unsuccessful discovery is not automatically repeated; the Connections menu offers an explicit
 retry after the attempt settles. A connection list is complete only after a successful list response,

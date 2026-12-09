@@ -121,6 +121,8 @@ test.describe("Graph operation race conditions", () => {
       await expect.poll(() => pins.length, { message: "Bootstrap pin request did not start" }).toBeGreaterThan(0);
       const firstPinRequest = await firstPin.promise;
       await expect(graph.create).toBeVisible();
+      await expect.poll(() => capturedGraph, { message: "Graph list request did not reach the gate" }).toBe(true);
+      await graphReceived.promise;
       observeRefresh = true;
       await page.evaluate(() => {
         const channel = new BroadcastChannel("next-auth");
@@ -138,10 +140,7 @@ test.describe("Graph operation race conditions", () => {
       // Its disappearance proves the intercepted refresh reached that provider.
       await expect(graph.create).toHaveCount(0);
       expect(pins).toHaveLength(1);
-      await expect.poll(() => capturedGraph, { message: "Graph list request did not reach the gate" }).toBe(true);
-      await graphReceived.promise;
       releaseGraphs.resolve();
-      releaseAdditionalGraphs.resolve();
       releasePins.resolve();
       releaseOtherSessionGets.resolve();
       const pinResponse = await firstPinRequest.response();
@@ -156,6 +155,7 @@ test.describe("Graph operation race conditions", () => {
       await graph.graphSelector.click();
       await graph.selectItem("Graph", graphName).getByRole("button", { name: graphName, exact: true }).click();
       await expect(graph.graphSelector).toHaveText(graphName);
+      releaseAdditionalGraphs.resolve();
       await expect.poll(() => outstanding.size, { message: "Connection/session requests did not drain after selection" }).toBe(0);
       expect(discoveries).toBe(1);
       expect(pins).toHaveLength(1);

@@ -48,6 +48,30 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
     ]);
 }
 
+test("streamCsvUpload rejects a missing request body without starting storage", async () => {
+    let storeCalls = 0;
+    const request = { body: null, headers: new Headers() } as unknown as StreamCsvRequest;
+
+    const result = await streamCsvUpload(request, async () => { storeCalls += 1; });
+
+    assert.deepEqual(result, { ok: false, error: "Request body is missing.", status: 400 });
+    assert.equal(storeCalls, 0);
+});
+
+test("streamCsvUpload rejects an invalid content type before starting storage", async (t) => {
+    t.mock.method(console, "error", () => {});
+    let storeCalls = 0;
+    const request = {
+        body: new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } }),
+        headers: new Headers({ "content-type": "application/json" }),
+    } as unknown as StreamCsvRequest;
+
+    const result = await streamCsvUpload(request, async () => { storeCalls += 1; });
+
+    assert.deepEqual(result, { ok: false, error: "Failed to parse upload.", status: 400 });
+    assert.equal(storeCalls, 0);
+});
+
 test("streamCsvUpload stores a valid .csv and resolves ok", async () => {
     const sink = collectingStore();
     const content = "name,age\nAlice,30\nBob,25\n";

@@ -8,7 +8,7 @@ import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, 
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import { createConnectionList, createConnectionMutationCoordinator, createConnectionSelector, createConnectionSwitchGate, createConnectionUpdateCoordinator } from "@/lib/connection-switch";
-import { captureGraphSessionOwner, createConnectionGraphOwner, createConnectionGraphReadGate, createDiscoveryCoordinator, isCurrentConnectionSession, isCurrentDiscoveryCycle, pinDiscoveryConnection, requestDiscoveryRetry, shouldReleaseConnectionSwitchAfterGraphReset, shouldShowConnectionUpdateWait, shouldStartDiscovery, waitForCurrentConnectionUpdate, type DiscoveryPinOwner, type DiscoveryPinRecovery } from "@/lib/active-connection";
+import { areGraphTabsReady, captureGraphSessionOwner, createConnectionGraphOwner, createConnectionGraphReadGate, createDiscoveryCoordinator, isCurrentConnectionSession, isCurrentDiscoveryCycle, pinDiscoveryConnection, requestDiscoveryRetry, shouldReleaseConnectionSwitchAfterGraphReset, shouldShowConnectionUpdateWait, shouldStartDiscovery, waitForCurrentConnectionUpdate, type DiscoveryPinOwner, type DiscoveryPinRecovery } from "@/lib/active-connection";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -35,6 +35,7 @@ import GraphInfoProvider, { type GraphInfoPendingUpdates, type GraphInfoSync } f
 import { GRAPH_OFFLOAD_VERSION_THRESHOLD, MEMORY_USAGE_VERSION_THRESHOLD } from "./utils";
 import ProviderLayout from "./components/ProviderLayout";
 import { DemoLoadOutcome } from "./components/Tutorial";
+import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES, parseMaxSavedMessages } from "@/lib/maxSavedMessages";
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
@@ -940,7 +941,16 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
-    saveSettings: async () => {
+    saveSettings: () => {
+      if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
+        toast({
+          title: "Invalid Input",
+          description: `Please set 'Store latest interactions' between ${MIN_SAVED_MESSAGES} and ${MAX_SAVED_MESSAGES}.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+
       // Save settings to local storage
       localStorage.setItem("runDefaultQuery", newRunDefaultQuery.toString());
       localStorage.setItem("timeout", newTimeout.toString());
@@ -997,6 +1007,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         title: "Settings saved",
         description: "Your settings have been saved.",
       });
+      return true;
     },
     resetSettings: () => {
       setNewRunDefaultQuery(runDefaultQuery);
@@ -2144,7 +2155,9 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // been dropped would make FalkorDB re-create it — wait for the list. Tabs
   // also wait for the saved timeout, or the rebuild runs with timeout=0, and
   // for tutorial recovery, which may still be removing old samples.
-  const tabsReady = (tutorialOpen || graphNamesLoaded) && timeoutLoaded && tutorialRecoveryReady;
+  const tabsReady = areGraphTabsReady({
+    tutorialOpen, graphNamesLoaded, timeoutLoaded, tutorialRecoveryReady, graphRead: graphReadGate.capture(),
+  });
   const graphTabs = useGraphTabs({
     prefixReady: prefixReady && (activeConnectionId ?? prefixConnectionId) !== null
       && (activeConnectionId === null || activeConnectionId === prefixConnectionId),
@@ -2672,7 +2685,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const loadedGraphsSortOrder = normalizeGraphSortOrder(localStorage.getItem("graphsSortOrder"));
       setGraphsSortOrder(loadedGraphsSortOrder);
       setNewGraphsSortOrder(loadedGraphsSortOrder);
-      setMaxSavedMessages(parseInt(localStorage.getItem("maxSavedMessages") || "5", 10));
+      setMaxSavedMessages(parseMaxSavedMessages(localStorage.getItem("maxSavedMessages")));
       setShowPropertyKeyPrefix(localStorage.getItem("showPropertyKeyPrefix") === "true");
       setCypherOnly(localStorage.getItem("cypherOnly") === "true");
       setColumnWidth(parseInt(localStorage.getItem("columnWidth") || "25", 10));

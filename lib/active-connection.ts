@@ -85,6 +85,17 @@ export function shouldReleaseConnectionSwitchAfterGraphReset(active: string | nu
   return active !== null || pending === 0;
 }
 
+export function areGraphTabsReady(input: {
+  tutorialOpen: boolean;
+  graphNamesLoaded: boolean;
+  timeoutLoaded: boolean;
+  tutorialRecoveryReady: boolean;
+  graphRead: number | null;
+}): boolean {
+  return input.graphRead !== null && (input.tutorialOpen || input.graphNamesLoaded)
+    && input.timeoutLoaded && input.tutorialRecoveryReady;
+}
+
 export function createConnectionGraphReadGate() {
   let blocked = false;
   let revision = 0;
@@ -152,6 +163,16 @@ export type DiscoveryPinEnvironment = {
   update: (id: string) => Promise<void>;
 };
 
+export function classifyConnectionPin(
+  currentId: string | null,
+  sessionId: string | null | undefined,
+  targetId: string,
+): "already-pinned" | "same-session-bootstrap" | "changed" {
+  if (currentId === targetId) return "already-pinned";
+  if (currentId === null && sessionId === targetId) return "same-session-bootstrap";
+  return "changed";
+}
+
 export function decideDiscoveryPin(input: {
   currentId: string | null;
   sessionId: string | null | undefined;
@@ -160,8 +181,9 @@ export function decideDiscoveryPin(input: {
   switchTicket: number;
   owner: DiscoveryPinOwner | null;
 }): { invalidate: boolean; bootstrap: "set" | "clear" | "preserve" } {
-  const bootstrap = input.currentId === null && input.sessionId === input.targetId;
-  const repeat = input.currentId === input.targetId
+  const pin = classifyConnectionPin(input.currentId, input.sessionId, input.targetId);
+  const bootstrap = pin === "same-session-bootstrap";
+  const repeat = pin === "already-pinned"
     && input.owner?.id === input.targetId
     && input.owner.epoch === input.epoch
     && input.owner.switchTicket === input.switchTicket;

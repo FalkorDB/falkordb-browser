@@ -199,6 +199,7 @@ export function createConnectionUpdateCoordinator() {
 
 export class ConnectionSwitchRejectedError extends Error {
   readonly authoritative: boolean;
+  readonly adopted: string | null;
 
   constructor(requested: string, adopted: string | null, authoritative = false) {
     super(
@@ -209,6 +210,7 @@ export class ConnectionSwitchRejectedError extends Error {
     );
     this.name = "ConnectionSwitchRejectedError";
     this.authoritative = authoritative;
+    this.adopted = adopted;
   }
 }
 

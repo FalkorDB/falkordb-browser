@@ -152,7 +152,8 @@ type BrowserSettingsContextType = {
   };
   hasChanges: boolean;
   setHasChanges: Dispatch<SetStateAction<boolean>>;
-  saveSettings: () => void;
+  /** Saves the pending browser settings; returns false (after a toast) when they are invalid and nothing was saved. */
+  saveSettings: () => boolean;
   resetSettings: () => void;
   replayTutorial: () => void;
   tutorialOpen: boolean;
@@ -532,7 +533,7 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
     },
     hasChanges: false,
     setHasChanges: () => { },
-    saveSettings: () => { },
+    saveSettings: () => false,
     resetSettings: () => { },
     replayTutorial: () => { },
     tutorialOpen: false,

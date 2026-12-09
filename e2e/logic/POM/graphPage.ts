@@ -46,6 +46,18 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("selectGraph");
   }
 
+  public get graphPage(): Locator {
+    return this.page.getByTestId("graphPage");
+  }
+
+  public get memoryValue(): Locator {
+    return this.page.getByRole("button", { name: "Memory:" }).locator("..").locator("h2");
+  }
+
+  public get memoryLoadingIndicator(): Locator {
+    return this.page.getByRole("button", { name: "Memory:" }).locator("..").locator("svg.animate-spin");
+  }
+
   // CREATE
   public get create(): Locator {
     return this.page.getByTestId("createGraph");
@@ -110,6 +122,27 @@ export default class GraphPage extends BasePage {
     return this.uploadDialog.locator('input[type="file"]');
   }
 
+  public get uploadFilePreview(): Locator {
+    return this.uploadDialog.locator(".monaco-editor");
+  }
+
+  public get uploadViewFile(): Locator {
+    return this.uploadDialog.getByRole("button", { name: /Preview selected (Cypher|CSV) file/ });
+  }
+
+  public get uploadHidePreview(): Locator {
+    return this.uploadDialog.getByRole("button", { name: "Hide preview" });
+  }
+
+  public async getUploadPreviewContent(): Promise<string | undefined> {
+    return this.uploadDialog.evaluate(dialog => {
+      const monaco = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      return monaco?.editor.getEditors()
+        .find(editor => dialog.contains(editor.getContainerDomNode()))
+        ?.getValue();
+    });
+  }
+
   public get loadCsvTabTrigger(): Locator {
     return this.page.getByRole("tab", { name: "Load CSV" });
   }
@@ -167,6 +200,30 @@ export default class GraphPage extends BasePage {
   // MANAGE
   public get manage(): Locator {
     return this.page.getByTestId("manageGraphs");
+  }
+
+  public get graphListRows(): Locator {
+    return this.page.getByTestId("queryList").locator(":scope > li");
+  }
+
+  public get graphListPageButton(): (pageNumber: number) => Locator {
+    return (pageNumber: number) => this.page.getByRole("button", { name: `Page ${pageNumber}`, exact: true });
+  }
+
+  async useAlphabeticalGraphOrder(): Promise<void> {
+    await this.page.addInitScript(() => localStorage.setItem("graphsSortOrder", "a-z"));
+  }
+
+  async pressKey(key: string): Promise<void> {
+    await this.page.keyboard.press(key);
+  }
+
+  /** Blurs the graph search, then focuses it again without a key press (as when the window regains focus). */
+  async blurAndRefocusSearch(): Promise<void> {
+    const search = this.search();
+    await search.blur();
+    await expect(search).not.toBeFocused();
+    await search.focus();
   }
 
   public get manageContent(): Locator {
@@ -351,6 +408,14 @@ export default class GraphPage extends BasePage {
   // COUNT
   public get nodesCount(): Locator {
     return this.page.getByTestId("nodesCount");
+  }
+
+  public get propertyKeysCount(): Locator {
+    return this.page.getByTestId("propertyKeysCount");
+  }
+
+  public graphInfoLabel(name: string): Locator {
+    return this.page.getByTestId(`graphInfo${name}Node`);
   }
 
   public get nodesCountLoader(): Locator {
@@ -837,6 +902,60 @@ export default class GraphPage extends BasePage {
     return this.querySearchList.locator(
       ".monaco-list-row .contents, .monaco-list-row .label-name"
     );
+  }
+
+  public querySuggestion(name: string): Locator {
+    return this.querySearchList.locator(".monaco-list-row")
+      .filter({ has: this.page.locator(".label-name").getByText(name, { exact: true }) });
+  }
+
+  async openQuerySuggestions(): Promise<void> {
+    await this.page.keyboard.press("End");
+    await this.page.keyboard.press("Control+Space");
+  }
+
+  async procedureTokenType(): Promise<string> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      if (!m) throw new Error("Monaco is not available");
+      return m.editor.tokenize("SPpaths", "cypher-custom-language")[0]?.[0]?.type ?? "";
+    });
+  }
+
+  async waitForProcedureCatalog(): Promise<void> {
+    await expect.poll(() => this.procedureTokenType()).toMatch(/^function\./);
+  }
+
+  async acceptQuerySuggestion(name: string): Promise<void> {
+    const target = this.querySuggestion(name);
+    await expect(target).toBeVisible();
+    const focused = this.querySearchList.locator(".monaco-list-row.focused");
+    const targetIndexText = await target.getAttribute("data-index");
+    const focusedIndexText = await focused.getAttribute("data-index");
+    if (targetIndexText === null || focusedIndexText === null) {
+      throw new Error("Monaco suggestion row is missing its index");
+    }
+    const targetIndex = Number(targetIndexText);
+    const focusedIndex = Number(focusedIndexText);
+    if (!Number.isInteger(targetIndex) || !Number.isInteger(focusedIndex)) {
+      throw new Error("Monaco suggestion row has an invalid index");
+    }
+    const direction = targetIndex >= focusedIndex ? "ArrowDown" : "ArrowUp";
+    for (let i = 0; i < Math.abs(targetIndex - focusedIndex); i += 1) {
+      await this.page.keyboard.press(direction);
+    }
+    await expect(target).toHaveClass(/focused/);
+    await this.page.keyboard.press("Enter");
+  }
+
+  async queryText(): Promise<string> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      const container = document.querySelector('[data-testid="editorContainer"]');
+      const editor = m?.editor.getEditors().find((e) => container?.contains(e.getContainerDomNode()));
+      if (!editor) throw new Error("Monaco editor not found");
+      return editor.getValue();
+    });
   }
 
   private get duplicateGraphBtn(): Locator {

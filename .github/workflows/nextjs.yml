@@ -31,7 +31,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -113,7 +113,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -175,10 +175,24 @@ jobs:
           push: false
           tags: falkordb/falkordb-browser:test
           load: true
-          # Re-run the Alpine package upgrade; a cached layer can restore vulnerable packages.
+          # Refresh the upgrade and prevent cached runner layers restoring older packages.
           no-cache-filters: base,runner
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Show installed Alpine package versions
+        run: |
+          docker run --rm --entrypoint /bin/sh falkordb/falkordb-browser:test -c \
+            'set -e
+            cat /etc/alpine-release
+            packages=$(apk list --installed)
+            if printf "%s\n" "$packages" | grep -E "^(busybox|busybox-binsh|ssl_client|libcrypto3|libssl3)-[0-9]"; then
+              :
+            else
+              status=$?
+              if [ "$status" -ne 1 ]; then exit "$status"; fi
+              echo "Warning: no matching Alpine packages found" >&2
+            fi'
 
       - name: Run Trivy vulnerability scanner
         id: trivy-scan
