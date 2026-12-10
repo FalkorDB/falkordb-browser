@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request, type Route } from "@playwright/test";
 import type { FalkorDBCanvas, ForceGraphConfig } from "@falkordb/canvas";
 import type { SessionConnection } from "@/app/components/provider";
 import { getRandomString } from "../infra/utils";
@@ -7,6 +7,7 @@ import ApiCalls from "../logic/api/apiCalls";
 import GraphPage from "../logic/POM/graphPage";
 import HeaderComponent from "../logic/POM/headerComponent";
 import SchemaView from "../logic/POM/schemaView";
+import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent";
 import urls from "../config/urls.json";
 
 // Await the real async React handler, not just delivery of its network response.
@@ -37,6 +38,242 @@ test.describe("Graph operation race conditions", () => {
 
   test.afterEach(async () => {
     await browser.closeBrowser();
+  });
+
+  test("@admin keeps the graph list when a session refresh is processed during bootstrap", async () => {
+    const graphName = getRandomString("bootstrap-list");
+    const graphReceived = Promise.withResolvers<void>();
+    const graphDelivered = Promise.withResolvers<void>();
+    const firstPin = Promise.withResolvers<Request>();
+    const laterSessionGet = Promise.withResolvers<Request>();
+    const releaseOneSessionGet = Promise.withResolvers<void>();
+    const releaseOtherSessionGets = Promise.withResolvers<void>();
+    const releaseGraphs = Promise.withResolvers<void>();
+    const releaseAdditionalGraphs = Promise.withResolvers<void>();
+    const releasePins = Promise.withResolvers<void>();
+    const releaseDiscovery = Promise.withResolvers<void>();
+    const pins: string[] = [];
+    const outstanding = new Set<Request>();
+    let observeRefresh = false;
+    let refreshCaptured = false;
+    let discoveries = 0;
+    let graphRequests = 0;
+    let capturedGraph = false;
+    let page: Page | undefined;
+    let graphCreated = false;
+
+    try {
+      await apiCall.addGraph(graphName);
+      graphCreated = true;
+      const graph = await browser.createNewPage(GraphPage);
+      page = await browser.getPage();
+      const connections = new ConnectionManagerComponent(page);
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path === "/api/auth/session" || path === "/api/connections") outstanding.add(request);
+      });
+      page.on("requestfinished", request => { outstanding.delete(request); });
+      page.on("requestfailed", request => { outstanding.delete(request); });
+      await page.route("**/api/connections", async route => {
+        if (route.request().method() === "GET") {
+          discoveries += 1;
+          if (discoveries === 1) await releaseDiscovery.promise;
+        }
+        return route.continue();
+      });
+      await page.route("**/api/auth/session**", async route => {
+        if (route.request().method() === "GET" && observeRefresh) {
+          if (!refreshCaptured) {
+            refreshCaptured = true;
+            laterSessionGet.resolve(route.request());
+            await releaseOneSessionGet.promise;
+            const response = await route.fetch();
+            expect(response.status()).toBe(200);
+            const session = await response.json() as { user: { role: string } };
+            expect(session.user.role).not.toBe("Read-Only");
+            await route.fulfill({ response, json: { ...session, user: { ...session.user, role: "Read-Only" } } });
+            return;
+          } else {
+            await releaseOtherSessionGets.promise;
+          }
+        }
+        if (route.request().method() === "POST") {
+          const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
+          if (body.data?.activeConnectionId) {
+            pins.push(body.data.activeConnectionId);
+            if (pins.length === 1) firstPin.resolve(route.request());
+            await releasePins.promise;
+          }
+        }
+        return route.continue();
+      });
+      await page.route("**/api/graph", async route => {
+        if (route.request().method() !== "GET") return route.continue();
+        graphRequests += 1;
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const payload = await response.json() as { opts: string[] };
+        expect(payload.opts.includes(graphName)).toBe(true);
+        const firstGraph = !capturedGraph;
+        if (firstGraph) {
+          capturedGraph = true;
+          graphReceived.resolve();
+        }
+        await (firstGraph ? releaseGraphs.promise : releaseAdditionalGraphs.promise);
+        await route.fulfill({ response });
+        if (firstGraph) graphDelivered.resolve();
+      });
+      await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
+      await expect.poll(() => capturedGraph, { message: "Graph list request did not reach the gate" }).toBe(true);
+      await graphReceived.promise;
+      releaseDiscovery.resolve();
+      await expect.poll(() => pins.length, { message: "Bootstrap pin request did not start" }).toBeGreaterThan(0);
+      const firstPinRequest = await firstPin.promise;
+      await expect(graph.create).toBeVisible();
+      observeRefresh = true;
+      await page.evaluate(() => {
+        const channel = new BroadcastChannel("next-auth");
+        channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+        channel.close();
+      });
+      await expect.poll(() => refreshCaptured, { message: "No session refresh request reached the gate" }).toBe(true);
+      const gatedSessionRequest = await laterSessionGet.promise;
+      const sessionResponse = page.waitForResponse(response => response.request() === gatedSessionRequest);
+      releaseOneSessionGet.resolve();
+      const deliveredSessionResponse = await sessionResponse;
+      expect(deliveredSessionResponse.status()).toBe(200);
+      expect(await deliveredSessionResponse.finished()).toBeNull();
+      // The create control consumes the provider's read-only connection state.
+      // Its disappearance proves the intercepted refresh reached that provider.
+      await expect(graph.create).toHaveCount(0);
+      expect(pins).toHaveLength(1);
+      releaseGraphs.resolve();
+      releasePins.resolve();
+      releaseOtherSessionGets.resolve();
+      const pinResponse = await firstPinRequest.response();
+      expect(pinResponse?.status()).toBe(200);
+      expect(await pinResponse?.finished()).toBeNull();
+      await graphDelivered.promise;
+      await expect(connections.trigger).toBeEnabled();
+      await expect(
+        graph.graphSelector,
+        `First graph response delivered; graph requests: ${graphRequests}, discoveries: ${discoveries}, pins: ${pins.length}`,
+      ).toBeEnabled();
+      await expect.poll(() => outstanding.size, { message: "Connection/session requests did not drain" }).toBe(0);
+      expect(discoveries).toBe(1);
+      expect(pins).toHaveLength(1);
+      await graph.graphSelector.click();
+      await graph.selectItem("Graph", graphName).getByRole("button", { name: graphName, exact: true }).click();
+      await expect(graph.graphSelector).toHaveText(graphName);
+      releaseAdditionalGraphs.resolve();
+      await expect.poll(() => outstanding.size, { message: "Connection/session requests did not drain after selection" }).toBe(0);
+      expect(discoveries).toBe(1);
+      expect(pins).toHaveLength(1);
+    } finally {
+      releaseDiscovery.resolve();
+      releaseOneSessionGet.resolve();
+      releaseOtherSessionGets.resolve();
+      releaseGraphs.resolve();
+      releaseAdditionalGraphs.resolve();
+      releasePins.resolve();
+      graphReceived.resolve();
+      const launchedBrowser = browser.getContext()?.browser();
+      try {
+        await page?.unrouteAll({ behavior: "wait" });
+      } finally {
+        await browser.closeBrowser();
+      }
+      if (graphCreated && (!page || !launchedBrowser)) throw new Error("Cannot clean up fixture: browser ownership is uncertain");
+      if (page && !page.isClosed()) throw new Error("Cannot clean up fixture: browser page is still open");
+      if (launchedBrowser?.isConnected()) throw new Error("Cannot clean up fixture: browser is still connected");
+      if (graphCreated) {
+        const result = await apiCall.removeGraph(graphName);
+        expect(result.status).toBe(200);
+      }
+    }
+  });
+
+  test("@admin a bootstrap pin can be selected again after a transport failure", async () => {
+    const graphName = getRandomString("bootstrap-pin-owner");
+    const firstPin = Promise.withResolvers<Request>();
+    const firstPinAction = Promise.withResolvers<"reject" | "continue">();
+    const secondPin = Promise.withResolvers<Request>();
+    const pins: string[] = [];
+    let page: Page | undefined;
+    let graphCreated = false;
+
+    try {
+      await apiCall.addGraph(graphName);
+      graphCreated = true;
+      const graph = await browser.createNewPage(GraphPage);
+      page = await browser.getPage();
+      const connections = new ConnectionManagerComponent(page);
+      await page.route("**/api/auth/session**", async route => {
+        if (route.request().method() === "POST") {
+          const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
+          if (body.data?.activeConnectionId) {
+            pins.push(body.data.activeConnectionId);
+            if (pins.length === 1) {
+              firstPin.resolve(route.request());
+              if (await firstPinAction.promise === "reject") {
+                await route.fulfill({ status: 500, json: { message: "Intentional transport failure" } });
+              } else {
+                await route.continue();
+              }
+              return;
+            }
+            if (pins.length === 2) secondPin.resolve(route.request());
+          }
+        }
+        await route.continue();
+      });
+
+      await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
+      await expect.poll(() => pins.length, { message: "Bootstrap pin request did not start" }).toBeGreaterThan(0);
+      const firstRequest = await firstPin.promise;
+      firstPinAction.resolve("reject");
+      const rejectedResponse = await firstRequest.response();
+      expect(rejectedResponse?.status()).toBe(500);
+      expect(await rejectedResponse?.finished()).toBeNull();
+      await expect(connections.errorToast("Failed to load connections")).toBeVisible();
+      await expect(connections.trigger).toBeEnabled();
+      await connections.selectConnectionById(pins[0]);
+      await expect.poll(() => pins.length, { message: "Manual pin retry did not start" }).toBeGreaterThan(1);
+      const retryRequest = await secondPin.promise;
+      const retryResponse = await retryRequest.response();
+      if (!retryResponse) throw new Error("Manual pin retry had no response");
+      expect(retryResponse.status()).toBe(200);
+      expect(await retryResponse.finished()).toBeNull();
+      const retrySession = await retryResponse.json() as { activeConnectionId?: string; connectionUpdateAccepted?: boolean };
+      expect(retrySession.connectionUpdateAccepted).toBe(true);
+      expect(retrySession.activeConnectionId).toBe(pins[0]);
+      await expect(connections.trigger).toBeEnabled();
+      expect(pins).toEqual([pins[0], pins[0]]);
+      await expect(graph.graphSelector).toBeEnabled();
+      await graph.graphSelector.click();
+      await graph.selectItem("Graph", graphName).getByRole("button", { name: graphName, exact: true }).click();
+      await expect(graph.graphSelector).toHaveText(graphName);
+      const graphRequest = page.waitForRequest(request =>
+        request.method() === "GET" && new URL(request.url()).pathname === "/api/graph"
+      );
+      await graph.graphSelector.click();
+      expect((await graphRequest).headers()["x-connection-id"]).toBe(pins[0]);
+    } finally {
+      firstPinAction.resolve("continue");
+      const launchedBrowser = browser.getContext()?.browser();
+      try {
+        await page?.unrouteAll({ behavior: "wait" });
+      } finally {
+        await browser.closeBrowser();
+      }
+      if (graphCreated && (!page || !launchedBrowser)) throw new Error("Cannot clean up fixture: browser ownership is uncertain");
+      if (page && !page.isClosed()) throw new Error("Cannot clean up fixture: browser page is still open");
+      if (launchedBrowser?.isConnected()) throw new Error("Cannot clean up fixture: browser is still connected");
+      if (graphCreated) {
+        const result = await apiCall.removeGraph(graphName);
+        expect(result.status).toBe(200);
+      }
+    }
   });
 
   test("@admin a held expansion cannot overwrite another tab or cancel its restore", async () => {

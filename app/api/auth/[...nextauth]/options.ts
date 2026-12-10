@@ -19,6 +19,7 @@ import {
 import {
   BINDING_VERSION,
   PAT_BINDING_VERSION,
+  applySessionConnectionUpdate,
   isConnectionRecord,
   isEndpointBound,
   isUsableConnectionRecord,
@@ -1054,6 +1055,7 @@ const authOptions: NextAuthConfig = {
   ],
   callbacks: {
     async jwt({ token, user, trigger, session: updateData }) {
+      delete token.connectionUpdateAccepted;
       if (user) {
         // Store only the active connection's flat fields + its ID.
         // The full list of connections lives in the Token DB and is
@@ -1128,28 +1130,13 @@ const authOptions: NextAuthConfig = {
         if (updateData.activeConnectionId !== undefined) {
           const newConnId = updateData.activeConnectionId as string;
 
-          // The id and the host/port/username it resolves to are one value, not
-          // two: the client derives its connection-scoped storage prefix from
-          // those fields and pairs it with this id, and ciphertext is bound to
-          // the same triple server-side. Committing the id while the lookup
-          // fails would leave the session naming connection B with A's host,
-          // port and username — the client's "prefix and id agree" checks would
-          // then pass on a pairing that is actually crossed, and a save would
-          // file B-owned ciphertext under A's key. So switch both together or
-          // neither, and let an unresolvable record leave the token untouched;
-          // the client sees the session still naming the old connection and
-          // rolls its pin back.
+          // A previous response may have put its acknowledgment in the JWT.
+          // Only this update may confirm its own record lookup.
+          token.connectionUpdateAccepted = false;
           try {
             const storage = StorageFactory.getStorage();
             const tokenData = await storage.fetchTokenById(newConnId);
-            if (isUsableConnectionRecord(tokenData, token.id as string)) {
-              token.activeConnectionId = newConnId;
-              token.host = tokenData.host;
-              token.port = tokenData.port;
-              token.username = tokenData.username || "default";
-              token.role = tokenData.role;
-              token.tls = tokenData.tls ?? false;
-            } else {
+            if (!applySessionConnectionUpdate(token, newConnId, tokenData)) {
               // eslint-disable-next-line no-console
               console.warn("JWT update: ignoring switch to a connection that is not usable for this session");
             }
@@ -1182,6 +1169,9 @@ const authOptions: NextAuthConfig = {
         return {
           ...session,
           activeConnectionId: activeId,
+          ...(typeof token.connectionUpdateAccepted === "boolean"
+            ? { connectionUpdateAccepted: token.connectionUpdateAccepted }
+            : {}),
           user: {
             ...session.user,
             id: token.id as string,

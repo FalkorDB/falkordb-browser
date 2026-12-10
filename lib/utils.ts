@@ -981,6 +981,7 @@ export async function securedFetch(
   // "no connection", so a poll that captured null at start can't be silently
   // re-pinned to whatever connection later becomes active.
   connectionId?: string | null,
+  isSessionOwnerCurrent?: () => boolean,
 ): Promise<Response> {
   // Callers that set X-Connection-Id explicitly take priority over the global.
   const effectiveInit = { ...init };
@@ -996,8 +997,10 @@ export async function securedFetch(
 
   // Sign out only on an explicit X-Session-Invalid signal, not on all 401s.
   if (status === 401 && response.headers.get("X-Session-Invalid") === "1") {
-    triggerSessionInvalidationSignOut();
-    setIndicator("offline");
+    if (!isSessionOwnerCurrent || isSessionOwnerCurrent()) {
+      triggerSessionInvalidationSignOut();
+      setIndicator("offline");
+    }
     return response;
   }
 
@@ -2169,6 +2172,7 @@ export async function fetchOptions(
   setIndicator: (indicator: "online" | "offline") => void,
   indicator: "online" | "offline",
   connectionId?: string | null,
+  isSessionOwnerCurrent?: () => boolean,
 ): Promise<{ opts: string[]; autoSelect: string | null } | null> {
   if (indicator === "offline") return null;
 
@@ -2180,6 +2184,7 @@ export async function fetchOptions(
     toast,
     setIndicator,
     connectionId,
+    isSessionOwnerCurrent,
   );
 
   if (!result.ok) return null;

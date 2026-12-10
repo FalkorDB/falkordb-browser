@@ -48,7 +48,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
     const { markGraphNamesKnown } = useContext(GraphContext);
     const { recoveryReady } = useContext(GraphTabsContext);
     const isMobile = useIsMobile();
-    const { isReadOnly, supportsOffload, offloadedGraphs, refreshOffloadedGraphs, pruneOffloadedGraphs, renameOffloadedGraph, supersedeGraphRefreshes, activeConnectionId, prefixConnectionId } = useContext(ConnectionContext);
+    const { isReadOnly, supportsOffload, offloadedGraphs, refreshOffloadedGraphs, pruneOffloadedGraphs, renameOffloadedGraph, supersedeGraphRefreshes, activeConnectionId, prefixConnectionId, graphReadGate, captureGraphSessionOwner } = useContext(ConnectionContext);
     const {
         settings: {
             graphInfo: { showMemoryUsage },
@@ -163,6 +163,8 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
 
     const getOptions = useCallback(async () => {
         if (!canRefreshRef.current) return;
+        const graphRead = graphReadGate.capture();
+        if (graphRead === null) return;
         // Pin the refresh to the connection active when it started and discard a
         // stale result if the connection changed mid-flight (epoch), a mutation
         // published a confirmed list (generation) or a newer refresh on the same
@@ -171,12 +173,18 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
         const startEpoch = getConnectionEpoch();
         const generation = getGraphListGeneration();
         const cid = getActiveConnectionIdGlobal();
+        const isSessionOwnerCurrent = captureGraphSessionOwner();
         const isCurrent = () => canRefreshRef.current && getConnectionEpoch() === startEpoch
+            && isSessionOwnerCurrent()
+            && graphReadGate.isCurrent(graphRead)
             && getGraphListGeneration() === generation
             && optionsSeqRef.current === seq;
         const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;
         const gInd = (i: "online" | "offline") => { if (isCurrent()) setIndicator(i); };
-        const res = await fetchOptions(gToast, gInd, indicator, cid);
+        const res = await fetchOptions(
+            gToast, gInd, indicator, cid,
+            () => isSessionOwnerCurrent() && getConnectionEpoch() === startEpoch && graphReadGate.isCurrent(graphRead),
+        );
         if (!isCurrent() || !res) return;
         // Offloaded graphs can change between refreshes, so keep the enterprise
         // load indicators in sync with the list. The stubs are refreshed BEFORE
@@ -196,7 +204,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
             autoSelectedRef.current = res.autoSelect;
             setSelectedValue(res.autoSelect);
         }
-    }, [toast, setIndicator, indicator, setSelectedValue, setOptions, refreshOffloadedGraphs, markGraphNamesKnown]);
+    }, [toast, setIndicator, indicator, setSelectedValue, setOptions, refreshOffloadedGraphs, markGraphNamesKnown, graphReadGate, captureGraphSessionOwner]);
 
     const loadMemory = useCallback((opt: string) =>
         async () => {
