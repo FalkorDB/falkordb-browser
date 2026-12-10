@@ -197,7 +197,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
   coverage when Playwright runs. If the trusted base has moved smoke coverage to a
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
-  smoke coverage; before that migration, Build must still produce its smoke coverage.
+  smoke coverage, unless the PR changes that workflow, in which case the matrix
+  jobs must run; before that migration, Build must still produce its smoke coverage.
   When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. Before each success it checks
   for changes to the coverage workflow definitions; unrelated base advances do

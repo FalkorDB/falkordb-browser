@@ -654,6 +654,8 @@ export async function gate({
     // workflow change may be absent from the returned records.
     const changed = pr && (changes.some((change) => change.filename === file || change.previous_filename === file)
       || (changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha)));
+    if (name === 'Playwright Tests' && changed && baseMatrixSmoke
+      && definitions.get(baseSha) !== definitions.get(sha) && !expected.includes(name)) expected.push(name);
     for (const [ref, workflow] of definitions) {
       if (!expected.includes(name) && (filtersApply(files) || (changed && ref === baseSha))
         && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);

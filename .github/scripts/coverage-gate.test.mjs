@@ -664,6 +664,19 @@ test('gate: failure to resolve the current base tip fails closed', async () => {
   await assert.rejects(gate(unavailable.args), /base unavailable/);
 });
 
+test('gate: a missing trusted base workflow fails closed', async () => {
+  const missing = world({
+    runs: ALL_DONE,
+    workflowOf: (file, ref) => {
+      if (ref === 'base-sha' && file.endsWith('/playwright.yml')) {
+        throw Object.assign(new Error('base workflow not found'), { status: 404 });
+      }
+      return readFileSync(`${ROOT}${file}`, 'utf8');
+    },
+  });
+  await assert.rejects(gate(missing.args), /base workflow not found/);
+});
+
 test('gate: relevant workflow changes during evaluation do not produce a success', async () => {
   const advancing = world({
     runs: ALL_DONE, baseTip: ['base-sha', 'new-base-sha'],
@@ -820,6 +833,33 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   });
   assert.equal(await gate(noSmoke.args), false);
   assert.match(noSmoke.posted[0], /No smoke coverage/);
+});
+
+test('gate: a skipped changed workflow cannot downgrade trusted matrix smoke', async () => {
+  const filters = '    paths-ignore:\n      - "**/*.md"\n      - ".github/workflows/**"\n';
+  const filteredMatrix = MATRIX_WORKFLOW.replace('  pull_request:\n', `  pull_request:\n${filters}`);
+  const filteredLegacy = `name: Playwright Tests\non:\n  pull_request:\n${filters}jobs:\n`;
+  const downgraded = world({
+    files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml')
+      ? (ref === SHA ? filteredLegacy : filteredMatrix) : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(downgraded.args), false);
+  assert.match(downgraded.posted[0], /Playwright Tests never ran/);
+});
+
+test('gate: a skipped changed matrix workflow still requires trusted matrix jobs', async () => {
+  const filters = '    paths-ignore:\n      - "**/*.md"\n      - ".github/workflows/**"\n';
+  const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', `  pull_request:\n${filters}`);
+  const changed = world({
+    files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml')
+      ? filtered + (ref === SHA ? '\n# changed' : '') : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(changed.args), false);
+  assert.match(changed.posted[0], /Playwright Tests never ran/);
 });
 
 test('gate: a PR cannot move smoke to a skipped matrix workflow', async () => {
