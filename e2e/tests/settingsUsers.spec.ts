@@ -323,9 +323,12 @@ test.describe('@Config Settings users tests', () => {
                         await expect(login.aclSaveWarning).toBeHidden();
                     }
                     expect(await page.evaluate(key => window.sessionStorage.getItem(key), PASSWORD_CHANGE_NOTICE_KEY)).toBeNull();
+                    await expect.poll(() => new URL(page.url()).searchParams.has("host")).toBe(false);
                     await page.reload();
                     await expect(login.passwordChangedMessage).toBeHidden();
                     await expect(login.aclSaveWarning).toBeHidden();
+                    await expect(login.hostField).not.toHaveValue(connection.host);
+                    await expect(login.usernameField).not.toHaveValue(username);
                 }
             }
             if (!signOutFails) {
