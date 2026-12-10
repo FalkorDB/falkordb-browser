@@ -1237,7 +1237,7 @@ const swaggerSpec = {
                   type: "object",
                   properties: {
                     result: {
-                      description: "Query result containing the requested information"
+                      description: "Query result containing the requested information in data rows with an info field"
                     }
                   }
                 }
@@ -1271,6 +1271,59 @@ const swaggerSpec = {
           "200": {
             description: "Element counts retrieved successfully"
           }
+        }
+      }
+    },
+    "/api/graph/{graph}/load-csv": {
+      post: {
+        tags: ["Graph"],
+        summary: "Import an uploaded CSV",
+        description: "Runs LOAD CSV using an owner-scoped temporary upload. Successful imports delete the temporary file; query failures retain it for retry.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        parameters: [
+          { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["key", "body"],
+                properties: {
+                  key: { type: "string", description: "Temporary CSV upload key" },
+                  withHeaders: { type: "boolean" },
+                  body: { type: "string", description: "Cypher following the LOAD CSV clause" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Streamed JSON result. Query errors have an error object with status 422; inaccessible CSV sources report a storage configuration error.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    message: { type: "string" },
+                    result: { type: "object" },
+                    error: {
+                      type: "object",
+                      properties: { message: { type: "string" }, status: { type: "integer" } }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { description: "Invalid request" },
+          "401": { description: "Authentication required" },
+          "403": { description: "Upload disabled or connection is read-only" },
+          "404": { description: "Temporary upload not found" },
+          "422": { description: "CSV storage URL or file validation failed" },
+          "500": { description: "Failed to start the import" }
         }
       }
     },

@@ -90,68 +90,6 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
-  smoke-tests:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    services:
-      falkordb:
-        # Pinned to a specific release so PR smoke tests are deterministic: a
-        # server-side error rewording can't break unrelated PRs here. The
-        # drift-canary workflow runs the same tests against :latest to catch drift.
-        image: falkordb/falkordb:v4.18.10
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-      - name: Install dependencies
-        run: npm ci --no-audit --progress=false
-      - name: Run smoke tests against FalkorDB
-        run: npm run test:smoke
-        env:
-          FALKORDB_SMOKE: "1"
-          FALKORDB_URL: redis://localhost:6379
-          NODE_V8_COVERAGE: coverage/raw/smoke
-      - name: Build the smoke coverage report
-        if: ${{ !cancelled() }}
-        run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage/smoke/codecov.json
-          disable_search: true
-          flags: smoke
-          name: smoke
-          # A failed upload (no token on Dependabot's runs, a Codecov outage)
-          # does not fail the tests: coverage-gate.mjs fails the coverage
-          # statuses on any missing upload instead.
-          fail_ci_if_error: false
-      - name: Keep the coverage report
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-smoke
-          path: coverage/smoke/
-          retention-days: 3
-          if-no-files-found: ignore
-          overwrite: true
-
   security-scan:
     runs-on: ubuntu-latest
     permissions:

@@ -31,6 +31,18 @@ export const DUMP_RESTORE_ENABLED: boolean = false;
 export const CSV_UPLOAD_ENABLED: boolean = true;
 
 /**
+ * LOAD CSV rejected the source's scheme: "Unsupported URI" (4.x) or
+ * "File path must start with 'file://' prefix" (6.x).
+ */
+export const CSV_UNSUPPORTED_URI_PATTERN = /^(?:Unsupported URI|File path must start with 'file:\/\/' prefix)$/i;
+
+/**
+ * LOAD CSV could not open the source: "Error opening CSV URI: ..." (4.x) or
+ * "Failed to canonicalize import folder|file path ..." (6.x).
+ */
+export const CSV_OPEN_ERROR_PATTERN = /^(?:Error opening CSV URI:|Failed to canonicalize (?:import folder|file path)\b)/i;
+
+/**
  * Split a Cypher batch file into individual statements on top-level `;`,
  * ignoring separators inside string/backtick literals and `//` or `/* *\/`
  * comments. Pure and side-effect free so it can be unit tested in isolation.

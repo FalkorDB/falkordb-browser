@@ -423,6 +423,7 @@ test.describe("Tutorial", () => {
 
     test("@admin returning during an unfinished recovery runs a fresh owner sweep", async () => {
         test.setTimeout(60_000);
+        await apiCall.runQuery(userGraph, "CREATE (:Mine)");
         await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
         const connections = await mockTutorialConnectionSwitches(page);

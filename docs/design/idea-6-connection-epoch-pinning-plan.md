@@ -243,7 +243,9 @@ session's existing connection, recorded in `sameConnectionBootstrapRef` with the
 and restored tabs are kept, and a later epoch bump invalidates the record. When discovery instead adopts a
 different connection, `pinAndSync` bumps `contextGen` and supersedes in-flight graph lists
 (`supersedeGraphLists`) first: `null → B` bumps no epoch, so a tab query restored, or a graph list read,
-under the session's connection would otherwise commit into B's state. Restored tabs additionally
+under the session's connection would otherwise commit into B's state. Repeated discovery of an already
+pinned connection does not supersede its graph list or erase an uncommitted same-connection bootstrap;
+there may be no subsequent state change to start a replacement refresh. Restored tabs additionally
 wait for the saved query timeout (`lib/timeoutInitialization.ts`), keyed on the session's user and
 connection details plus the storage prefix's connection, so a reload never re‑runs them with
 `timeout=0`.

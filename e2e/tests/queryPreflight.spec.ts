@@ -235,7 +235,7 @@ test.describe("Query pre-flight and FalkorDB grammar extensions", () => {
         await graph.clickRunQuery(false);
 
         expect(await graph.getErrorToastTitle()).toBe("Error");
-        expect(await graph.getErrorToastText()).toContain("Error opening CSV URI");
+        expect(await graph.getErrorToastText()).toMatch(/Error opening CSV URI:|Failed to canonicalize (?:file path|import folder)/);
         // The server's wording is opaque on its own; the hint is what explains it.
         await expect(graph.errorToast.getByTestId("toast-hint")).toContainText("import folder");
 

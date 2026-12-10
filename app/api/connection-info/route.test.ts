@@ -19,6 +19,7 @@ registerHooks({
             if (specifier === "@/app/api/auth/[...nextauth]/options") return { url: authModule, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "@/app/api/utils") return nextResolve(new URL("../utils.ts", import.meta.url).href, context);
+            if (specifier === "@/lib/connectionInfo") return nextResolve(new URL("../../../lib/connectionInfo.ts", import.meta.url).href, context);
         }
         return nextResolve(specifier, context);
     },

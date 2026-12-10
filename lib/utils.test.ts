@@ -47,6 +47,7 @@ const {
   getGraphListGeneration,
   getMemoryUsage,
   getMetaStats,
+  getPropertyKeys,
   getQueryWithLimit,
   getSchema,
   getSSEGraphResult,
@@ -620,6 +621,28 @@ describe("toUserFriendlyMessage syntax errors", () => {
     assert.equal(result.rawMessage, raw);
     assert.equal(result.syntaxError?.message, "Invalid input 'nod'");
     assert.match(renderToStaticMarkup(result.description), /Invalid input &#x27;nod&#x27;/);
+    assert.match(result.hint ?? "", /highlighted position/);
+  });
+
+  it("uses the FOREACH catalog hint without losing the syntax position", () => {
+    const query = "MATCH (n) FOREACH (x IN [1] | RETURN x)";
+    const raw = `Invalid input 'RETURN': expected ')', errCtx: ${query}, pos 29`;
+    const result = toUserFriendlyMessage(raw, 400, { query });
+    assert.equal(result.title, "Syntax Error");
+    assert.match(result.hint ?? "", /FOREACH can only contain updating clauses/);
+    assert.match(result.hintLink?.href ?? "", /cypher\/foreach\.html$/);
+    assert.equal(result.syntaxError?.contextOffset, query.indexOf("RETURN"));
+    assert.match(renderToStaticMarkup(result.description), /<span class="font-bold text-xl underline mx-1">R<\/span>ETURN/);
+  });
+
+  it("does not derive a syntax hint from text in the query excerpt", () => {
+    const query = "RETURN 'division by zero' + )";
+    const raw = `Invalid input RParen, errCtx: ${query}, pos ${query.indexOf(")")}`;
+    const result = toUserFriendlyMessage(raw, 400, { query });
+    assert.equal(result.title, "Syntax Error");
+    assert.equal(result.syntaxError?.contextOffset, query.indexOf(")"));
+    assert.match(result.hint ?? "", /highlighted position/);
+    assert.equal(result.hintLink, undefined);
   });
 
   it("highlights a likely function-argument typo using the query context", () => {
@@ -629,6 +652,32 @@ describe("toUserFriendlyMessage syntax errors", () => {
     assert.equal(result.title, "Syntax Error");
     assert.match(markup, /&#x27;nod&#x27; not defined/);
     assert.match(markup, /<span class="font-bold text-xl underline mx-1">n<\/span>od/);
+  });
+
+  it("formats a syntax error against the executed query when a UNION is wrapped", () => {
+    const query = "RETURN 1 UNION RETURN )";
+    const [executedQuery] = getQueryWithLimit(query, 300);
+    const position = executedQuery.indexOf(")");
+    const raw = `Invalid input RParen, errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${position}`;
+    const result = toUserFriendlyMessage(raw, 400, { query, executedQuery });
+
+    assert.equal(result.title, "Syntax Error");
+    assert.equal(result.syntaxError?.context, executedQuery);
+    assert.equal(result.syntaxError?.contextOffset, position);
+    assert.match(renderToStaticMarkup(result.description), /<span class="font-bold text-xl underline mx-1">\)<\/span>/);
+  });
+
+  it("uses the executed query when an appended limit causes the syntax error", () => {
+    const query = "RETURN 1 +";
+    const [executedQuery] = getQueryWithLimit(query, 300);
+    const position = executedQuery.indexOf("LIMIT");
+    const raw = `Invalid input 'LIMIT': expected an expression, errCtx: ${executedQuery}, pos ${position}`;
+    const result = toUserFriendlyMessage(raw, 400, { query, executedQuery });
+
+    assert.equal(result.title, "Syntax Error");
+    assert.equal(result.syntaxError?.context, executedQuery);
+    assert.equal(result.syntaxError?.contextOffset, position);
+    assert.match(renderToStaticMarkup(result.description), /<span class="font-bold text-xl underline mx-1">L<\/span>IMIT/);
   });
 });
 
@@ -1188,6 +1237,26 @@ describe("getSSEGraphResult POST failures", () => {
     assert.deepEqual(indicators, ["offline"]);
   });
 
+  it("uses the executed query for a rewritten syntax error and retains the source query", async () => {
+    const query = "RETURN 1 UNION RETURN )";
+    const [executedQuery] = getQueryWithLimit(query, 300);
+    const raw = `Invalid input RParen, errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${executedQuery.indexOf(")")}`;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true, value: { location: { href: "http://localhost/graph", origin: "http://localhost" } },
+    });
+    globalThis.fetch = async () => new Response(JSON.stringify({ message: raw }), { status: 400 });
+    const toasts: Array<Record<string, unknown>> = [];
+    await assert.rejects(getSSEGraphResult(
+      `/api/graph/demo?query=${encodeURIComponent(executedQuery)}`,
+      toast => { toasts.push(toast as Record<string, unknown>); },
+      noopIndicator,
+      { query, method: "POST" },
+    ));
+    assert.equal(toasts[0].title, "Syntax Error");
+    assert.equal(toasts[0].query, query);
+    assert.match(renderToStaticMarkup(toasts[0].description as React.ReactNode), /<span class="font-bold text-xl underline mx-1">\)<\/span>/);
+  });
+
   it("falls back to a generic message for an empty 401 body", async () => {
     const { error, toasts, indicators } = await runPost(async () => new Response(null, { status: 401 }));
     assert.equal(error.message, "Request failed");
@@ -1508,6 +1577,28 @@ describe("getSSEGraphResult error handling", () => {
       assert.equal(typeof payload.title, "string");
       // The raw server message is preserved (verbatim or behind "See more").
       assert.ok(JSON.stringify(payload).includes("Syntax error near WHERE"));
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it("uses the executed query for rewritten syntax errors from EventSource", async () => {
+    const mock = installMockEventSource();
+    const toasts: Array<Record<string, unknown>> = [];
+    try {
+      const query = "RETURN 1 UNION RETURN )";
+      const [executedQuery] = getQueryWithLimit(query, 300);
+      const raw = `Invalid input RParen, errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${executedQuery.indexOf(")")}`;
+      const promise = getSSEGraphResult(
+        `api/graph/demo?query=${encodeURIComponent(executedQuery)}`,
+        toast => { toasts.push(toast as Record<string, unknown>); },
+        noopIndicator,
+        { query },
+      );
+      mock.getInstance().listeners.error({ data: JSON.stringify({ message: raw, status: 400 }) } as MessageEvent);
+      await assert.rejects(promise);
+      assert.equal(toasts[0].title, "Syntax Error");
+      assert.equal(toasts[0].query, query);
     } finally {
       mock.restore();
     }
@@ -2353,6 +2444,38 @@ describe("getSchema", () => {
   });
 });
 
+describe("getPropertyKeys", () => {
+  it("reads over the always read-only GET stream so a deleted graph is never recreated", async () => {
+    const mock = installMockEventSource();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => { throw new Error("POST would run GRAPH.QUERY"); }) as typeof fetch;
+    try {
+      const promise = getPropertyKeys("my graph", noopToast, noopIndicator, { connectionId: "conn-1" });
+      const instance = mock.getInstance();
+      const url = new URL(instance.url, "http://localhost");
+      assert.equal(url.pathname, "/api/graph/my%20graph");
+      assert.equal(url.searchParams.get("query"), "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS info");
+      assert.equal(url.searchParams.get("connectionId"), "conn-1");
+      instance.listeners.result({ data: JSON.stringify({ data: [{ info: "name" }, { info: 7 }, null, { info: "age" }] }) } as MessageEvent);
+      assert.deepEqual(await promise, ["name", "age"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      mock.restore();
+    }
+  });
+
+  it("returns no keys for a missing name or a malformed result", async () => {
+    assert.deepEqual(await getPropertyKeys("", noopToast, noopIndicator), []);
+    const mock = installMockEventSource();
+    try {
+      const promise = getPropertyKeys("g", noopToast, noopIndicator);
+      mock.getInstance().listeners.result({ data: JSON.stringify({ data: "nope" }) } as MessageEvent);
+      assert.deepEqual(await promise, []);
+    } finally {
+      mock.restore();
+    }
+  });
+});
 // Kept last: its final case completes a sign-out, which (as in the browser, where the
 // page then navigates away) leaves utils.ts's in-flight sign-out guard set for the
 // rest of this process, so any sign-out test after it would see no attempt.

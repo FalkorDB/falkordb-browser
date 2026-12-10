@@ -2,6 +2,12 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Graph information and completion
+
+The Graph Info panel lists the selected graph's property keys. The main and
+query-history editors use those keys for property completion and retrieve
+available procedures from the connected server.
+
 ## Automatic query limiting
 
 When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query
@@ -35,7 +41,8 @@ The full server message is always shown — recognized errors display it directl
 toast shows a friendlier summary instead, you can expand **"See more"** to read the raw text and
 use **"Copy"** for one-click copy into a bug report. Where helpful, a hint includes a
 **"Learn more →"** link to the matching FalkorDB docs page, and the query-timeout hint deep-links
-straight to the **timeout field in Settings**. Hints are currently English-only; localization is a
+straight to the **timeout field in Settings**. Recognized syntax errors show their specific hint
+and link alongside the highlighted error position. Hints are currently English-only; localization is a
 deliberate follow-up (it pairs with introducing stable structured error codes).
 The logic lives in `lib/cypherSuggestions.ts`, `lib/cypherDiagnostics.ts`, and `lib/aiFix.ts`,
 with the static hint catalog (and its optional docs/deep-links) in `lib/cypherErrors.ts` and the
@@ -170,3 +177,9 @@ Custom expiration dates use the selected local calendar day, ending at
 23:59:59.999 in the browser's timezone, including daylight-saving transitions.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
+
+## Support widget
+
+On desktop, the floating support widget does not cover controls: token revocation
+controls leave room for it, and the chat panel sits above it so its send button stays
+reachable.

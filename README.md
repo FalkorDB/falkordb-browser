@@ -40,7 +40,8 @@ behind a mobile shell.
 ## Highlights
 
 - **Cypher editor.** Syntax highlighting, autocomplete, inline diagnostics with
-  "Did you mean…?" quick fixes, and a searchable query history.
+  "Did you mean…?" quick fixes, and a searchable query history. Syntax markers account
+  for Unicode and server position differences on FalkorDB 4.x and 6.x.
 - **Interactive graph canvas.** Explore results in 2D or 3D, search elements, filter by label
   and relationship type, and style nodes per label (color, size, caption).
 - **Tables and query plans.** Switch to a table view, and read `EXPLAIN` and `PROFILE` output
@@ -56,6 +57,10 @@ behind a mobile shell.
   Existing TLS files are temporarily reused, but newly uploaded files take precedence; a client certificate and key must be uploaded together.
 
 See the [feature overview](readme-browser.md) for every page, panel and workflow.
+
+FalkorDB Browser supports FalkorDB 4.x (C engine) and 6.x (Rust engine), on Redis or
+Valkey-backed server distributions. CI validates pinned 4.x and 6.x releases; `latest`
+continues to be the local quick-start image and the drift-canary target.
 
 ## Quick start
 
@@ -195,6 +200,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   the security scan) do not, and a Codecov upload error never fails a test job
   (`.github/scripts/coverage-gate.mjs`). Dependabot runs only get Dependabot secrets, so
   `CODECOV_TOKEN` must also be set as a Dependabot secret for their coverage to upload.
+  The updated gate requires each server line's smoke and Playwright coverage jobs and
+  uploads separately, and recognizes older non-matrix workflows.
   Manual (`workflow_dispatch`) runs do not upload: the gate does not count them, and their
   uploads, named like the PR's or push's, would stand in for one that was lost.
   Each job keeps its report as a `coverage-*` workflow artifact for 3 days.
@@ -214,23 +221,24 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   missing recordings or recorder errors fail collection, even when server coverage exists.
   Original script responses are captured in case Chromium loses a source during
   navigation; a source missing from both the recording and its response fails collection.
-  Server-only test jobs do not require or launch a browser. The gate waits for all six
-  shard uploads plus the TLS, cluster and stateless uploads, and the Docker upload
-  when the workflow declares it, not just an `e2e` flag from one job.
+  Server-only test jobs do not require or launch a browser. For each server line (4.x and
+  6.x) the updated gate waits for the smoke upload, all six shard uploads and the TLS,
+  cluster, stateless and Docker uploads,
+  not just an `e2e` or `smoke` flag from one job.
   It waits up to 15 minutes for required uploads to appear
-  and finish processing before reporting missing names. Docker is required only
-  when the measured commit's workflow declares Docker coverage; reruns of older
-  workflows retain their original requirements.
+  and finish processing before reporting missing names. Docker coverage is
+  required for the PR and push Playwright runs the gate checks; manual runs do
+  not upload coverage.
 
   Docker smoke tests still check the normal production image first. They also run against
   a separate image built with `--build-arg COVERAGE=1`; its browser and server coverage
-  is uploaded as `e2e-docker`. The report uses that container's exact `.next` artifacts
+  is uploaded separately for each server line. The report uses that container's exact `.next` artifacts
   and `COVERAGE_SERVER_ROOT=/app` to translate server paths into the reporting checkout.
   Server mappings use the V8 source-map cache or the container's copied external map;
   a missing referenced server map fails reporting rather than silently dropping hits.
   The default Docker build remains optimized and does not expose browser source maps.
-  Stacked PR branches can validate the same jobs with
-  `gh workflow run playwright.yml --ref <branch>` before their base reaches `staging`.
+  The Playwright workflow runs for every pull request, including documentation-only
+  changes and PRs targeting a stacked branch.
 * **Smoke tests vs a real FalkorDB**: `npm run test:smoke` — runs every `lib/**/*.smoke.ts`
   suite against the actual server error wording. This covers the "Did you mean…?"
   suggestions and the **error-hint drift guard**: each entry in the hint catalog
@@ -240,12 +248,20 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   `FALKORDB_SMOKE=1`, and **fail** (rather than skipping) if that is set but no server is
   reachable. Run locally with:
   ```bash
-  docker run -d -p 6379:6379 falkordb/falkordb
-  FALKORDB_SMOKE=1 npm run test:smoke   # optional: FALKORDB_URL=redis://host:port
+  docker run -d --rm --name falkordb-4x -p 6379:6379 falkordb/falkordb:v4.22.5
+  FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke
+  docker rm -f falkordb-4x
+
+  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.2.1
+  FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke
+  docker rm -f falkordb-6x
   ```
-  In CI the **Build** workflow runs these against a pinned FalkorDB release (deterministic for
-  PRs), while the scheduled **Cypher error drift canary** workflow runs the same tests against
-  `:latest` to surface drift early without blocking pull requests.
+  The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
+  testing. A 6.x tag has no `v` prefix; a 4.x tag does.
+  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases.
+  Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
+  Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
+  drift canary** tests floating releases and a pinned 4.x image.
 * **Lint**: `npm run lint`
 * **End-to-end tests** (Playwright): `npm run test:e2e`
   The TLS reauthentication test requires a dedicated application server whose output is
