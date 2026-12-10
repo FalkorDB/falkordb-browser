@@ -116,7 +116,13 @@ test("oversized files are rejected instead of storing a truncated upload", async
     const before = new Set(await fs.readdir(uploadDir));
     const form = new FormData();
     form.append("file", new File(["a".repeat(MAX_FILE_SIZE + 1)], "large.cypher", { type: "text/plain" }));
-    const response = await POST(new NextRequest("http://localhost/api/upload", { method: "POST", body: form }));
+    // Cancelling Node's generated FormData stream can throw after it has closed.
+    const multipart = new Request("http://localhost", { method: "POST", body: form });
+    const response = await POST(new NextRequest("http://localhost/api/upload", {
+        method: "POST",
+        headers: { "content-type": multipart.headers.get("content-type")! },
+        body: await multipart.arrayBuffer(),
+    }));
     assert.equal(response.status, 413);
     assert.equal((await response.json()).error, "File is too large.");
     assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
