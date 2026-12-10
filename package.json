@@ -23,7 +23,7 @@
     "@aws-sdk/lib-storage": "^3.1181.0",
     "@aws-sdk/s3-request-presigner": "^3.1181.0",
     "@falkordb/canvas": "^0.4.1",
-    "@falkordb/text-to-cypher": "^0.2.5",
+    "@falkordb/text-to-cypher": "^0.2.6",
     "@falkordb/ui": "^0.3.0",
     "@monaco-editor/react": "^4.6.0",
     "@radix-ui/react-alert-dialog": "^1.2.1",
