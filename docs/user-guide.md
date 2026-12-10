@@ -140,9 +140,24 @@ the 60-second fallback.
   Web Locks protect active tabs; without them, other tabs' records must be inactive
   for 24 hours. Failed cleanup retains ownership for retry without extending that
   inactivity window. Clearing browser storage removes ownership evidence.
+- The sample graphs also expire on the server (30 minutes), and the open tutorial
+  renews them every five minutes. Samples left behind by a closed tab, including
+  from a browser profile with no ownership record, therefore remove themselves.
+- The server sets the expiry (the `ttl` option when a demo graph is created, and
+  `POST /api/graph/{graph}/expire` to renew it) and only for tutorial sample
+  names. It only sets an expiry on a graph that request creates, and only renews
+  one that is still running, so an existing graph with a demo-looking name is
+  never made to expire. A sample whose expiry has already run out and that is
+  then recreated by a stray query is an ordinary graph and does not expire again;
+  the ownership records above still clean it up.
+- If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs and
+  cleanup falls back to the ownership records above. A sample that still has its
+  expiry cannot be renamed to a normal graph name (the rename would keep the
+  expiry); duplicate it to keep a copy.
 - Unconfirmed creations are retained for manual verification, with a notice at
-  most once per connection per browser session. They are never automatically
-  deleted, even after a timeout or reload.
+  most once per connection per browser session. The app never deletes them
+  automatically, even after a timeout or reload; only their server-side expiry
+  (above) removes them once nothing renews it.
 - Graph selection and saved-tab loads wait for recovery. Setup and Replay waits
   are bounded; a late creation remains tracked. Switching connections or closing
   on mobile cannot publish an old tutorial into a newer one; switching while the

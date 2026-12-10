@@ -4,6 +4,8 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { renameGraph, validateBody } from "../../validate-body";
 import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../utils";
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
+import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../tutorial-ttl";
+import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
 
@@ -14,13 +16,25 @@ async function streamQuery(
   query: string | null,
   timeout: number,
   isReadOnly: boolean,
+  ttl: number | null = null,
 ): Promise<Response> {
   return queryStream(request.signal, async () => {
     if (!query) throw new QueryInputError("Missing parameter query");
     if (Number.isNaN(timeout)) throw new QueryInputError("Invalid parameter timeout");
 
     const graph = client.selectGraph(graphId);
-    return runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
+    // Only a graph this request creates gets an expiry; an existing one keeps whatever it has.
+    const createsGraph = ttl !== null && !isReadOnly
+      && await tutorialDemoGraphExpiry(client, graphId).then((expiry) => expiry === "missing", (error) => {
+        console.error("Could not tell whether the tutorial graph exists, so it gets no expiry", error);
+        return false;
+      });
+    const result = await runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
+    if (createsGraph) {
+      // Best effort: a user whose ACL lacks PEXPIRE can still run the tutorial, its graphs just do not expire on their own.
+      await expireTutorialDemoGraph(client, graphId, ttl).catch((error) => console.error("Could not set the tutorial graph expiry", error));
+    }
+    return result;
   }, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
@@ -90,7 +104,17 @@ export async function POST(
     try {
       if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
         const content = (await request.text()).trim();
-        const body = (content ? JSON.parse(content) : null) as { query?: unknown; timeout?: unknown } | null;
+        const body = (content ? JSON.parse(content) : null) as { query?: unknown; timeout?: unknown; ttl?: unknown } | null;
+        // A ttl is only meaningful with a query on a demo graph, so reject it instead of
+        // letting a body without a query fall through to the plain create path and ignore it.
+        const ttl = body && typeof body === "object" && body.ttl !== undefined ? parseTutorialDemoGraphTtl(body.ttl) : null;
+        if (body && typeof body === "object" && body.ttl !== undefined
+          && (ttl === null || body.query === undefined || !isTutorialDemoGraphName(graphId))) {
+          return NextResponse.json(
+            { message: "Invalid parameter ttl" },
+            { status: 400, headers: getCorsHeaders(request) }
+          );
+        }
         if (body && typeof body === "object" && body.query !== undefined) {
           if (typeof body.query !== "string") {
             return NextResponse.json(
@@ -99,7 +123,7 @@ export async function POST(
             );
           }
           const timeout = Number(body.timeout ?? 0) * 1000;
-          return streamQuery(request, client, graphId, body.query, timeout, isReadOnly);
+          return streamQuery(request, client, graphId, body.query, timeout, isReadOnly, ttl);
         }
       }
 
@@ -157,6 +181,14 @@ export async function PATCH(
       }
 
       const { sourceName } = validation.data;
+
+      if (!isTutorialDemoGraphName(graphId) && await tutorialDemoGraphExpiry(client, sourceName) === "expiring") {
+        return NextResponse.json(
+          { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" },
+          { status: 400, headers: getCorsHeaders(request) }
+        );
+      }
+
       const data = await (
         await client.connection
       ).renameNX(sourceName, graphId);

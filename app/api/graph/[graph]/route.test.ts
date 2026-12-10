@@ -10,6 +10,8 @@ const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const queryStreamUrl = new URL("../../query-stream.ts", import.meta.url).href;
+const tutorialTtlUrl = new URL("../tutorial-ttl.ts", import.meta.url).href;
+const tutorialDemoGraphsUrl = new URL("../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphPrimaryRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery(graph, query, isReadOnly, options) { return globalThis.__graphPrimaryRouteTest.runQuery(graph, query, isReadOnly, options); }";
 
@@ -50,6 +52,8 @@ registerHooks({
             if (specifier.endsWith("/query-stream")) {
                 return { url: queryStreamUrl, shortCircuit: true };
             }
+            if (specifier === "../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
+            if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         if (context.parentURL === utilsUrl && specifier === "./run-query.ts") {
@@ -90,11 +94,18 @@ function harness(options: {
     deleteError?: Error;
     renameResult?: boolean | null;
     renameError?: Error;
+    expireResult?: number;
+    expireError?: Error;
+    pttlResult?: number;
+    pttlError?: Error;
 } = {}) {
     const selectedGraphIds: string[] = [];
     const graphCalls: GraphQueryCall[] = [];
     const runQueryCalls: QueryRunCall[] = [];
     const renameCalls: RenameCall[] = [];
+    const expireCalls: { key: string; milliseconds: number }[] = [];
+    const pttlCalls: string[] = [];
+    const order: string[] = [];
     const graph: GraphStub = {
         async query(query) {
             graphCalls.push({ graphId: selectedGraphIds.at(-1) ?? "", mode: "query", query });
@@ -124,6 +135,18 @@ function harness(options: {
                         return graph;
                     },
                     connection: Promise.resolve({
+                        async pTTL(key: string) {
+                            pttlCalls.push(key);
+                            order.push("pttl");
+                            if (options.pttlError) throw options.pttlError;
+                            return options.pttlResult ?? -2;
+                        },
+                        async pExpire(key: string, milliseconds: number) {
+                            expireCalls.push({ key, milliseconds });
+                            order.push("pexpire");
+                            if (options.expireError) throw options.expireError;
+                            return options.expireResult ?? 1;
+                        },
                         async renameNX(sourceName: string, destinationName: string) {
                             renameCalls.push({ sourceName, destinationName });
                             if (options.renameError) throw options.renameError;
@@ -135,12 +158,13 @@ function harness(options: {
         },
         async runQuery(queryGraph, query, isReadOnly, queryOptions) {
             runQueryCalls.push({ graph: queryGraph, query, isReadOnly, options: queryOptions });
+            order.push("query");
             if (options.queryError) throw options.queryError;
             return options.queryResult ?? { data: [{ n: 1 }] };
         },
     };
 
-    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, graph };
+    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, expireCalls, pttlCalls, order, graph };
 }
 
 function request(path: string, init?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
@@ -428,4 +452,155 @@ test("handlers return their documented server-error shape when session resolutio
     const patched = await PATCH(patchRequest("graph-one", { sourceName: "source-graph" }), routeParams());
     assert.equal(patched.status, 500);
     assert.deepEqual(await patched.json(), { message: "Internal server error" });
+});
+
+test("POST sets the expiry of a tutorial demo graph once its create query has run", async () => {
+    const state = harness();
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+    assert.equal(state.runQueryCalls.length, 1);
+    assert.deepEqual(state.expireCalls, [{ key: name, milliseconds: 1_800_000 }]);
+    // Whether the graph exists has to be read before the query creates it.
+    assert.deepEqual(state.order, ["pttl", "query", "pexpire"]);
+});
+
+test("POST never gives an existing graph an expiry, whatever its name", async () => {
+    for (const pttlResult of [-1, 1_500_000]) {
+        const state = harness({ pttlResult });
+        const name = "tutorial-social-demo-1a2b";
+
+        const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+        assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+        assert.equal(state.runQueryCalls.length, 1);
+        assert.deepEqual(state.expireCalls, [], `pttl ${pttlResult}`);
+        assert.deepEqual(state.order, ["pttl", "query"]);
+    }
+});
+
+test("POST skips the expiry, and still runs the query, when it cannot tell whether the graph exists", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    const state = harness({ pttlError: new Error("NOPERM") });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+    assert.deepEqual(state.expireCalls, []);
+    assert.equal(errors.mock.calls.length, 1);
+});
+
+test("POST does not set an expiry unless a ttl is requested", async () => {
+    const state = harness();
+    const name = "tutorial-social-demo-1a2b";
+
+    await (await POST(postRequest(name, { query: "RETURN 1" }), routeParams(name))).text();
+
+    assert.deepEqual(state.expireCalls, []);
+    assert.deepEqual(state.pttlCalls, []);
+});
+
+test("POST rejects a ttl for any graph that is not a tutorial demo graph or any out-of-range ttl", async () => {
+    const state = harness();
+    const cases: [string, unknown][] = [
+        ["graph-one", 1800],
+        ["tutorial-social-demo-1a2b", 59],
+        ["tutorial-social-demo-1a2b", 86_401],
+        ["tutorial-social-demo-1a2b", "1800"],
+        ["tutorial-social-demo-1a2b", null],
+    ];
+
+    for (const [name, ttl] of cases) {
+        const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl }), routeParams(name));
+        assert.equal(response.status, 400, `${name} ${String(ttl)}`);
+        assert.deepEqual(await response.json(), { message: "Invalid parameter ttl" });
+    }
+    assert.deepEqual(state.runQueryCalls, []);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST rejects a ttl that is sent without a query instead of ignoring it", async () => {
+    const state = harness();
+
+    for (const [name, body] of [
+        ["tutorial-social-demo-1a2b", { ttl: 1800 }],
+        ["tutorial-social-demo-1a2b", { ttl: 59 }],
+        ["graph-one", { ttl: 1800 }],
+    ] as const) {
+        const response = await POST(postRequest(name, body), routeParams(name));
+        assert.equal(response.status, 400, `${name} ${JSON.stringify(body)}`);
+        assert.deepEqual(await response.json(), { message: "Invalid parameter ttl" });
+    }
+    assert.deepEqual(state.selectedGraphIds, []);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST still creates a graph from an empty or ttl-free body", async () => {
+    const state = harness();
+
+    assert.equal((await POST(postRequest("graph-one", {}), routeParams("graph-one"))).status, 200);
+    assert.equal((await POST(request("graph-two", { method: "POST" }), routeParams("graph-two"))).status, 200);
+    assert.deepEqual(state.selectedGraphIds, ["graph-one", "graph-two"]);
+});
+
+test("POST leaves a read-only user's tutorial query without an expiry", async () => {
+    const state = harness({ role: "Read-Only" });
+    const name = "tutorial-social-demo-1a2b";
+
+    await (await POST(postRequest(name, { query: "RETURN 1", ttl: 1800 }), routeParams(name))).text();
+
+    assert.equal(state.runQueryCalls[0].isReadOnly, true);
+    assert.deepEqual(state.expireCalls, []);
+    assert.deepEqual(state.pttlCalls, []);
+});
+
+test("POST sets no expiry when the create query fails", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const state = harness({ queryError: new Error("syntax error") });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "error"), { message: "Internal server error", status: 500 });
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST still returns the query result when the expiry cannot be set", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    const state = harness({ expireError: new Error("NOPERM no permissions to run the 'pexpire' command") });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+
+    assert.deepEqual(await eventPayload(response, "result"), { data: [{ n: 1 }] });
+    assert.equal(state.expireCalls.length, 1);
+    assert.equal(errors.mock.calls.length, 1);
+});
+
+test("PATCH refuses to rename a demo graph that still expires to a non-demo name", async () => {
+    const state = harness({ pttlResult: 1_500_000 });
+
+    const response = await PATCH(patchRequest("my-copy", { sourceName: "tutorial-social-demo-1a2b" }), routeParams("my-copy"));
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" });
+    assert.deepEqual(state.renameCalls, []);
+});
+
+test("PATCH still renames a demo graph without an expiry, a demo graph to a demo name, and any other graph without asking about expiry", async () => {
+    const withoutExpiry = harness({ pttlResult: -1 });
+    assert.equal((await PATCH(patchRequest("my-copy", { sourceName: "tutorial-social-demo-1a2b" }), routeParams("my-copy"))).status, 200);
+    assert.deepEqual(withoutExpiry.renameCalls, [{ sourceName: "tutorial-social-demo-1a2b", destinationName: "my-copy" }]);
+
+    const toDemo = harness({ pttlResult: 1_500_000 });
+    assert.equal((await PATCH(patchRequest("tutorial-social-test-1a2b", { sourceName: "tutorial-social-demo-1a2b" }), routeParams("tutorial-social-test-1a2b"))).status, 200);
+    assert.equal(toDemo.renameCalls.length, 1);
+
+    const ordinary = harness({ pttlResult: 1_500_000 });
+    assert.equal((await PATCH(patchRequest("renamed", { sourceName: "graph-one" }), routeParams("renamed"))).status, 200);
+    assert.equal(ordinary.renameCalls.length, 1);
+    assert.deepEqual(ordinary.pttlCalls, []);
 });
