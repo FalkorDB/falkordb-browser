@@ -1411,7 +1411,7 @@ const swaggerSpec = {
             description: "The graph does not exist (for example it already expired)"
           },
           "409": {
-            description: "The graph exists but has no expiry to renew"
+            description: "The graph has no expiry to renew (it never had one, or the key is not a graph)"
           },
           "500": {
             description: "Internal server error, including a lost connection to the database"

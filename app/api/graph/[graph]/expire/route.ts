@@ -3,7 +3,7 @@ import { NextResponse, NextRequest } from "next/server";
 import { ErrorReply } from "@redis/client";
 import { expireTutorialGraph, validateBody } from "../../../validate-body";
 import { getCorsHeaders, corsPreflight, resolveReadOnly } from "../../../utils";
-import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../../tutorial-ttl";
+import { renewTutorialDemoGraph, tutorialDemoGraphExpiry } from "../../tutorial-ttl";
 import { isTutorialDemoGraphName } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
@@ -65,8 +65,11 @@ export async function POST(
         return NextResponse.json({ message: `${graphId} graph has no expiry to renew` }, { status: 409, headers });
       }
 
-      if (!await expireTutorialDemoGraph(client, graphId, validation.data.ttl)) {
-        return NextResponse.json({ message: `${graphId} graph not found` }, { status: 404, headers });
+      if (!await renewTutorialDemoGraph(client, graphId, validation.data.ttl)) {
+        // It lost its expiry, or went away, between the read and the renewal: report what it is now.
+        return await tutorialDemoGraphExpiry(client, graphId) === "persistent"
+          ? NextResponse.json({ message: `${graphId} graph has no expiry to renew` }, { status: 409, headers })
+          : NextResponse.json({ message: `${graphId} graph not found` }, { status: 404, headers });
       }
 
       return NextResponse.json({ message: `${graphId} graph expiry updated` }, { headers });

@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { FalkorDB } from "falkordb";
-import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../app/api/graph/tutorial-ttl.ts";
+import { expireTutorialDemoGraph, renewTutorialDemoGraph, tutorialDemoGraphExpiry } from "../app/api/graph/tutorial-ttl.ts";
 
 const ENABLED = process.env.FALKORDB_SMOKE === "1";
 const URL = process.env.FALKORDB_URL ?? "redis://localhost:6379";
@@ -31,6 +31,8 @@ test(
         const demo = `tutorial-social-demo-${suffix}`;
         const userGraph = `smoke-ttl-user-${suffix}`;
         const missing = `tutorial-social-test-${suffix}`;
+        const persistentDemo = `tutorial-social-demo-persistent-${suffix}`;
+        const foreignKey = `tutorial-social-test-string-${suffix}`;
         const connection = await db.connection;
         try {
             await db.selectGraph(demo).query("CREATE (:Person {name: 'a'})");
@@ -48,11 +50,24 @@ test(
             assert.equal(await tutorialDemoGraphExpiry(db, userGraph), "persistent");
             assert.equal(await tutorialDemoGraphExpiry(db, missing), "missing");
 
+            // Renewal only ever extends a running expiry: XX leaves a persistent graph persistent.
+            await db.selectGraph(persistentDemo).query("CREATE (:Person {name: 'd'})");
+            assert.equal(await renewTutorialDemoGraph(db, persistentDemo, 1800), false);
+            assert.equal(Number(await connection.pTTL(persistentDemo)), -1, "renewal must not give a persistent graph an expiry");
+            assert.equal(await renewTutorialDemoGraph(db, demo, 900), true);
+            assert.ok(Number(await connection.pTTL(demo)) <= 900_000, "renewal sets the new lifetime");
+
+            // A key that is not a graph is left alone even though it has an expiry.
+            await connection.set(foreignKey, "x");
+            await connection.pExpire(foreignKey, 600_000);
+            assert.equal(await tutorialDemoGraphExpiry(db, foreignKey), "persistent");
+
             assert.equal(await expireTutorialDemoGraph(db, missing, 1800), false);
             assert.equal(await expireTutorialDemoGraph(db, userGraph, 1800), false);
             assert.equal(Number(await connection.pTTL(userGraph)), -1, "a user's graph must never get an expiry");
         } finally {
-            for (const name of [demo, userGraph]) await db.selectGraph(name).delete().catch(() => undefined);
+            for (const name of [demo, userGraph, persistentDemo]) await db.selectGraph(name).delete().catch(() => undefined);
+            await connection.del(foreignKey);
             await db.close();
         }
     }

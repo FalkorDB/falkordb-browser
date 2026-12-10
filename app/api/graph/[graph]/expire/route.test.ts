@@ -66,8 +66,11 @@ function harness(options: {
     expireResult?: number;
     expireError?: Error;
     pttlResult?: number;
+    pttlResults?: number[];
+    foreignKey?: boolean;
 } = {}) {
-    const expireCalls: { key: string; milliseconds: number }[] = [];
+    const expireCalls: { key: string; milliseconds: number; mode?: string }[] = [];
+    const pttlReplies = [...(options.pttlResults ?? [])];
     globalThis.__graphExpireRouteTest = {
         async getClient() {
             if (options.sessionError) throw options.sessionError;
@@ -75,12 +78,20 @@ function harness(options: {
             return {
                 user: { role: options.role ?? "Admin" },
                 client: {
+                    selectGraph() {
+                        return {
+                            async roQuery() {
+                                if (options.foreignKey) throw new ErrorReply("WRONGTYPE Operation against a key holding the wrong kind of value");
+                                return { data: [] };
+                            },
+                        };
+                    },
                     connection: Promise.resolve({
                         async pTTL() {
-                            return options.pttlResult ?? 1_500_000;
+                            return pttlReplies.shift() ?? options.pttlResult ?? 1_500_000;
                         },
-                        async pExpire(key: string, milliseconds: number) {
-                            expireCalls.push({ key, milliseconds });
+                        async pExpire(key: string, milliseconds: number, mode?: string) {
+                            expireCalls.push({ key, milliseconds, mode });
                             if (options.expireError) throw options.expireError;
                             return options.expireResult ?? 1;
                         },
@@ -111,11 +122,39 @@ test("POST sets the expiry of an existing demo graph in milliseconds", async () 
 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { message: `${DEMO} graph expiry updated` });
-    assert.deepEqual(state.expireCalls, [{ key: DEMO, milliseconds: 600_000 }]);
+    assert.deepEqual(state.expireCalls, [{ key: DEMO, milliseconds: 600_000, mode: "XX" }]);
+});
+
+test("POST maps a renewal that lost its expiry in between to what the graph is now", async () => {
+    const gone = harness({ pttlResults: [1_500_000, -2], expireResult: 0 });
+    const goneResponse = await POST(postRequest({ ttl: 600 }), routeParams());
+    assert.equal(goneResponse.status, 404);
+    assert.equal(gone.expireCalls.length, 1);
+
+    const persistent = harness({ pttlResults: [1_500_000, -1], expireResult: 0 });
+    const persistentResponse = await POST(postRequest({ ttl: 600 }), routeParams());
+    assert.equal(persistentResponse.status, 409);
+    assert.equal(persistent.expireCalls.length, 1);
+});
+
+test("POST leaves a key that is not a graph alone even when it has an expiry", async () => {
+    const state = harness({ foreignKey: true });
+
+    const response = await POST(postRequest({ ttl: 600 }), routeParams());
+
+    assert.equal(response.status, 409);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST renews a graph that has no time left on its expiry", async () => {
+    const state = harness({ pttlResult: 0 });
+
+    assert.equal((await POST(postRequest({ ttl: 600 }), routeParams())).status, 200);
+    assert.equal(state.expireCalls.length, 1);
 });
 
 test("POST reports a demo graph that no longer exists, including one that expired a moment ago", async () => {
-    for (const options of [{ pttlResult: -2 }, { expireResult: 0 }]) {
+    for (const options of [{ pttlResult: -2 }, { pttlResults: [1_500_000, -2], expireResult: 0 }]) {
         const state = harness(options);
 
         const response = await POST(postRequest({ ttl: 600 }), routeParams());

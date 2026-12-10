@@ -93,7 +93,8 @@ test.describe("Tutorial demo graph expiry (#2387)", () => {
         const expiring = demoName("expiryRename");
         const plain = demoName("expiryPlain");
         const target = getRandomString("expiryRenamed");
-        const keepCopy = getRandomString("expiryCopy");
+        // Named like a demo graph so /expire can tell whether the copy kept the expiry (409 = it did not).
+        const keepCopy = demoName("expiryCopy");
         const other = demoName("expiryRenamedDemo");
         graphs.push(expiring, plain, target, keepCopy, other);
         expect((await create(request, expiring, 1800)).status()).toBe(200);
@@ -112,6 +113,9 @@ test.describe("Tutorial demo graph expiry (#2387)", () => {
         // another demo name is not at risk and still works.
         const copied = await request.patch(graphUrl(keepCopy, "/duplicate"), { headers, data: { sourceName: expiring } });
         expect(copied.status()).toBe(200);
+        const copyExpiry = await expire(request, keepCopy, 600);
+        expect(copyExpiry.status()).toBe(409);
+        expect(await copyExpiry.json()).toEqual({ message: `${keepCopy} graph has no expiry to renew` });
         expect((await rename(plain, target)).status()).toBe(200);
         expect((await rename(expiring, other)).status()).toBe(200);
         const { opts } = await apiCall.getGraphs("admin");
