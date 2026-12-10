@@ -112,8 +112,8 @@ export default class CreateElementPanel extends GraphPage {
     await expect(this.title).toHaveText("Create Node");
   }
 
-  /** Clicks two canvas nodes in order and opens the edge panel; the first is the source. */
-  async openEdgePanel(): Promise<[number, number]> {
+  /** Selects two canvas nodes in order; the first is the source for a new edge. */
+  async selectTwoNodes(): Promise<[number, number]> {
     const [first, second] = await this.snapshotNodesScreenPositions();
     expect(first?.isVisible && second?.isVisible, "both endpoints must be visible").toBe(true);
     await this.elementClick(first.screenX, first.screenY);
@@ -167,9 +167,15 @@ export default class CreateElementPanel extends GraphPage {
 
     await this.elementClick(secondNow.screenX, secondNow.screenY, true);
     await expect.poll(() => this.getSelectionCount()).toBe(2);
+    return [first.id, second.id];
+  }
+
+  /** Clicks two canvas nodes in order and opens the edge panel; the first is the source. */
+  async openEdgePanel(): Promise<[number, number]> {
+    const nodes = await this.selectTwoNodes();
     await this.clickElementCanvasAddEdge();
     await expect(this.title).toHaveText("Create Edge");
-    return [first.id, second.id];
+    return nodes;
   }
 
   async closePanel(): Promise<void> {

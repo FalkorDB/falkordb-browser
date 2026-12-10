@@ -453,14 +453,8 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("toast").getByRole("button", { name: "Undo" });
   }
 
-  private get skeleton(): Locator {
-    return this.page.locator("#skeleton").first();
-  }
-
   // Wait for the canvas engine to report "stopped" status.
   async waitForCanvasAnimationToEnd(timeout = 4500): Promise<void> {
-    await waitForElementToBeVisible(this.skeleton);
-
     const canvasContainer = this.page.locator("falkordb-canvas");
     const canvasCount = await canvasContainer.count();
 
@@ -544,9 +538,7 @@ export default class GraphPage extends BasePage {
     return this.readNodesScreenPositions();
   }
 
-  /** Positions without waiting out the force simulation. `waitForCanvasAnimationToEnd`
-   *  costs a flat five seconds once the graph has loaded — too much to spend again on a
-   *  re-read that only has a camera move to wait for. */
+  /** Positions without waiting out the force simulation. */
   async readNodesScreenPositions(): Promise<any[]> {
     await this.page.waitForTimeout(500);
 
