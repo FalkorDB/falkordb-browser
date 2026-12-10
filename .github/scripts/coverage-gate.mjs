@@ -106,15 +106,15 @@ function matrixJobs(workflow) {
     if (/^jobs:\s*(?:#.*)?$/.test(line)) { inJobs = true; continue; }
     if (!inJobs || !line.trim() || /^\s*#/.test(line)) continue;
     if (/^\S/.test(line)) break;
-    const key = /^( +)([\w-]+):\s*(.*)$/.exec(line);
+    const key = /^( +)(?:"([\w-]+)"|'([\w-]+)'|([\w-]+)):\s*(.*)$/.exec(line);
     if (!key) continue;
     const indent = key[1].length;
+    const keyName = key[2] ?? key[3] ?? key[4];
     if (jobIndent === undefined) jobIndent = indent;
-    if (indent === jobIndent) { id = key[2]; childIndent = undefined; continue; }
+    if (indent === jobIndent) { id = keyName; childIndent = undefined; continue; }
     if (childIndent === undefined) childIndent = indent;
-    const name = id && indent === childIndent && key[2] === 'name' ? key : null;
-    if (!id || !name) continue;
-    let value = name[3];
+    if (!id || indent !== childIndent || keyName !== 'name') continue;
+    let value = key[5];
     let quote;
     for (let i = 0; i < value.length; i += 1) {
       const c = value[i];
@@ -805,7 +805,11 @@ export async function gate({
       await checkBase();
     } catch (error) {
       for (const context of [...contexts].reverse()) {
-        await post(context, { state: 'error', description: 'Base requirements could not be rechecked; rerun the gate' });
+        try {
+          await post(context, { state: 'error', description: 'Base requirements could not be rechecked; rerun the gate' });
+        } catch (postError) {
+          console.error(`Could not invalidate ${context}:`, postError);
+        }
       }
       throw error;
     }

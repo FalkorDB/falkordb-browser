@@ -709,6 +709,20 @@ test('gate: a workflow change after project status invalidates both statuses', a
   assert.ok(!advancing.posted.some((status) => status.startsWith('coverage/patch success:')));
 });
 
+test('gate: failure to invalidate patch does not prevent project invalidation', async () => {
+  const advancing = world({
+    runs: ALL_DONE, baseTip: ['base-sha', 'base-sha', 'new-base-sha'],
+    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'new-base-sha' ? '\n# changed' : ''),
+  });
+  const post = advancing.args.post;
+  advancing.args.post = async (context, status) => {
+    if (context === 'coverage/patch' && status.state === 'error') throw new Error('patch status unavailable');
+    await post(context, status);
+  };
+  await assert.rejects(gate(advancing.args), /base branch changed/);
+  assert.match(advancing.posted.at(-1), /coverage\/project error:/);
+});
+
 test('gate: malformed base branch response reports an explicit error', async () => {
   for (const branchResponse of [{}, { commit: { sha: {} } }]) {
     const malformed = world({ runs: ALL_DONE, branchResponse });
@@ -775,13 +789,15 @@ test('gate: trusted matrix smoke remains recognized with valid alternate indenta
 });
 
 test('gate: a nested name cannot make a legacy job a matrix job', async () => {
-  const legacy = world({
-    runs: ALL_DONE,
-    workflowOf: (file) => file.endsWith('/playwright.yml')
-      ? `name: Playwright Tests\non:\n  pull_request:\njobs:\n  other:\n    env:\n      name: \${{ matrix.falkordb }}\n`
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
-  });
-  assert.equal(await gate(legacy.args), true);
+  for (const key of ['env', '"env"', "'env'"]) {
+    const legacy = world({
+      runs: ALL_DONE,
+      workflowOf: (file) => file.endsWith('/playwright.yml')
+        ? `name: Playwright Tests\non:\n  pull_request:\njobs:\n  other:\n    ${key}:\n      name: \${{ matrix.falkordb }}\n    name: Legacy job\n`
+        : readFileSync(`${ROOT}${file}`, 'utf8'),
+    });
+    assert.equal(await gate(legacy.args), true, key);
+  }
 });
 
 test('gate: a comment mentioning the matrix does not change legacy requirements', async () => {
