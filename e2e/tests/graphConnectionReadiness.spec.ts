@@ -14,46 +14,51 @@ async function refreshSession(page: Page): Promise<void> {
   });
 }
 
-test("@admin failed connection discovery requires an explicit retry and preserves the session", async ({ page }) => {
-  await page.addInitScript(initializeLocalStorage());
-  const connections = new ConnectionManagerComponent(page);
-  const retryGate = Promise.withResolvers<void>();
-  let discoveries = 0;
-  let signOuts = 0;
-  page.on("request", request => {
-    if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
-  });
-  await page.route("**/api/connections", async route => {
-    if (route.request().method() !== "GET") return route.continue();
-    discoveries += 1;
-    if (discoveries === 1) return route.fulfill({ status: 503, json: { message: "Temporarily unavailable" } });
-    await retryGate.promise;
-    return route.continue();
-  });
+for (const failure of [
+  { name: "unavailable", response: { status: 503, json: { message: "Temporarily unavailable" } } },
+  { name: "malformed", response: { status: 200, json: { connections: null } } },
+]) {
+  test(`@admin ${failure.name} connection discovery requires an explicit retry and preserves the session`, async ({ page }) => {
+    await page.addInitScript(initializeLocalStorage());
+    const connections = new ConnectionManagerComponent(page);
+    const retryGate = Promise.withResolvers<void>();
+    let discoveries = 0;
+    let signOuts = 0;
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
+    });
+    await page.route("**/api/connections", async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      discoveries += 1;
+      if (discoveries === 1) return route.fulfill(failure.response);
+      await retryGate.promise;
+      return route.continue();
+    });
 
-  try {
-    await page.goto(urls.graphUrl);
-    await connections.openDropdown();
-    await expect(connections.retryDiscovery).toBeVisible();
-    await expect(connections.connectionItems).toHaveCount(0);
-    await expect(connections.addConnectionButton).toHaveAttribute("aria-disabled", "true");
-    expect(discoveries).toBe(1);
-    expect(signOuts).toBe(0);
-    const update = connections.waitForSessionUpdate();
-    await connections.retryDiscovery.click();
-    await expect.poll(() => discoveries).toBe(2);
-    retryGate.resolve();
-    expect((await update).ok()).toBe(true);
-    await connections.openDropdown();
-    await expect(connections.connectionItems.first()).toBeVisible();
-    await expect(connections.retryDiscovery).toHaveCount(0);
-    expect(discoveries).toBe(2);
-    expect(signOuts).toBe(0);
-    expect((await connections.getSession()).ok()).toBe(true);
-  } finally {
-    retryGate.resolve();
-  }
-});
+    try {
+      await page.goto(urls.graphUrl);
+      await connections.openDropdown();
+      await expect(connections.retryDiscovery).toBeVisible();
+      await expect(connections.connectionItems).toHaveCount(0);
+      await expect(connections.addConnectionButton).toHaveAttribute("aria-disabled", "true");
+      expect(discoveries).toBe(1);
+      expect(signOuts).toBe(0);
+      const update = connections.waitForSessionUpdate();
+      await connections.retryDiscovery.click();
+      await expect.poll(() => discoveries).toBe(2);
+      retryGate.resolve();
+      expect((await update).ok()).toBe(true);
+      await connections.openDropdown();
+      await expect(connections.connectionItems.first()).toBeVisible();
+      await expect(connections.retryDiscovery).toHaveCount(0);
+      expect(discoveries).toBe(2);
+      expect(signOuts).toBe(0);
+      expect((await connections.getSession()).ok()).toBe(true);
+    } finally {
+      retryGate.resolve();
+    }
+  });
+}
 
 test("@admin changing session identity clears stale connections and ignores an old discovery", async ({ page }) => {
   await page.addInitScript(initializeLocalStorage());
