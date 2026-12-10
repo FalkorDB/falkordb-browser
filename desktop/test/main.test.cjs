@@ -90,6 +90,12 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
     return { app, windows, children, privateDirs, errors, externalUrls, get quitCalls() { return quitCalls; } };
 }
 
+function setPlatform(t, platform) {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: platform });
+    t.after(() => Object.defineProperty(process, "platform", originalPlatform));
+}
+
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 test("a second instance exits without starting a server", async (t) => {
@@ -190,11 +196,22 @@ test("activate recreates a closed window without duplicating an open one", async
 });
 
 test("closing all windows quits outside macOS", async (t) => {
+    setPlatform(t, "win32");
     const session = launch(t);
     await nextTurn();
 
     session.app.emit("window-all-closed");
     assert.equal(session.quitCalls, 1);
+    session.app.emit("before-quit");
+});
+
+test("closing all windows does not quit on macOS", async (t) => {
+    setPlatform(t, "darwin");
+    const session = launch(t);
+    await nextTurn();
+
+    session.app.emit("window-all-closed");
+    assert.equal(session.quitCalls, 0);
     session.app.emit("before-quit");
 });
 
