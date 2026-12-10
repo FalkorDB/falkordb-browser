@@ -201,10 +201,10 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   jobs must run; before that migration, Build must still produce its smoke coverage.
   When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. Before each success it checks
-  for changes to the coverage workflow definitions; unrelated base advances do
-  not invalidate the result. A later base advance does not itself refresh an
-  existing PR status: rerun the gate and relevant coverage workflows after base
-  requirements change.
+  for PR retargeting and changes to the coverage workflow definitions; unrelated
+  base advances do not invalidate the result. A later base advance does not
+  itself refresh an existing PR status: rerun the gate and relevant coverage
+  workflows after base requirements change.
   For PRs changing a workflow and more than 300 files, the gate conservatively
   applies that workflow's base filters to the changed files returned by GitHub;
   unchanged workflows retain GitHub's trigger decision. At GitHub's 3,000-file

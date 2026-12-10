@@ -378,7 +378,7 @@ const FRESH = [fresh('unit', ['unit']), fresh('smoke', ['smoke']), ...E2E, fresh
 function world({
   pr = { number: 7 }, files = ['app/graph/page.tsx'], runs, uploads = [FRESH], coverage = 96,
   patch = { hits: 19, misses: 1, partials: 0 }, reportErrors = [], githubHead = SHA, timeline = [], baseTip = 'base-sha',
-  renamedFrom = {}, branchResponse,
+  renamedFrom = {}, branchResponse, prBase = 'staging',
   // A run's jobs: by default its coverage jobs, each ending as the run did.
   jobsOf = (r) => coverageJobs(r.name, r.conclusion),
   workflowOf = (file) => readFileSync(`${ROOT}${file}`, 'utf8'),
@@ -388,6 +388,7 @@ function world({
   let clock = 0;
   const pages = [...uploads];
   const baseTips = Array.isArray(baseTip) ? [...baseTip] : [baseTip];
+  const prBases = Array.isArray(prBase) ? [...prBase] : [prBase];
   // The pull request changes lines 1..n of app/graph/page.tsx, which the
   // report covers as `patch` says; line 100, covered too, is not changed.
   const n = patch ? patch.hits + patch.misses + patch.partials : 0;
@@ -400,7 +401,10 @@ function world({
   }));
   const reportFiles = [{ name: 'app/graph/page.tsx', line_coverage: [...states.map((state, i) => [i + 1, state]), [100, 0]] }];
   const gh = async (path) => {
-    if (path === `pulls/${pr?.number}`) return { head: { sha: githubHead } };
+    if (path === `pulls/${pr?.number}`) return {
+      head: { sha: githubHead },
+      base: { ref: prBases.length > 1 ? prBases.shift() : prBases[0] },
+    };
     if (path === 'branches/staging') {
       if (branchResponse !== undefined) return branchResponse;
       const tip = baseTips.length > 1 ? baseTips.shift() : baseTips[0];
@@ -696,6 +700,17 @@ test('gate: unrelated base advancement between statuses does not invalidate cove
   const advancing = world({ runs: ALL_DONE, baseTip: ['base-sha', 'base-sha', 'new-base-sha'] });
   assert.equal(await gate(advancing.args), true);
   assert.match(advancing.posted[1], /success:/);
+});
+
+test('gate: PR retargeting invalidates statuses before and after project publication', async () => {
+  for (const prBase of [['main'], ['staging', 'staging', 'main']]) {
+    const retargeted = world({ runs: ALL_DONE, prBase });
+    await assert.rejects(gate(retargeted.args), /base branch changed/);
+    assert.ok(!retargeted.posted.some((status) => status.startsWith('coverage/patch success:')));
+    if (retargeted.posted.some((status) => status.startsWith('coverage/project success:'))) {
+      assert.match(retargeted.posted.at(-1), /coverage\/project error:/);
+    }
+  }
 });
 
 test('gate: a workflow change after project status invalidates both statuses', async () => {

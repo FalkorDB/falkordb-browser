@@ -786,6 +786,10 @@ export async function gate({
   if (!Array.isArray(report.files)) throw new Error('Codecov has no report of the commit');
   const checkBase = async () => {
     if (!pr) return;
+    const currentPr = await again(() => gh(`pulls/${pr.number}`));
+    if (currentPr.base?.ref !== pr.base.ref) {
+      throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+    }
     const current = await baseTip();
     if (current === baseSha) return;
     for (const [file, previous] of baseDefinitions) {
