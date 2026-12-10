@@ -323,6 +323,38 @@ test.describe('Canvas Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
+    test("@admin zooming centers the selected node", async () => {
+        cleanupGraphName = getRandomString("zoom-selected");
+        await apicalls.addGraph(cleanupGraphName);
+        await apicalls.runQuery(cleanupGraphName, "CREATE (:ZoomTarget {name: 'selected'})");
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        await browser.setPageToFullScreen();
+        await graph.selectGraphByName(cleanupGraphName);
+        await graph.insertQuery("MATCH (n:ZoomTarget) RETURN n");
+        await graph.clickRunQuery();
+        await graph.clickCenterControl();
+        if (await graph.isDimControlChecked()) await graph.clickDimControl();
+        await expect.poll(() => graph.isDimControlChecked()).toBe(false);
+
+        const [node] = await graph.getNodesScreenPositions();
+        await graph.elementClick(node.screenX, node.screenY);
+        await expect.poll(() => graph.getSelectionCount()).toBe(1);
+        await graph.offsetViewportFromNode(node.id, 200, 150);
+        const before = await graph.getNodeViewport(node.id);
+        expect(before).not.toBeNull();
+        expect(Math.abs(before!.centerX - before!.nodeX)).toBeGreaterThan(100);
+
+        await graph.clickZoomInControl();
+        await expect.poll(async () => {
+            const viewport = await graph.getNodeViewport(node.id);
+            return viewport && Math.hypot(viewport.centerX - viewport.nodeX, viewport.centerY - viewport.nodeY);
+        }).toBeLessThan(1);
+        const after = await graph.getNodeViewport(node.id);
+        expect(after).not.toBeNull();
+        expect(after!.zoom / before!.zoom).toBeCloseTo(1.1, 2);
+        expect(await graph.getSelectionCount()).toBe(1);
+    });
+
     test(`@admin Validate fit to size functionality upon clicking the fit to size button`, async () => {
         const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
         await browser.setPageToFullScreen();
