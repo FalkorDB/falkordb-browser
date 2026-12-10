@@ -375,6 +375,43 @@ test("GraphInfo defaults missing metadata counts to zero without querying for th
     });
 });
 
+test("GraphInfo defaults absent named metadata counts to zero", async () => {
+    const calls: string[] = [];
+
+    await withMetaStats(async (graphName) => {
+        calls.push(graphName);
+        return [[["OtherLabel", 3]], [["OTHER_RELATIONSHIP", 5]]];
+    }, async () => {
+        const info = GraphInfo.empty(() => {}, () => {});
+        const [label] = await info.createLabel([["Person", undefined]], "test-graph");
+        const relationship = await info.createRelationship(["KNOWS", undefined], "test-graph");
+
+        assert.equal(label.count, 0);
+        assert.equal(relationship.count, 0);
+        assert.deepEqual(calls, ["test-graph", "test-graph"]);
+    });
+});
+
+test("GraphInfo reuses labels and relationships without fetching their metadata again", async () => {
+    await withMetaStats(async () => assert.fail("Unexpected metadata query"), async () => {
+        const info = GraphInfo.empty(() => {}, () => {});
+        const [label, repeatedLabel] = await info.createLabel(
+            [["Person", 4], ["Person", undefined]],
+            "test-graph",
+        );
+        const relationship = await info.createRelationship(["KNOWS", 7], "test-graph");
+        const repeatedRelationship = await info.createRelationship(["KNOWS", undefined], "test-graph");
+
+        assert.equal(repeatedLabel, label);
+        assert.equal(label.count, 4);
+        assert.equal(repeatedRelationship, relationship);
+        assert.equal(relationship.count, 7);
+        assert.equal(info.Labels.size, 1);
+        assert.equal(info.Relationships.size, 1);
+        assert.equal(info.Colors.length, 2);
+    });
+});
+
 test("GraphInfo clones isolate maps and generated colors", () => {
     const label: InfoLabel = {
         name: "Person",
