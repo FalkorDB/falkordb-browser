@@ -635,7 +635,8 @@ test('gate: PR workflow filters cannot suppress base-required coverage', async (
 
 test('gate: matrix jobs cannot be downgraded by editing the PR workflow', async () => {
   const missing = matrixWorld({
-    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file, ref) => ref === 'base-sha' && file.endsWith('/playwright.yml')
+      ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
     jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
       : r.name === 'Playwright Tests' ? MATRIX_JOBS.filter((j) => j.name !== 'Run TLS tests (FalkorDB 6.x)') : coverageJobs(r.name),
   });
