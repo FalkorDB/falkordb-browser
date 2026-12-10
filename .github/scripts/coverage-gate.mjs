@@ -99,16 +99,22 @@ const PROTECTED = ['main', 'staging'];
 function matrixJobs(workflow) {
   const jobs = [];
   let inJobs = false;
+  let jobIndent;
+  let childIndent;
   let id;
   for (const line of workflow.split('\n')) {
     if (/^jobs:\s*(?:#.*)?$/.test(line)) { inJobs = true; continue; }
     if (!inJobs || !line.trim() || /^\s*#/.test(line)) continue;
     if (/^\S/.test(line)) break;
-    const job = /^  ([\w-]+):\s*(?:#.*)?$/.exec(line);
-    if (job) { id = job[1]; continue; }
-    const name = /^    name:\s*(.*)$/.exec(line);
+    const key = /^( +)([\w-]+):\s*(.*)$/.exec(line);
+    if (!key) continue;
+    const indent = key[1].length;
+    if (jobIndent === undefined) jobIndent = indent;
+    if (indent === jobIndent) { id = key[2]; childIndent = undefined; continue; }
+    if (childIndent === undefined) childIndent = indent;
+    const name = id && indent === childIndent && key[2] === 'name' ? key : null;
     if (!id || !name) continue;
-    let value = name[1];
+    let value = name[3];
     let quote;
     for (let i = 0; i < value.length; i += 1) {
       const c = value[i];
@@ -612,8 +618,13 @@ export async function gate({
   // files above leave out, still has a run of each workflow it triggered;
   // and a workflow its files call for is waited for even before it shows.
   const expected = [...new Set(['Build', ...runs.map((run) => run.name)])];
-  const baseSha = pr ? (await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`))).commit.sha : sha;
-  if (!baseSha) throw new Error('GitHub returned no base branch commit');
+  const baseTip = async () => {
+    const branch = await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`));
+    if (typeof branch?.commit?.sha !== 'string' || !branch.commit.sha) throw new Error('GitHub returned no base branch commit');
+    return branch.commit.sha;
+  };
+  let baseSha = pr ? await baseTip() : sha;
+  const baseDefinitions = new Map();
   let matrix = false;
   let baseMatrixSmoke = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
@@ -628,6 +639,7 @@ export async function gate({
       }
       const workflow = Buffer.from(content.content, 'base64').toString('utf8');
       definitions.set(ref, workflow);
+      if (ref === baseSha) baseDefinitions.set(file, workflow);
       if (name === 'Build' || name === 'Playwright Tests') {
         const matrixNames = matrixJobs(workflow);
         if (matrixNames.length) matrix = true;
@@ -638,7 +650,10 @@ export async function gate({
     }
     // A changed workflow cannot exploit the 300-file limit to hide a base
     // requirement. Unchanged workflows retain GitHub's existing behavior.
-    const changed = pr && definitions.get(baseSha) !== definitions.get(sha);
+    // The PR-files API returns at most 3,000 files; beyond that limit a
+    // workflow change may be absent from the returned records.
+    const changed = pr && (changes.some((change) => change.filename === file || change.previous_filename === file)
+      || (changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha)));
     for (const [ref, workflow] of definitions) {
       if (!expected.includes(name) && (filtersApply(files) || (changed && ref === baseSha))
         && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
@@ -684,7 +699,8 @@ export async function gate({
     const { id } = latest.get(name);
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
   }
-  matrix ||= [...jobs.values()].some((list) => list.some((job) => /FalkorDB [46]\.x/.test(job.name)));
+  const playwrightRun = latest.get('Playwright Tests');
+  matrix ||= Boolean(playwrightRun && jobs.get(playwrightRun.id).some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name)));
   // Only the trusted base can authorize carrying smoke forward when its
   // path-filtered Playwright workflow did not run. Before that migration,
   // retain the legacy Build smoke requirement even if the head uses a matrix.
@@ -759,9 +775,19 @@ export async function gate({
   const report = await again(() => codecov(`${base}/report/?sha=${sha}`));
   if (typeof report.totals?.coverage !== 'number') throw new Error('Codecov has no coverage total for the commit');
   if (!Array.isArray(report.files)) throw new Error('Codecov has no report of the commit');
-  if (pr && (await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`))).commit.sha !== baseSha) {
-    throw new Error('The base branch changed during coverage evaluation; rerun the gate');
-  }
+  const checkBase = async () => {
+    if (!pr) return;
+    const current = await baseTip();
+    if (current === baseSha) return;
+    for (const [file, previous] of baseDefinitions) {
+      const content = await gh(`contents/${file}?ref=${current}`);
+      if (Buffer.from(content.content, 'base64').toString('utf8') !== previous) {
+        throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+      }
+    }
+    baseSha = current;
+  };
+  await checkBase();
   const project = verdict(report.totals.coverage, target);
   console.log(`${contexts[0]}: ${project.description}`);
   await post(contexts[0], project);
@@ -772,6 +798,14 @@ export async function gate({
     if (head.sha !== sha) {
       console.log(`The pull request moved on to ${head.sha}: its own gate will post`);
       return true;
+    }
+    try {
+      await checkBase();
+    } catch (error) {
+      for (const context of [...contexts].reverse()) {
+        await post(context, { state: 'error', description: 'Base requirements could not be rechecked; rerun the gate' });
+      }
+      throw error;
     }
     // The lines it changes against what the commit's report says of them.
     // (Codecov's comparison endpoint would do this, but it fails on Codecov's

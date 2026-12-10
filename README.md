@@ -199,12 +199,16 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
   smoke coverage; before that migration, Build must still produce its smoke coverage.
   When the gate runs, it reads requirements from the current target branch
-  rather than the PR's potentially stale base SHA. It checks again before success,
-  but a later base advance does not itself refresh an existing PR status: rerun
-  the gate and relevant coverage workflows after base requirements change.
+  rather than the PR's potentially stale base SHA. Before each success it checks
+  for changes to the coverage workflow definitions; unrelated base advances do
+  not invalidate the result. A later base advance does not itself refresh an
+  existing PR status: rerun the gate and relevant coverage workflows after base
+  requirements change.
   For PRs changing a workflow and more than 300 files, the gate conservatively
   applies that workflow's base filters to the changed files returned by GitHub;
-  unchanged workflows retain GitHub's trigger decision. GitHub may have skipped a
+  unchanged workflows retain GitHub's trigger decision. At GitHub's 3,000-file
+  API limit, differing base and head definitions are treated as changed because
+  the workflow's file record may be missing. GitHub may have skipped a
   run based on its first 300 files, requiring the PR to be split or the run restored.
   GitHub's PR-files API returns at most 3,000 files, so it cannot check files beyond
   that limit.

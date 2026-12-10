@@ -378,6 +378,7 @@ const FRESH = [fresh('unit', ['unit']), fresh('smoke', ['smoke']), ...E2E, fresh
 function world({
   pr = { number: 7 }, files = ['app/graph/page.tsx'], runs, uploads = [FRESH], coverage = 96,
   patch = { hits: 19, misses: 1, partials: 0 }, reportErrors = [], githubHead = SHA, timeline = [], baseTip = 'base-sha',
+  renamedFrom = {}, branchResponse,
   // A run's jobs: by default its coverage jobs, each ending as the run did.
   jobsOf = (r) => coverageJobs(r.name, r.conclusion),
   workflowOf = (file) => readFileSync(`${ROOT}${file}`, 'utf8'),
@@ -392,11 +393,16 @@ function world({
   const n = patch ? patch.hits + patch.misses + patch.partials : 0;
   const states = patch ? [...Array(patch.hits).fill(0), ...Array(patch.misses).fill(1), ...Array(patch.partials).fill(2)] : [];
   const diff = `@@ -1,0 +1,${n} @@\n${states.map((_, i) => `+line ${i + 1}`).join('\n')}`;
-  const changes = files.map((filename) => (filename === 'app/graph/page.tsx' ? { filename, status: 'modified', patch: diff } : { filename, status: 'modified', patch: '' }));
+  const changes = files.map((filename) => ({
+    filename, status: renamedFrom[filename] ? 'renamed' : 'modified',
+    ...(renamedFrom[filename] ? { previous_filename: renamedFrom[filename] } : {}),
+    patch: filename === 'app/graph/page.tsx' ? diff : '',
+  }));
   const reportFiles = [{ name: 'app/graph/page.tsx', line_coverage: [...states.map((state, i) => [i + 1, state]), [100, 0]] }];
   const gh = async (path) => {
     if (path === `pulls/${pr?.number}`) return { head: { sha: githubHead } };
     if (path === 'branches/staging') {
+      if (branchResponse !== undefined) return branchResponse;
       const tip = baseTips.length > 1 ? baseTips.shift() : baseTips[0];
       if (tip instanceof Error) throw tip;
       return { commit: { sha: tip } };
@@ -409,7 +415,6 @@ function world({
     if (path.startsWith('actions/runs?')) return { workflow_runs: /[?&]page=1(&|$)/.test(path) ? runs : [] };
     if (path.startsWith('contents/')) {
       const file = path.slice('contents/'.length).split('?')[0];
-      assert.ok([SHA, 'base-sha', ...baseTips].includes(path.split('?ref=')[1]));
       return { content: Buffer.from(workflowOf(file, path.split('?ref=')[1])).toString('base64') };
     }
     throw new Error(`unexpected GitHub call ${path}`);
@@ -614,7 +619,7 @@ test('gate: PR workflow filters cannot suppress base-required coverage', async (
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Playwright Tests never ran/);
   const big = world({
-    files: [...Array.from({ length: 300 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
+    files: [...Array.from({ length: 299 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx', '.github/workflows/playwright.yml'],
     runs: [run('Build')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
       ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
@@ -659,10 +664,111 @@ test('gate: failure to resolve the current base tip fails closed', async () => {
   await assert.rejects(gate(unavailable.args), /base unavailable/);
 });
 
-test('gate: base advancement during evaluation does not produce a success', async () => {
-  const advancing = world({ runs: ALL_DONE, baseTip: ['base-sha', 'new-base-sha'] });
+test('gate: relevant workflow changes during evaluation do not produce a success', async () => {
+  const advancing = world({
+    runs: ALL_DONE, baseTip: ['base-sha', 'new-base-sha'],
+    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'new-base-sha' ? '\n# changed' : ''),
+  });
   await assert.rejects(gate(advancing.args), /base branch changed/);
   assert.ok(advancing.posted.every((status) => !status.includes('success:')));
+});
+
+test('gate: unrelated base advancement does not invalidate coverage', async () => {
+  const advancing = world({ runs: ALL_DONE, baseTip: ['base-sha', 'new-base-sha'] });
+  assert.equal(await gate(advancing.args), true);
+  assert.match(advancing.posted[1], /success:/);
+});
+
+test('gate: unrelated base advancement between statuses does not invalidate coverage', async () => {
+  const advancing = world({ runs: ALL_DONE, baseTip: ['base-sha', 'base-sha', 'new-base-sha'] });
+  assert.equal(await gate(advancing.args), true);
+  assert.match(advancing.posted[1], /success:/);
+});
+
+test('gate: a workflow change after project status invalidates both statuses', async () => {
+  const advancing = world({
+    runs: ALL_DONE, baseTip: ['base-sha', 'base-sha', 'new-base-sha'],
+    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'new-base-sha' ? '\n# changed' : ''),
+  });
+  await assert.rejects(gate(advancing.args), /base branch changed/);
+  assert.match(advancing.posted.at(-1), /coverage\/project (error|failure):/);
+  assert.match(advancing.posted.at(-2), /coverage\/patch (error|failure):/);
+  assert.ok(!advancing.posted.some((status) => status.startsWith('coverage/patch success:')));
+});
+
+test('gate: malformed base branch response reports an explicit error', async () => {
+  for (const branchResponse of [{}, { commit: { sha: {} } }]) {
+    const malformed = world({ runs: ALL_DONE, branchResponse });
+    await assert.rejects(gate(malformed.args), /GitHub returned no base branch commit/);
+  }
+});
+
+test('gate: a versioned desktop job cannot enable the server matrix', async () => {
+  const legacy = world({
+    runs: ALL_DONE,
+    jobsOf: (r) => r.name === 'Desktop app'
+      ? [...coverageJobs(r.name), job('Desktop build (FalkorDB 4.x)', [])]
+      : coverageJobs(r.name),
+  });
+  assert.equal(await gate(legacy.args), true);
+});
+
+test('gate: base-only workflow changes do not override the 300-file trigger limit', async () => {
+  const legacy = world({
+    files: [...Array.from({ length: 300 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'base-sha' ? '\n# base-only change' : ''),
+    uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(legacy.args), true);
+});
+
+test('gate: renaming a base workflow cannot bypass the 300-file safeguard', async () => {
+  const renamed = '.github/workflows/renamed-playwright.yml';
+  const missing = world({
+    files: [...Array.from({ length: 299 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx', renamed],
+    renamedFrom: { [renamed]: '.github/workflows/playwright.yml' },
+    runs: [run('Build')],
+    workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+      ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+});
+
+test('gate: the PR-files API cap cannot hide a workflow change', async () => {
+  const missing = world({
+    files: [...Array.from({ length: 2999 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
+    runs: [run('Build')],
+    workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+      ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+});
+
+test('gate: trusted matrix smoke remains recognized with valid alternate indentation', async () => {
+  const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "**/*.md"\n');
+  const reindented = filtered.replace(/^( +)/gm, (spaces) => spaces + spaces);
+  const skipped = world({
+    files: ['README.md'], runs: [run('Build')],
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? reindented : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(skipped.args), true);
+});
+
+test('gate: a nested name cannot make a legacy job a matrix job', async () => {
+  const legacy = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => file.endsWith('/playwright.yml')
+      ? `name: Playwright Tests\non:\n  pull_request:\njobs:\n  other:\n    env:\n      name: \${{ matrix.falkordb }}\n`
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(legacy.args), true);
 });
 
 test('gate: a comment mentioning the matrix does not change legacy requirements', async () => {
@@ -749,7 +855,7 @@ test('gate: a PR cannot filter out a matrix required by the trusted base', async
   assert.equal(await gate(skipped.args), false);
   assert.match(skipped.posted[0], /Playwright Tests never ran/);
   const big = world({
-    files: [...Array.from({ length: 300 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
+    files: [...Array.from({ length: 299 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx', '.github/workflows/playwright.yml'],
     runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
       ? (ref === SHA ? filtered.replace('"**/*.md"', '"**"') : MATRIX_WORKFLOW) : readFileSync(`${ROOT}${file}`, 'utf8'),
