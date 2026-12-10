@@ -333,6 +333,7 @@ test.describe('Canvas Tests', () => {
         await graph.insertQuery("MATCH (n:ZoomTarget) RETURN n");
         await graph.clickRunQuery();
         await graph.clickCenterControl();
+        // Focus mode re-centres on selection by itself, which would mask whether zoom centres the selection.
         if (await graph.isDimControlChecked()) await graph.clickDimControl();
         await expect.poll(() => graph.isDimControlChecked()).toBe(false);
 
