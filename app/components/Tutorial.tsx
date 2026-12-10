@@ -1870,8 +1870,9 @@ function Tutorial({ open, onClose, onLoadDemoGraphs, onCleanupDemoGraphs }: Tuto
 
     const handleClose = async () => {
         // Saved before cleanup: leaving mid-cleanup must not bring the tutorial back.
-        // Replay clears this flag, so a later Replay still wins; the graphs that
-        // were not deleted keep their ownership record and are reclaimed next visit.
+        // Replay clears this flag, so a later Replay still wins. Graphs that were not deleted keep their
+        // ownership record: a later visit reclaims it once this tab's Web Lock is free. Without Web Locks
+        // that only happens on a reload of the same tab, or after 24 hours of inactivity.
         try {
             localStorage.setItem("tutorial", "false");
         } catch (error) {

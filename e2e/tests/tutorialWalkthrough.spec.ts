@@ -1296,9 +1296,20 @@ test.describe("Tutorial", () => {
             held.push(pending);
             return pending;
         });
+        // Which tab sent a DELETE for a tutorial graph: the scenario is only the reported one if the
+        // original tab sent none before it closed, and the reopened tab is what removed the graphs.
+        const deletes = { original: [] as string[], reopened: [] as string[] };
+        const trackDeletes = (target: Page, sent: string[]) => target.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (request.method() === "DELETE" && pathname.startsWith("/api/graph/tutorial-social-")) {
+                sent.push(decodeURIComponent(pathname.split("/")[3]));
+            }
+        });
         trackCreates(page);
+        trackDeletes(page, deletes.original);
         const reopened = await page.context().newPage();
         trackCreates(reopened);
+        trackDeletes(reopened, deletes.reopened);
         try {
             await page.goto(urls.graphUrl);
             await new TutorialPanel(page).waitForStep("Welcome to FalkorDB Browser", 30000);
@@ -1307,6 +1318,7 @@ test.describe("Tutorial", () => {
             leaving = true;
             await page.getByTestId("skipTutorial").click();
             await expect.poll(() => held.length).toBeGreaterThan(0);
+            expect(deletes.original, "the original tab must not have sent a DELETE before it closed").toEqual([]);
             await page.close();
 
             await reopened.goto(urls.graphUrl);
@@ -1315,6 +1327,8 @@ test.describe("Tutorial", () => {
             expect(await reopened.evaluate(() => localStorage.getItem("tutorial"))).toBe("false");
             await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => created.has(name)), { timeout: 30000 }).toBe(false);
             expect(created.size).toBe(2);
+            expect(new Set(deletes.reopened), "the reopened tab reclaimed exactly the abandoned pair").toEqual(created);
+            expect(deletes.original).toEqual([]);
         } finally {
             release();
             await Promise.all(held);
