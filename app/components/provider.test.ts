@@ -12,6 +12,11 @@ import type { ConnectionContext as ConnectionContextDefinition } from "./provide
 type ConnectionContextType = ContextType<typeof ConnectionContextDefinition>;
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const bundledModules = new Set([
+  new URL("./provider.ts", import.meta.url).href,
+  new URL("../api/graph/model.ts", import.meta.url).href,
+  new URL("../../lib/useGraphTabs.ts", import.meta.url).href,
+]);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     const parent = context.parentURL?.startsWith("file:") ? fileURLToPath(context.parentURL) : "";
@@ -28,7 +33,7 @@ const hooks = registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
-    if (url.startsWith(pathToFileURL(root).href) && /\.tsx?$/.test(url) && !url.includes("/node_modules/")) {
+    if (bundledModules.has(url)) {
       const source = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
         fileName: fileURLToPath(url),
         compilerOptions: {

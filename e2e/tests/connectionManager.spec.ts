@@ -592,6 +592,33 @@ test.describe("Connection Manager Tests: own session", () => {
       expect(updates).toBe(0);
     });
 
+    test(`@admin A connection switch succeeds when remembering it fails`, async ({ page }) => {
+      await manager.openDropdown();
+      const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
+      const activeId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      if (!primaryId || !activeId) throw new Error("Expected both connection IDs");
+      await expect.poll(() => manager.getLastActiveConnectionId()).toBe(activeId);
+      await page.evaluate(() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (this === localStorage && key === "lastActiveConnectionId") {
+            throw new DOMException("Storage unavailable", "QuotaExceededError");
+          }
+          return setItem.call(this, key, value);
+        };
+      });
+
+      const update = manager.waitForSessionUpdate();
+      await manager.selectConnection(ADMIN_USERNAME);
+      expect(await (await update).json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
+      expect(await manager.getLastActiveConnectionId()).toBe(activeId);
+      const session = await manager.getSession();
+      expect(await session.json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+    });
+
     test(`@admin A rejected connection switch preserves the active connection and can be retried`, async ({ page }) => {
       await manager.openDropdown();
       const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
