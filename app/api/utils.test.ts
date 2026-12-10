@@ -11,6 +11,7 @@ import {
     isRequestOriginTrusted,
     resolveAllowedOrigins,
     shouldUseSecureCookies,
+    writeGetClientErrorAsSSE,
 } from "./utils.ts";
 
 // ---------------------------------------------------------------------------
@@ -37,6 +38,18 @@ function makeGraph({
 
     const graph = { query: querySpy, roQuery: roQuerySpy } as unknown as Graph;
     return { graph, querySpy, roQuerySpy };
+}
+
+async function readSSEEvent(response: Response): Promise<string> {
+    const chunks: Uint8Array[] = [];
+    const writer = new WritableStream<Uint8Array>({
+        write(chunk) {
+            chunks.push(chunk);
+        },
+    }).getWriter();
+    await writeGetClientErrorAsSSE(response, writer, new TextEncoder());
+    await writer.closed;
+    return chunks.map((chunk) => new TextDecoder().decode(chunk)).join("");
 }
 
 describe("API connection and origin utilities", () => {
@@ -354,5 +367,51 @@ describe("runQuery", () => {
         const permErr = new Error("NOPERM this user has no permissions");
         const { graph } = makeGraph({ queryError: permErr });
         await assert.rejects(() => runQuery(graph, "CREATE (n)", false), /NOPERM/);
+    });
+});
+
+describe("writeGetClientErrorAsSSE", () => {
+    it("preserves the getClient error status, message, and code in the SSE event", async () => {
+        const response = new Response(JSON.stringify({
+            message: "Session is invalid",
+            code: "SESSION_INVALID",
+        }), { status: 401, headers: { "Content-Type": "application/json" } });
+
+        assert.equal(
+            await readSSEEvent(response),
+            'event: error\ndata: {"message":"Session is invalid","status":401,"code":"SESSION_INVALID"}\n\n',
+        );
+    });
+
+    it("uses a non-JSON response body as the error message", async () => {
+        const response = new Response("Graph unavailable", { status: 503 });
+
+        assert.equal(
+            await readSSEEvent(response),
+            'event: error\ndata: {"message":"Graph unavailable","status":503}\n\n',
+        );
+    });
+
+    it("uses the default message and omits the code when JSON fields are empty", async () => {
+        const response = new Response(JSON.stringify({ message: "", code: "" }), { status: 403 });
+
+        assert.equal(
+            await readSSEEvent(response),
+            'event: error\ndata: {"message":"Unauthorized","status":403}\n\n',
+        );
+    });
+
+    it("still emits the default error when the response body cannot be read", async () => {
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.error(new Error("Body unavailable"));
+            },
+        });
+        const response = new Response(body, { status: 401 });
+
+        assert.equal(
+            await readSSEEvent(response),
+            'event: error\ndata: {"message":"Unauthorized","status":401}\n\n',
+        );
     });
 });
