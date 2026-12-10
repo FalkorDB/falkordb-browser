@@ -64,6 +64,11 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
     assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "persistent");
   });
 
+  it("reports a graph that expired between the two reads as missing", async () => {
+    const emptyKey = () => { throw new ErrorReply("ERR Invalid graph operation on empty key"); };
+    assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: emptyKey }), "tutorial-social-demo-a1"), "missing");
+  });
+
   it("does not mistake a failing server for a foreign key", async () => {
     const busy = () => { throw new ErrorReply("ERR Max pending queries exceeded"); };
     const down = () => { throw new Error("connect ECONNREFUSED"); };

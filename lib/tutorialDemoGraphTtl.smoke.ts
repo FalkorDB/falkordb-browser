@@ -50,10 +50,16 @@ test(
             assert.equal(await tutorialDemoGraphExpiry(db, userGraph), "persistent");
             assert.equal(await tutorialDemoGraphExpiry(db, missing), "missing");
 
-            // Renewal only ever extends a running expiry: XX leaves a persistent graph persistent.
+            // The route only renews a graph whose expiry is running, so a persistent one is told apart first.
             await db.selectGraph(persistentDemo).query("CREATE (:Person {name: 'd'})");
-            assert.equal(await renewTutorialDemoGraph(db, persistentDemo, 1800), false);
-            assert.equal(Number(await connection.pTTL(persistentDemo)), -1, "renewal must not give a persistent graph an expiry");
+            assert.equal(await tutorialDemoGraphExpiry(db, persistentDemo), "persistent");
+            // Where the server has XX (Redis 7.0 and later) the renewal itself also refuses to add an expiry;
+            // older servers fall back to a plain renewal, which only the guard above protects.
+            const supportsXX = await connection.pExpire(persistentDemo, 1800_000, "XX").then(() => true, () => false);
+            if (supportsXX) {
+                assert.equal(await renewTutorialDemoGraph(db, persistentDemo, 1800), false);
+                assert.equal(Number(await connection.pTTL(persistentDemo)), -1, "renewal must not give a persistent graph an expiry");
+            }
             assert.equal(await renewTutorialDemoGraph(db, demo, 900), true);
             assert.ok(Number(await connection.pTTL(demo)) <= 900_000, "renewal sets the new lifetime");
 
