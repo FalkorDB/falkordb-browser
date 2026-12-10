@@ -174,6 +174,30 @@ test("a second instance recreates a closed window after the server is ready", as
     session.app.emit("before-quit");
 });
 
+test("activate recreates a closed window without duplicating an open one", async (t) => {
+    const session = launch(t);
+    await nextTurn();
+
+    session.app.emit("activate");
+    assert.equal(session.windows.length, 1);
+
+    session.windows[0].closed = true;
+    session.windows[0].emit("closed");
+    session.app.emit("activate");
+    assert.equal(session.windows.length, 2);
+    assert.equal(session.windows[1].url, "http://127.0.0.1:43210");
+    session.app.emit("before-quit");
+});
+
+test("closing all windows quits outside macOS", async (t) => {
+    const session = launch(t);
+    await nextTurn();
+
+    session.app.emit("window-all-closed");
+    assert.equal(session.quitCalls, 1);
+    session.app.emit("before-quit");
+});
+
 test("an unexpected server exit reports the failure and quits", async (t) => {
     const session = launch(t);
     await nextTurn();
