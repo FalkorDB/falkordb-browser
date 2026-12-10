@@ -1,14 +1,19 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
+import { NextRequest } from "next/server.js";
 import type { Graph } from "falkordb";
 import { runQuery } from "./run-query.ts";
 import {
     buildFalkorDBConnection,
+    corsPreflight,
     enableAutoNextAuthUrl,
     getCorsHeaders,
     getRequestOrigin,
     isOriginAllowed,
     isRequestOriginTrusted,
+    rejectUntrustedOrigin,
+    resolveGraphReadOnly,
+    resolveReadOnly,
     resolveAllowedOrigins,
     shouldUseSecureCookies,
     writeGetClientErrorAsSSE,
@@ -141,6 +146,73 @@ describe("API connection and origin utilities", () => {
         process.env.AUTH_TRUST_HOST = "false";
         enableAutoNextAuthUrl();
         assert.equal(process.env.AUTH_TRUST_HOST, "false");
+    });
+
+    it("resolves read-only mode from the request, user role, or tutorial graph", () => {
+        const writableRequest = new NextRequest("https://app.example/api/graph");
+        const readOnlyRequest = new NextRequest("https://app.example/api/graph?readOnly=true");
+
+        assert.equal(resolveReadOnly(writableRequest, "Admin"), false);
+        assert.equal(resolveReadOnly(readOnlyRequest, "Admin"), true);
+        assert.equal(resolveReadOnly(writableRequest, "Read-Only"), true);
+        assert.equal(resolveGraphReadOnly(writableRequest, "Admin", "tutorial-social-demo-example"), true);
+        assert.equal(resolveGraphReadOnly(readOnlyRequest, "Admin", "customer-graph"), true);
+        assert.equal(resolveGraphReadOnly(writableRequest, "Admin", "customer-graph"), false);
+    });
+
+    it("rejects missing, malformed, and non-web request origins", () => {
+        assert.equal(isOriginAllowed(undefined), false);
+        assert.equal(isOriginAllowed("not an origin"), false);
+
+        const requestWithUrl = (url: string) => new Proxy(
+            new Request("http://internal.example/api", { headers: { host: "internal.example" } }),
+            {
+                get(target, property) {
+                    if (property === "url") return url;
+                    return Reflect.get(target, property, target);
+                },
+            },
+        );
+        assert.equal(getRequestOrigin(requestWithUrl("not a URL")), null);
+        assert.equal(getRequestOrigin(requestWithUrl("ftp://internal.example/api")), null);
+    });
+
+    it("answers CORS preflights with an empty success response", async (t) => {
+        const previous = process.env.ALLOWED_ORIGINS;
+        t.after(() => {
+            if (previous === undefined) delete process.env.ALLOWED_ORIGINS;
+            else process.env.ALLOWED_ORIGINS = previous;
+        });
+        process.env.ALLOWED_ORIGINS = "https://frontend.example";
+
+        const response = await corsPreflight(new Request("https://api.example/api/graph", {
+            method: "OPTIONS",
+            headers: { host: "api.example", origin: "https://frontend.example" },
+        }));
+
+        assert.equal(response.status, 204);
+        assert.equal(await response.text(), "");
+        assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://frontend.example");
+        assert.equal(response.headers.get("Access-Control-Allow-Headers"), "Content-Type, Authorization, X-Connection-Id");
+    });
+
+    it("returns a JSON 400 for untrusted origins without granting CORS access", async (t) => {
+        const previous = process.env.ALLOWED_ORIGINS;
+        t.after(() => {
+            if (previous === undefined) delete process.env.ALLOWED_ORIGINS;
+            else process.env.ALLOWED_ORIGINS = previous;
+        });
+        process.env.ALLOWED_ORIGINS = "https://frontend.example";
+
+        const response = rejectUntrustedOrigin(new Request("https://api.example/api/graph", {
+            method: "POST",
+            headers: { host: "api.example", origin: "https://attacker.example" },
+        }));
+
+        assert.equal(response.status, 400);
+        assert.deepEqual(await response.json(), { message: "Untrusted request origin" });
+        assert.equal(response.headers.get("Access-Control-Allow-Origin"), null);
+        assert.equal(response.headers.get("Vary"), "Origin");
     });
 });
 
