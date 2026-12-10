@@ -8,6 +8,7 @@ const baseUrl = process.env.E2E_BASE_URL ?? configuredUrls.localHost;
 
 test("@admin chat forwards a bounded UDF catalog", async ({ page }) => {
   const graphName = getRandomString("chatUdfCatalog");
+  // Exceeds the UDF_CHAT_MAX_* bounds in app/utils.ts: 128-char names, 256 functions, 64 libraries.
   const tooLong = "x".repeat(129);
   const names = Array.from({ length: 258 }, (_, index) => `function_${index}`);
   const libraries = Array.from({ length: 66 }, (_, index) => [
