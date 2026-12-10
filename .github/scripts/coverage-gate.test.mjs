@@ -791,6 +791,22 @@ test('gate: the PR-files API cap cannot hide a workflow change', async () => {
   assert.match(missing.posted[0], /Playwright Tests never ran/);
 });
 
+test('gate: a deleted workflow cannot hide beyond the PR-files API cap', async () => {
+  const missing = world({
+    files: Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`),
+    runs: [run('Build')],
+    workflowOf: (file, ref) => {
+      if (file.endsWith('/playwright.yml')) {
+        if (ref === SHA) throw Object.assign(new Error('head workflow not found'), { status: 404 });
+        return 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\njobs:\n';
+      }
+      return readFileSync(`${ROOT}${file}`, 'utf8');
+    },
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+});
+
 test('gate: trusted matrix smoke remains recognized with valid alternate indentation', async () => {
   const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "**/*.md"\n');
   const reindented = filtered.replace(/^( +)/gm, (spaces) => spaces + spaces);

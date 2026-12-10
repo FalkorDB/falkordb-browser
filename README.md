@@ -209,7 +209,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   applies that workflow's base filters to the changed files returned by GitHub;
   unchanged workflows retain GitHub's trigger decision. At GitHub's 3,000-file
   API limit, differing base and head definitions are treated as changed because
-  the workflow's file record may be missing. GitHub may have skipped a
+  the workflow's file record may be missing; a deleted workflow is required even
+  if the returned paths are filtered out. GitHub may have skipped a
   run based on its first 300 files, requiring the PR to be split or the run restored.
   GitHub's PR-files API returns at most 3,000 files, so it cannot check files beyond
   that limit.
