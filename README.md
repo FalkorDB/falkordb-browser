@@ -193,7 +193,28 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   tests or report fail, are skipped or are cancelled fails the gate, since its coverage is
   incomplete; failures in jobs that produce no coverage (installers,
   the security scan) do not, and a Codecov upload error never fails a test job
-  (`.github/scripts/coverage-gate.mjs`). Dependabot runs only get Dependabot secrets, so
+  (`.github/scripts/coverage-gate.mjs`). The gate supports the legacy jobs and the
+  FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
+  coverage when Playwright runs. If the trusted base has moved smoke coverage to a
+  path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
+  smoke coverage, unless the PR changes that workflow, in which case the matrix
+  jobs must run; before that migration, Build must still produce its smoke coverage.
+  When the gate runs, it reads requirements from the current target branch
+  rather than the PR's potentially stale base SHA. Before each success it checks
+  for PR retargeting and changes to the coverage workflow definitions; unrelated
+  base advances do not invalidate the result. A later base advance does not
+  itself refresh an existing PR status: rerun the gate and relevant coverage
+  workflows after base requirements change.
+  For PRs changing a workflow and more than 300 files, the gate conservatively
+  applies that workflow's base filters to the changed files returned by GitHub;
+  unchanged workflows retain GitHub's trigger decision. At GitHub's 3,000-file
+  API limit, differing base and head definitions are treated as changed because
+  the workflow's file record may be missing; a deleted workflow is required even
+  if the returned paths are filtered out. GitHub may have skipped a
+  run based on its first 300 files, requiring the PR to be split or the run restored.
+  GitHub's PR-files API returns at most 3,000 files, so it cannot check files beyond
+  that limit.
+  Dependabot runs only get Dependabot secrets, so
   `CODECOV_TOKEN` must also be set as a Dependabot secret for their coverage to upload.
   Manual (`workflow_dispatch`) runs do not upload: the gate does not count them, and their
   uploads, named like the PR's or push's, would stand in for one that was lost.

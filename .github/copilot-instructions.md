@@ -53,6 +53,10 @@ across unit, smoke, e2e, desktop and mobile tests, merged by Codecov. Branch pro
 requires **85%** for the whole codebase (`coverage/project`) **and** for the lines a PR
 changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage-gate.mjs`.
 That is the floor; your own bar is **95%** for the lines you change.
+The gate supports legacy and FalkorDB 4.x/6.x matrix jobs, requires each coverage
+upload (including Docker), and reads the current target branch's trigger requirements
+when run. It tolerates unrelated base advances but fails closed if workflow definitions
+change during evaluation. A later base advance does not automatically refresh an existing PR status.
 
 Rules for every change:
 
