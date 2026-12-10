@@ -3,6 +3,8 @@ import path from "path";
 import fs from "fs";
 import os from "os";
 import { createServer } from "http";
+import { createSecureServer } from "http2";
+import { execFileSync } from "child_process";
 import assert from "node:assert/strict";
 import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
@@ -497,6 +499,143 @@ test.describe("Upload Graph – Load CSV", () => {
     } finally {
       await new Promise<void>((resolve, reject) => storage.close((error) => error ? reject(error) : resolve()));
     }
+  });
+
+  test.describe("Vercel Blob upload", () => {
+    test.use({ ignoreHTTPSErrors: true });
+
+    test(`@admin Upload a CSV through Vercel Blob before importing it`, async ({}, testInfo) => {
+      graphName = getRandomString("csvBlob");
+      await apiCall.addGraph(graphName);
+      const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+      const page = await browser.getPage();
+      const pathname = "csv-temp/test-owner-blob-key.csv";
+      const token = "vercel_blob_client_teststore_fake";
+      const requests: Array<{ action: string | string[] | undefined; method: string | undefined;
+        pathname: string | null; authorization: string | undefined; contentType: string | string[] | undefined;
+        access: string | string[] | undefined; body: Buffer | null; httpVersion?: string }> = [];
+      const imports: unknown[] = [];
+      const isFirefox = testInfo.project.name.includes("Firefox");
+      let certDir: string | undefined;
+      let storage: ReturnType<typeof createSecureServer> | undefined;
+      const sockets = new Set<import("net").Socket>();
+      const blobReply = (action: string | string[] | undefined) =>
+        action === "create" ? { key: pathname, uploadId: "test-upload" }
+          : action === "upload" ? { etag: "test-etag" }
+            : action === "complete" ? {
+              pathname, url: "https://example.invalid/blob", downloadUrl: "https://example.invalid/blob",
+              contentType: "text/csv", contentDisposition: "attachment", etag: "test-etag",
+            } : null;
+      try {
+        await page.route("https://vercel.com/**", route => route.abort());
+        // Chromium streams Blob parts with fetch, which fulfilled routes cannot expose, so it goes to a local
+        // HTTP/2 server. Firefox's forwarded requests never connected (cause unknown), but its XHR body is
+        // visible to Playwright, so it is fulfilled in the page.
+        if (isFirefox) {
+          await page.route("https://vercel.com/api/blob/mpu**", async route => {
+            const request = route.request();
+            const headers = request.headers();
+            const action = headers["x-mpu-action"];
+            requests.push({
+              action, method: request.method(),
+              pathname: new URL(request.url()).searchParams.get("pathname"),
+              authorization: headers.authorization, contentType: headers["x-content-type"],
+              access: headers["x-vercel-blob-access"], body: request.postDataBuffer(),
+            });
+            const result = blobReply(action);
+            await route.fulfill({ status: result ? 200 : 400, json: result });
+          });
+        } else {
+          certDir = fs.mkdtempSync(path.join(os.tmpdir(), "blob-upload-test-"));
+          const keyFile = path.join(certDir, "key.pem");
+          const certFile = path.join(certDir, "cert.pem");
+          execFileSync("openssl", [
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-keyout", keyFile, "-out", certFile, "-subj", "/CN=localhost",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+          ], { stdio: "ignore" });
+          const server = createSecureServer({
+            key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile), allowHTTP1: true,
+          }, (request, response) => {
+            response.setHeader("access-control-allow-origin", "*");
+            response.setHeader("access-control-allow-headers", "*");
+            response.setHeader("access-control-allow-methods", "POST, OPTIONS");
+            if (request.method === "OPTIONS") {
+              response.writeHead(204).end();
+              return;
+            }
+            const chunks: Buffer[] = [];
+            request.on("data", (chunk: Buffer) => chunks.push(chunk));
+            request.on("end", () => {
+              const action = request.headers["x-mpu-action"];
+              requests.push({
+                action, method: request.method,
+                pathname: new URL(request.url ?? "/", "https://127.0.0.1").searchParams.get("pathname"),
+                authorization: request.headers.authorization,
+                contentType: request.headers["x-content-type"],
+                access: request.headers["x-vercel-blob-access"],
+                body: Buffer.concat(chunks),
+                httpVersion: request.httpVersion,
+              });
+              const result = blobReply(action);
+              response.writeHead(result ? 200 : 400, { "content-type": "application/json" });
+              response.end(JSON.stringify(result));
+            });
+          });
+          storage = server;
+          server.on("connection", (socket) => {
+            sockets.add(socket);
+            socket.on("close", () => sockets.delete(socket));
+          });
+          await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", resolve);
+          });
+          const address = server.address();
+          assert.ok(address && typeof address !== "string");
+          await page.route("https://vercel.com/api/blob/mpu**", route => {
+            const url = new URL(route.request().url());
+            return route.continue({ url: `https://127.0.0.1:${address.port}${url.pathname}${url.search}` });
+          });
+        }
+        await page.route("**/api/csv-temp/direct", route => route.fulfill({ json: {
+          key: "blob-key",
+          upload: { type: "blob-client-token", pathname, token, access: "private", multipart: true, contentType: "text/csv" },
+        } }));
+        await page.route(`**/api/graph/${graphName}/load-csv`, async route => {
+          imports.push(route.request().postDataJSON());
+          await route.fulfill({ json: { message: "Blob import accepted" } });
+        });
+        await page.route("**/api/csv-temp/blob-key", route => route.fulfill({ status: 204 }));
+
+        await graph.openUploadDialog(graphName);
+        await graph.selectUploadTab("csv");
+        await graph.setUploadFile(CSV_FIXTURE);
+        await graph.csvUploadTempConfirm.click();
+        await expect.poll(() => requests.map(({ action }) => action)).toEqual(["create", "upload", "complete"]);
+        await expect(graph.loadCsvRunConfirm).toBeVisible();
+        if (!isFirefox) expect(requests.map(({ httpVersion }) => httpVersion)).toEqual(["2.0", "2.0", "2.0"]);
+        for (const request of requests) {
+          expect(request.method).toBe("POST");
+          expect(request.pathname).toBe(pathname);
+          expect(request.authorization).toBe(`Bearer ${token}`);
+          expect(request.contentType).toBe("text/csv");
+          expect(request.access).toBe("private");
+        }
+        expect(requests[1].body).toEqual(fs.readFileSync(CSV_FIXTURE));
+        await graph.setLoadCsvBody(CSV_LOAD_BODY);
+        await graph.clickLoadCsvRun();
+        await expect(graph.toast).toContainText("Blob import accepted");
+        expect(imports).toEqual([{ key: "blob-key", withHeaders: true, body: CSV_LOAD_BODY }]);
+      } finally {
+        sockets.forEach(socket => socket.destroy());
+        const server = storage;
+        if (server?.listening) {
+          await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+        if (certDir) fs.rmSync(certDir, { recursive: true, force: true });
+      }
+    });
   });
 
   test(`@admin A rejected direct CSV upload reports the storage error and allows retry`, async () => {

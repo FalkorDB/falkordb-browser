@@ -11,7 +11,7 @@ export default class SettingsBrowserPage extends BasePage {
   private readonly chatApiKeyIds = new Map<string, string>();
 
   // Chat Section
-  private get chatSectionHeader(): Locator {
+  get chatSectionHeader(): Locator {
     return this.page.getByTestId("chatSectionHeader");
   }
 

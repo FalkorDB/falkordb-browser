@@ -4,7 +4,7 @@ import urls from "../../config/urls.json";
 import HeaderComponent from "./headerComponent";
 
 export default class UdfPage extends HeaderComponent {
-  private get udfNavButton(): Locator {
+  public get udfNavButton(): Locator {
     return this.page.getByTestId("UdfButton");
   }
 

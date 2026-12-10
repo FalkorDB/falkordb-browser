@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
 import { Download, Locator, expect } from "@playwright/test";
+import type { FalkorDBCanvas } from "@falkordb/canvas";
 import {
   pollForElementContent,
   waitForElementToBeVisible,
@@ -1414,6 +1415,30 @@ export default class GraphPage extends BasePage {
       (el) => el.click(),
       "Zoom Out Control"
     );
+  }
+
+  async offsetViewportFromNode(id: number, x: number, y: number): Promise<void> {
+    await this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, offset) => {
+      const canvas = element as FalkorDBCanvas;
+      const node = canvas.getGraphData().nodes.find(item => item.id === offset.id);
+      const viewport = canvas.getViewport();
+      if (!node || node.x === undefined || node.y === undefined || !viewport) {
+        throw new Error("Cannot position viewport without a rendered node");
+      }
+      canvas.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
+    }, { id, x, y });
+  }
+
+  async getNodeViewport(id: number): Promise<{
+    centerX: number; centerY: number; zoom: number; nodeX: number; nodeY: number;
+  } | null> {
+    return this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, nodeId) => {
+      const canvas = element as FalkorDBCanvas;
+      const node = canvas.getGraphData().nodes.find(item => item.id === nodeId);
+      const viewport = canvas.getViewport();
+      if (!node || node.x === undefined || node.y === undefined || !viewport) return null;
+      return { ...viewport, nodeX: node.x, nodeY: node.y };
+    }, id);
   }
 
   async clickCenterControl(): Promise<void> {

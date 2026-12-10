@@ -1,6 +1,26 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { updateGraphElementAttribute, login, addConnection, authCredentials, optimizeRequest, updateUser } from "./validate-body.ts";
+import { z } from "zod";
+import {
+  addConnection,
+  addGraphElementLabel,
+  authCredentials,
+  chatRequest,
+  createUser,
+  deleteGraphElementAttribute,
+  deleteUdf,
+  fixRequest,
+  loadUdf,
+  login,
+  optimizeRequest,
+  removeGraphElementLabel,
+  renameGraph,
+  revokeToken,
+  updateGraphConfig,
+  updateGraphElementAttribute,
+  updateUser,
+  validateBody,
+} from "./validate-body.ts";
 import { CALENDAR_DATE_ERROR } from "../../lib/graphValues.ts";
 
 const parse = (body: unknown) => updateGraphElementAttribute.safeParse(body);
@@ -134,9 +154,69 @@ const KEY = Buffer.from("-----BEGIN PRIVATE KEY-----").toString("base64");
 const messages = (result: { success: boolean; error?: { issues: { message: string }[] } }) =>
   result.success ? [] : result.error!.issues.map((i) => i.message);
 
+function validationError(schema: z.ZodTypeAny, data: unknown): string {
+  const result = validateBody(schema, data);
+  if (result.success) {
+    assert.fail("Expected the request body to be rejected");
+  }
+  return result.error;
+}
+
 describe("updateUser", () => {
   it("rejects the literal undefined password that credentials sign-in treats as absent", () => {
     assert.equal(updateUser.safeParse({ role: "Admin", password: "undefined" }).success, false);
+  });
+});
+
+describe("required-field validation messages", () => {
+  const cases: {
+    name: string;
+    schema: z.ZodTypeAny;
+    field: string;
+    validData: Record<string, unknown>;
+    requiredMessage: string;
+    invalidTypeMessage: string;
+  }[] = [
+    { name: "createUser username", schema: createUser, field: "username", validData: { username: "alice", password: "secret", role: "Admin" }, requiredMessage: "Username is required", invalidTypeMessage: "Invalid Username" },
+    { name: "createUser password", schema: createUser, field: "password", validData: { username: "alice", password: "secret", role: "Admin" }, requiredMessage: "Password is required", invalidTypeMessage: "Invalid Password" },
+    { name: "createUser role", schema: createUser, field: "role", validData: { username: "alice", password: "secret", role: "Admin" }, requiredMessage: "Role is required", invalidTypeMessage: "Invalid Role" },
+    { name: "updateUser role", schema: updateUser, field: "role", validData: { role: "Admin" }, requiredMessage: "Role is required", invalidTypeMessage: "Invalid Role" },
+    { name: "renameGraph sourceName", schema: renameGraph, field: "sourceName", validData: { sourceName: "people" }, requiredMessage: "Source name is required", invalidTypeMessage: "Invalid Source name" },
+    { name: "addGraphElementLabel label", schema: addGraphElementLabel, field: "label", validData: { label: "Person" }, requiredMessage: "Label is required", invalidTypeMessage: "Invalid Label" },
+    { name: "removeGraphElementLabel label", schema: removeGraphElementLabel, field: "label", validData: { label: "Person" }, requiredMessage: "Label is required", invalidTypeMessage: "Invalid Label" },
+    { name: "deleteGraphElementAttribute type", schema: deleteGraphElementAttribute, field: "type", validData: { type: true }, requiredMessage: "Type is required", invalidTypeMessage: "Invalid Type" },
+    { name: "loadUdf code", schema: loadUdf, field: "code", validData: { code: "RETURN 1" }, requiredMessage: "Code is required", invalidTypeMessage: "Invalid Code" },
+    { name: "deleteUdf name", schema: deleteUdf, field: "name", validData: { name: "myFunction" }, requiredMessage: "Name is required", invalidTypeMessage: "Invalid Name" },
+    { name: "updateGraphConfig value", schema: updateGraphConfig, field: "value", validData: { value: "100" }, requiredMessage: "Value is required", invalidTypeMessage: "Invalid Value" },
+    { name: "chatRequest messages", schema: chatRequest, field: "messages", validData: { messages: [{ role: "user", content: "hello" }], graphName: "people", model: "model" }, requiredMessage: "Messages are required", invalidTypeMessage: "Invalid Messages" },
+    { name: "chatRequest graphName", schema: chatRequest, field: "graphName", validData: { messages: [{ role: "user", content: "hello" }], graphName: "people", model: "model" }, requiredMessage: "Graph name is required", invalidTypeMessage: "Invalid Graph name" },
+    { name: "fixRequest query", schema: fixRequest, field: "query", validData: { query: "MATCH (n) RETURN n", errorMessage: "syntax error", model: "model" }, requiredMessage: "Query is required", invalidTypeMessage: "Invalid Query" },
+    { name: "fixRequest errorMessage", schema: fixRequest, field: "errorMessage", validData: { query: "MATCH (n) RETURN n", errorMessage: "syntax error", model: "model" }, requiredMessage: "Error message is required", invalidTypeMessage: "Invalid Error message" },
+    { name: "fixRequest model", schema: fixRequest, field: "model", validData: { query: "MATCH (n) RETURN n", errorMessage: "syntax error", model: "model" }, requiredMessage: "Model is required", invalidTypeMessage: "Invalid Model" },
+    { name: "revokeToken token", schema: revokeToken, field: "token", validData: { token: "secret" }, requiredMessage: "Token is required", invalidTypeMessage: "Invalid Token" },
+  ];
+
+  for (const { name, schema, field, validData, requiredMessage, invalidTypeMessage } of cases) {
+    it(`distinguishes missing from invalid ${name}`, () => {
+      const missing = { ...validData };
+      delete missing[field];
+      assert.equal(validationError(schema, missing), `${field}: ${requiredMessage}`);
+      assert.equal(
+        validationError(schema, { ...validData, [field]: 42 }),
+        `${field}: ${invalidTypeMessage}`,
+      );
+    });
+  }
+});
+
+it("returns a generic error when a schema throws outside of validation", () => {
+  const schema = z.string().transform(() => {
+    throw new Error("internal details");
+  });
+
+  assert.deepEqual(validateBody(schema, "valid input"), {
+    success: false,
+    error: "Validation failed",
   });
 });
 
