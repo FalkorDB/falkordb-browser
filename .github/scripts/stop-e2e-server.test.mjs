@@ -58,3 +58,41 @@ test('reports a missing or invalid PID file', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const code of ['ESRCH', 'ENOENT', 'EACCES']) {
+  test(`handles ${code} while reading the stopped server's process status`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'e2e-server-'));
+    const target = await startServer(join(dir, 'target'));
+    try {
+      const pidFile = join(dir, 'server.pid');
+      const preload = join(dir, 'preload.mjs');
+      await writeFile(pidFile, String(target.pid));
+      await writeFile(preload, `
+        import fs from 'node:fs/promises';
+        import { syncBuiltinESMExports } from 'node:module';
+        const readFile = fs.readFile;
+        fs.readFile = async (path, ...args) => {
+          if (path === '/proc/${target.pid}/stat') {
+            const error = new Error('injected process status error');
+            error.code = '${code}';
+            throw error;
+          }
+          return readFile(path, ...args);
+        };
+        syncBuiltinESMExports();
+      `);
+      const command = execFileAsync(process.execPath, ['--import', preload, script, pidFile]);
+      if (code === 'EACCES') {
+        await assert.rejects(command, /EACCES|injected process status error/);
+      } else {
+        await command;
+      }
+    } finally {
+      if (target.exitCode === null && target.signalCode === null) {
+        target.kill('SIGTERM');
+        await new Promise(resolve => target.once('exit', resolve));
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}

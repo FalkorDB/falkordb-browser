@@ -14,7 +14,7 @@ while (true) {
   try {
     stat = await readFile(`/proc/${pid}/stat`, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') break;
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') break;
     throw error;
   }
   if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') break;
