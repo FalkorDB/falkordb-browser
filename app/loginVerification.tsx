@@ -3,6 +3,7 @@
 import { useSession } from "next-auth/react";
 import { usePathname, useSearchParams } from "next/navigation";
 import useRouter from "@/lib/useAppRouter";
+import { consumePasswordChangeLogoutTarget, getPasswordChangeLogoutTarget } from "@/lib/password-change-notice";
 import { useEffect } from "react";
 
 export default function LoginVerification({ children }: { children: React.ReactNode }) {
@@ -15,6 +16,29 @@ export default function LoginVerification({ children }: { children: React.ReactN
     useEffect(() => {
         // Skip authentication redirects for /docs routes
         if (url.startsWith('/docs')) return;
+
+        if (status === "unauthenticated") {
+            let target: string | undefined;
+            try {
+                target = getPasswordChangeLogoutTarget(window.sessionStorage, window.location.origin);
+            } catch (error) {
+                console.error("Failed to read the password reauthentication redirect:", error);
+                target = getPasswordChangeLogoutTarget(undefined, window.location.origin);
+            }
+            if (target) {
+                const targetUrl = new URL(target, window.location.origin);
+                if (url !== targetUrl.pathname || searchParams.toString() !== targetUrl.searchParams.toString()) {
+                    router.push(target);
+                    return;
+                }
+                try {
+                    consumePasswordChangeLogoutTarget(window.sessionStorage, window.location.origin);
+                } catch (error) {
+                    console.error("Failed to clear the password reauthentication redirect:", error);
+                    consumePasswordChangeLogoutTarget(undefined, window.location.origin);
+                }
+            }
+        }
 
         const hostParam = searchParams.get("host");
         const portParam = searchParams.get("port");

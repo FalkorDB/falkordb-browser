@@ -305,13 +305,18 @@ export default class SettingsUsersPage extends BasePage {
   }
 
   async editUser(selectedUser: string, options: EditUserOptions): Promise<void> {
+    await this.startEditUser(selectedUser, options);
+    await this.waitForUserFormToSettle();
+  }
+
+  // Submits without waiting for the response, for tests that hold the request.
+  async startEditUser(selectedUser: string, options: EditUserOptions): Promise<void> {
     await this.waitForPageIdle();
     await this.searchForElement(selectedUser);
     await this.clickUserCheckboxBtn(selectedUser);
     await this.clickOnEditUserBtn();
     await this.fillEditUserForm(options);
     await this.clickOnSubmitEditUser();
-    await this.waitForUserFormToSettle();
   }
 
   async clickOnEditUserBtn(): Promise<void> {

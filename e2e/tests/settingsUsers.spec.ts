@@ -339,6 +339,204 @@ test.describe('@Config Settings users tests', () => {
         });
     }
 
+    test("@admin Another tab's invalid session waits for this tab's password change -> Validate reauthentication login", async () => {
+        const username = getRandomString("crossTabPassword");
+        const connection = { host: "remote.example.test", port: 6380, username, tls: true };
+        const reauthenticationTarget = `/login?host=${connection.host}&port=${connection.port}&username=${username}&tls=true&signedOut=true`;
+        const settingsUsersPage = await browser.createNewPage(SettingsUsersPage);
+        const page = await browser.getPage();
+        const context = page.context();
+        let receivePatch!: () => void;
+        const patchReceived = new Promise<void>(resolve => { receivePatch = resolve; });
+        let releasePatch!: () => void;
+        const patchReleased = new Promise<void>(resolve => { releasePatch = resolve; });
+        await page.route(/\/api\/user(?:\/.*)?$/, async route => {
+            const request = route.request();
+            if (request.method() === "GET") {
+                await route.fulfill({ json: { result: [{ username, role: "Admin", keys: ["*"] }] } });
+            } else if (request.method() === "PATCH") {
+                receivePatch();
+                await patchReleased;
+                await route.fulfill({ json: {
+                    message: "User role updated", requiresReauthentication: true, aclSaveStatus: "saved", reauthenticationConnection: connection,
+                }, headers: {
+                    "Set-Cookie": `${REAUTHENTICATION_HANDOFF_COOKIE}=opaque-${username}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=300`,
+                } });
+            } else {
+                await route.fallback();
+            }
+        });
+        const signOutCallbacks: string[] = [];
+        await context.route("**/api/auth/signout*", async route => {
+            const callbackUrl = new URLSearchParams(route.request().postData() ?? "").get("callbackUrl") ?? "";
+            signOutCallbacks.push(callbackUrl);
+            const handoffCookie = (await context.cookies()).find(cookie => cookie.name === REAUTHENTICATION_HANDOFF_COOKIE);
+            await context.clearCookies();
+            if (handoffCookie) await context.addCookies([handoffCookie]);
+            await route.fulfill({ json: { url: new URL(callbackUrl, route.request().url()).toString() } });
+        });
+
+        try {
+            await browser.navigateTo(urls.settingsUrl);
+            await settingsUsersPage.navigateToUserTab();
+            await settingsUsersPage.startEditUser(username, { password: "NewPassword1!" });
+            await patchReceived;
+
+            // The server has already deleted the shared session's credential, so the other tab's next request is rejected.
+            const otherTab = await context.newPage();
+            await otherTab.route(/\/api\/connection-info$/, route => route.fulfill({
+                status: 401,
+                headers: { "X-Session-Invalid": "1" },
+                json: { message: "Session expired", code: "SESSION_INVALID" },
+            }));
+            const invalidSessionResponse = otherTab.waitForResponse(response => response.url().endsWith("/api/connection-info") && response.status() === 401);
+            await otherTab.goto(urls.settingsUrl);
+            await invalidSessionResponse;
+            // Without the cross-tab hold, its bare sign-out request would be sent before the network goes idle.
+            await otherTab.waitForLoadState("networkidle");
+            expect(signOutCallbacks).toEqual([]);
+            await expect(page).toHaveURL(url => url.pathname === new URL(urls.settingsUrl).pathname);
+
+            releasePatch();
+            // Poll the URL itself: toHaveURL also waits for the load event, which can lag the navigation while the other tab signs out.
+            await expect.poll(() => {
+                const url = new URL(page.url());
+                return `${url.pathname}${url.search}`;
+            }).toBe(reauthenticationTarget);
+            await expect.poll(() => new URL(otherTab.url()).pathname).toBe("/login");
+            expect(signOutCallbacks[0]).toBe(reauthenticationTarget);
+        } finally {
+            releasePatch();
+        }
+    });
+
+    test("@admin empty connection discovery in another tab waits for the password change", async () => {
+        const username = getRandomString("crossTabEmpty");
+        const connection = { host: "remote.example.test", port: 6380, username, tls: true };
+        const target = `/login?host=${connection.host}&port=${connection.port}&username=${username}&tls=true&signedOut=true`;
+        const usersPage = await browser.createNewPage(SettingsUsersPage);
+        const page = await browser.getPage();
+        const context = page.context();
+        let received!: () => void;
+        const patchReceived = new Promise<void>(resolve => { received = resolve; });
+        let release!: () => void;
+        const patchReleased = new Promise<void>(resolve => { release = resolve; });
+        await page.route(/\/api\/user(?:\/.*)?$/, async route => {
+            if (route.request().method() === "GET") {
+                await route.fulfill({ json: { result: [{ username, role: "Admin", keys: ["*"] }] } });
+            } else if (route.request().method() === "PATCH") {
+                received();
+                await patchReleased;
+                await route.fulfill({ json: {
+                    message: "User role updated", requiresReauthentication: true, aclSaveStatus: "saved", reauthenticationConnection: connection,
+                } });
+            } else {
+                await route.fallback();
+            }
+        });
+        const callbacks: string[] = [];
+        await context.route("**/api/auth/signout*", async route => {
+            const callback = new URLSearchParams(route.request().postData() ?? "").get("callbackUrl") ?? "";
+            callbacks.push(callback);
+            await context.clearCookies();
+            await route.fulfill({ json: { url: new URL(callback, route.request().url()).toString() } });
+        });
+        try {
+            await browser.navigateTo(urls.settingsUrl);
+            await usersPage.navigateToUserTab();
+            await usersPage.startEditUser(username, { password: "NewPassword1!" });
+            await patchReceived;
+            const otherTab = await context.newPage();
+            await otherTab.route(/\/api\/connections$/, route => route.fulfill({ json: { connections: [] } }));
+            const discovery = otherTab.waitForResponse(response => response.url().endsWith("/api/connections") && response.status() === 200);
+            await otherTab.goto(urls.settingsUrl);
+            await discovery;
+            await otherTab.waitForLoadState("networkidle");
+            expect(callbacks).toEqual([]);
+            release();
+            await expect.poll(() => {
+                const url = new URL(page.url());
+                return `${url.pathname}${url.search}`;
+            }).toBe(target);
+            expect(callbacks[0]).toBe(target);
+        } finally {
+            release();
+        }
+    });
+
+    test("@admin opener tab does not inherit password reauthentication target after automatic logout fails", async () => {
+        const username = getRandomString("crossTabFailure");
+        const connection = { host: "remote.example.test", port: 6380, username, tls: true };
+        const target = `/login?host=${connection.host}&port=${connection.port}&username=${username}&tls=true&signedOut=true`;
+        const usersPage = await browser.createNewPage(SettingsUsersPage);
+        const page = await browser.getPage();
+        const context = page.context();
+        await page.route(/\/api\/user(?:\/.*)?$/, async route => {
+            if (route.request().method() === "GET") {
+                await route.fulfill({ json: { result: [{ username, role: "Admin", keys: ["*"] }] } });
+            } else if (route.request().method() === "PATCH") {
+                await route.fulfill({ json: {
+                    message: "User role updated", requiresReauthentication: true, aclSaveStatus: "saved", reauthenticationConnection: connection,
+                } });
+            } else {
+                await route.fallback();
+            }
+        });
+        let signOutRequests = 0;
+        let sessionSignedOut = false;
+        const callbacks: string[] = [];
+        await context.route("**/api/auth/session*", async route => {
+            const response = await route.fetch();
+            if (sessionSignedOut) {
+                await route.fulfill({ json: null });
+            } else {
+                await route.fulfill({ response });
+            }
+        });
+        await context.route("**/api/auth/signout*", async route => {
+            signOutRequests += 1;
+            if (signOutRequests === 1) {
+                await route.abort("failed");
+                return;
+            }
+            const callback = new URLSearchParams(route.request().postData() ?? "").get("callbackUrl") ?? "";
+            callbacks.push(callback);
+            sessionSignedOut = true;
+            await context.clearCookies();
+            await route.fulfill({ json: { url: new URL(callback, route.request().url()).toString() } });
+        });
+
+        await browser.navigateTo(urls.settingsUrl);
+        const otherTab = await context.newPage();
+        await otherTab.goto(urls.settingsUrl);
+        await usersPage.navigateToUserTab();
+        await usersPage.editUser(username, { password: "NewPassword1!" });
+        await expect(usersPage.warningToastDescription.filter({ hasText: /automatic sign-out failed/ })).toBeVisible();
+        const popupPromise = page.waitForEvent("popup");
+        await page.evaluate(url => { window.open(url, "_blank"); }, urls.settingsUrl);
+        const popup = await popupPromise;
+        await popup.waitForLoadState("networkidle");
+        await otherTab.route(/\/api\/connection-info$/, route => sessionSignedOut
+            ? route.fallback()
+            : route.fulfill({
+                status: 401,
+                headers: { "X-Session-Invalid": "1" },
+                json: { message: "Session expired", code: "SESSION_INVALID" },
+            }));
+        await otherTab.reload();
+        await expect.poll(() => {
+            const url = new URL(page.url());
+            return `${url.pathname}${url.search}`;
+        }).toBe(target);
+        await expect.poll(() => new URL(otherTab.url()).pathname).toBe("/login");
+        expect(new URL(otherTab.url()).searchParams.has("username")).toBe(false);
+        await expect.poll(() => {
+            const url = new URL(popup.url());
+            return `${url.pathname}${url.search}`;
+        }).toBe("/login");
+        expect(callbacks).toEqual(["/login"]);
+    });
+
     test("@admin Login ignores password-change URL flags", async () => {
         const login = await browser.createNewPage(LoginPage);
         const page = await browser.getPage();

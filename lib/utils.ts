@@ -13,7 +13,13 @@ import { signOut } from "next-auth/react";
 import { getCypherErrorHint, SYNTAX_ERROR_HINT, parseSyntaxError, enrichSyntaxMessage, type SyntaxErrorInfo, type HintLink, type CypherErrorHint } from "./cypherErrors.ts";
 import { suggestForError, findFuncArgTypo } from "./cypherSuggestions.ts";
 import { quoteCypherIdentifier } from "./cypher.ts";
-import { getActiveConnectionIdGlobal } from "./active-connection.ts";
+import { getActiveConnectionIdGlobal, getConnectionEpoch } from "./active-connection.ts";
+import {
+  clearPendingPasswordChange,
+  getPendingPasswordChangeDelay,
+  markPendingPasswordChange,
+  PENDING_PASSWORD_CHANGE_KEY,
+} from "./pending-password-change.ts";
 import {
   consumePasswordChangeLogoutTarget,
   getPasswordChangeLogoutTarget,
@@ -844,28 +850,104 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
 // Guards against concurrent signOut calls when multiple in-flight requests hit an invalidated session.
 let sessionInvalidationInFlight = false;
 let sessionInvalidationDeferralCount = 0;
-let deferredSessionInvalidation = false;
+type InvalidationOwner = { id: string | null; epoch: number };
+let deferredSessionInvalidation: InvalidationOwner | undefined;
+let stopWatchingOtherTabPasswordChange: (() => void) | undefined;
+
+function currentInvalidationOwner(): InvalidationOwner {
+  return { id: getActiveConnectionIdGlobal(), epoch: getConnectionEpoch() };
+}
+
+function isCurrentInvalidationOwner(owner: InvalidationOwner): boolean {
+  const current = currentInvalidationOwner();
+  return owner.epoch === current.epoch && (owner.id === current.id || owner.id === null);
+}
+
+function getBrowserLocalStorage(): Storage | undefined {
+  return typeof window !== "undefined" ? window.localStorage : undefined;
+}
 
 export function deferSessionInvalidationSignOut(): (discardPending?: boolean) => void {
   sessionInvalidationDeferralCount += 1;
+  const owner = currentInvalidationOwner();
+  const pendingChangeId = `${Date.now()}-${Math.random()}`;
+  try {
+    const storage = getBrowserLocalStorage();
+    if (storage) markPendingPasswordChange(storage, pendingChangeId, Date.now());
+  } catch (error) {
+    console.error("Failed to share the pending password change with other tabs:", error);
+  }
   let released = false;
   return (discardPending = false) => {
     if (released) return;
     released = true;
     sessionInvalidationDeferralCount -= 1;
+    try {
+      const storage = getBrowserLocalStorage();
+      if (storage) clearPendingPasswordChange(storage, pendingChangeId);
+    } catch (error) {
+      console.error("Failed to clear the pending password change for other tabs:", error);
+    }
+    // A discard covers what is already queued even while another deferral is
+    // active, or that deferral's later release would still sign out.
+    if (discardPending && deferredSessionInvalidation
+      && deferredSessionInvalidation.id === owner.id && deferredSessionInvalidation.epoch === owner.epoch) {
+      deferredSessionInvalidation = undefined;
+    }
     if (sessionInvalidationDeferralCount !== 0 || !deferredSessionInvalidation) return;
 
-    deferredSessionInvalidation = false;
-    if (!discardPending) triggerSessionInvalidationSignOut();
+    const pending = deferredSessionInvalidation;
+    deferredSessionInvalidation = undefined;
+    if (isCurrentInvalidationOwner(pending)) triggerSessionInvalidationSignOut();
   };
 }
 
-function triggerSessionInvalidationSignOut(): void {
-  if (sessionInvalidationDeferralCount > 0) {
-    deferredSessionInvalidation = true;
-    return;
+// Another tab's password change deletes the shared session's credential before
+// that tab can sign out with its reauthentication redirect; signing out here
+// first would broadcast a bare sign-out to it.
+function getOtherTabPasswordChangeDelay(): number {
+  try {
+    return getPendingPasswordChangeDelay(getBrowserLocalStorage(), Date.now());
+  } catch (error) {
+    console.error("Failed to read a pending password change from other tabs:", error);
+    return 0;
   }
-  if (sessionInvalidationInFlight) return;
+}
+
+function watchOtherTabPasswordChange(browserWindow: Window, delay: number): void {
+  if (stopWatchingOtherTabPasswordChange) return;
+  const resume = () => {
+    stopWatchingOtherTabPasswordChange?.();
+    if (!deferredSessionInvalidation) return;
+    const pending = deferredSessionInvalidation;
+    deferredSessionInvalidation = undefined;
+    if (isCurrentInvalidationOwner(pending)) triggerSessionInvalidationSignOut();
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key.startsWith(PENDING_PASSWORD_CHANGE_KEY)) resume();
+  };
+  const timer = setTimeout(resume, delay);
+  browserWindow.addEventListener("storage", onStorage);
+  stopWatchingOtherTabPasswordChange = () => {
+    clearTimeout(timer);
+    browserWindow.removeEventListener("storage", onStorage);
+    stopWatchingOtherTabPasswordChange = undefined;
+  };
+}
+
+function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): boolean {
+  if (!isCurrentInvalidationOwner(owner)) return false;
+  if (sessionInvalidationDeferralCount > 0) {
+    deferredSessionInvalidation = owner;
+    return true;
+  }
+  const otherTabDelay = getOtherTabPasswordChangeDelay();
+  if (otherTabDelay > 0) {
+    deferredSessionInvalidation = owner;
+    watchOtherTabPasswordChange(window, otherTabDelay);
+    return true;
+  }
+  if (sessionInvalidationInFlight) return true;
   sessionInvalidationInFlight = true;
   let callbackUrl = "/login";
   let passwordChangeLogoutTarget: string | undefined;
@@ -889,7 +971,7 @@ function triggerSessionInvalidationSignOut(): void {
       console.error("Failed to sign out after session invalidation:", error);
       sessionInvalidationInFlight = false;
     });
-    return;
+    return true;
   }
 
   signOut({ redirect: false, redirectTo: callbackUrl }).then(response => {
@@ -915,6 +997,11 @@ function triggerSessionInvalidationSignOut(): void {
     console.error("Failed to complete password reauthentication sign-out:", error);
     sessionInvalidationInFlight = false;
   });
+  return true;
+}
+
+export function signOutInvalidSession(): void {
+  triggerSessionInvalidationSignOut();
 }
 
 // Active connection ID — injected into every outgoing request as X-Connection-Id.
@@ -989,6 +1076,7 @@ export async function securedFetch(
   if (effectiveConnId && !existingHeaders.has("X-Connection-Id")) {
     existingHeaders.set("X-Connection-Id", effectiveConnId);
   }
+  const owner = { id: existingHeaders.get("X-Connection-Id"), epoch: getConnectionEpoch() };
   effectiveInit.headers = existingHeaders;
 
   const response = await fetch(normalizeApiUrl(input), effectiveInit);
@@ -996,8 +1084,7 @@ export async function securedFetch(
 
   // Sign out only on an explicit X-Session-Invalid signal, not on all 401s.
   if (status === 401 && response.headers.get("X-Session-Invalid") === "1") {
-    triggerSessionInvalidationSignOut();
-    setIndicator("offline");
+    if (triggerSessionInvalidationSignOut(owner)) setIndicator("offline");
     return response;
   }
 

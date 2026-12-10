@@ -1328,6 +1328,31 @@ describe("getSSEGraphResult POST failures", () => {
       release(true);
     }
   });
+
+  it("keeps a discarded invalidation discarded when a later overlapping deferral releases", async () => {
+    let signOutAttempts = 0;
+    const releaseSwitchedChange = deferSessionInvalidationSignOut();
+    const releaseLaterEdit = deferSessionInvalidationSignOut();
+    try {
+      await runPost(async input => {
+        const url = String(input);
+        if (url.includes("/api/graph/")) {
+          return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
+        }
+        if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+        signOutAttempts += 1;
+        throw new Error("sign-out unavailable");
+      });
+
+      releaseSwitchedChange(true);
+      releaseLaterEdit();
+      for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+      assert.equal(signOutAttempts, 0);
+    } finally {
+      releaseSwitchedChange(true);
+      releaseLaterEdit(true);
+    }
+  });
 });
 
 describe("getSSEGraphResult error handling", () => {
