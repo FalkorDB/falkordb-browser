@@ -781,6 +781,7 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
   const parsed = ctx?.executedQuery
     ? parseSyntaxError(rawMessage, ctx.executedQuery, { exactContext: true })
     : parseSyntaxError(rawMessage, ctx?.query);
+  const catalog = getCypherErrorHint(rawMessage, { query: ctx?.query });
   if (parsed) {
     let { message, context, contextOffset } = parsed;
     // If a function-arg typo is the root cause, point the toast highlight at the typo.
@@ -793,11 +794,10 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
         message = `'${typo}' not defined`;
       }
     }
-    return { title: "Syntax Error", description: formatSyntaxError(message, context, contextOffset), syntaxError: parsed, rawMessage, hint: SYNTAX_ERROR_HINT };
+    return { title: "Syntax Error", description: formatSyntaxError(message, context, contextOffset), syntaxError: parsed, rawMessage, hint: catalog?.hint ?? SYNTAX_ERROR_HINT, hintLink: catalog?.link, hintAction: catalog?.action };
   }
 
   // "Did you mean…?" is more specific than the catalog tip, so it takes precedence.
-  const catalog = getCypherErrorHint(rawMessage, { query: ctx?.query });
   const hint = suggestForError(rawMessage, { query: ctx?.query }) ?? catalog?.hint;
   const hintLink = catalog?.link;
 

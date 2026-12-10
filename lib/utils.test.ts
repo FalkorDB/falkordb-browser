@@ -621,6 +621,18 @@ describe("toUserFriendlyMessage syntax errors", () => {
     assert.equal(result.rawMessage, raw);
     assert.equal(result.syntaxError?.message, "Invalid input 'nod'");
     assert.match(renderToStaticMarkup(result.description), /Invalid input &#x27;nod&#x27;/);
+    assert.match(result.hint ?? "", /highlighted position/);
+  });
+
+  it("uses the FOREACH catalog hint without losing the syntax position", () => {
+    const query = "MATCH (n) FOREACH (x IN [1] | RETURN x)";
+    const raw = `Invalid input 'RETURN': expected ')', errCtx: ${query}, pos 29`;
+    const result = toUserFriendlyMessage(raw, 400, { query });
+    assert.equal(result.title, "Syntax Error");
+    assert.match(result.hint ?? "", /FOREACH can only contain updating clauses/);
+    assert.match(result.hintLink?.href ?? "", /cypher\/foreach\.html$/);
+    assert.equal(result.syntaxError?.contextOffset, query.indexOf("RETURN"));
+    assert.match(renderToStaticMarkup(result.description), /<span class="font-bold text-xl underline mx-1">R<\/span>ETURN/);
   });
 
   it("highlights a likely function-argument typo using the query context", () => {

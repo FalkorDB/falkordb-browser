@@ -28,20 +28,23 @@ test(
         }
 
         const name = `smoke_metadata_${Date.now()}`;
-        const connection = await db.connection;
         try {
-            const graph = db.selectGraph(name);
-            await graph.query("CREATE (:Person {name: 'a'})-[:KNOWS]->(:Person)");
-            const keys = await readGraphInfo(graph, "(property key)");
-            assert.deepEqual(keys.data, [{ info: "name" }]);
+            const connection = await db.connection;
+            try {
+                const graph = db.selectGraph(name);
+                await graph.query("CREATE (:Person {name: 'a'})-[:KNOWS]->(:Person)");
+                const keys = await readGraphInfo(graph, "(property key)");
+                assert.deepEqual(keys.data, [{ info: "name" }]);
 
-            await graph.delete();
-            for (const type of GRAPH_INFO_TYPES) {
-                await assert.rejects(readGraphInfo(graph, type), /empty key/i, type);
-                assert.equal(await connection.exists(name), 0, `${type} recreated the graph`);
+                await graph.delete();
+                for (const type of GRAPH_INFO_TYPES) {
+                    await assert.rejects(readGraphInfo(graph, type), /empty key/i, type);
+                    assert.equal(await connection.exists(name), 0, `${type} recreated the graph`);
+                }
+            } finally {
+                await connection.del(name);
             }
         } finally {
-            await connection.del(name);
             await db.close();
         }
     },

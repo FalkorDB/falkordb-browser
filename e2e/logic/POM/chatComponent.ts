@@ -306,18 +306,6 @@ export default class ChatComponent extends GraphPage {
     await this.clickChatSendButton();
   }
 
-  /** Covers the bottom-right corner the way the floating support widget does. */
-  async simulateSupportWidgetOverlay(): Promise<void> {
-    await this.page.evaluate(() => {
-      const widget = document.createElement("div");
-      Object.assign(widget.style, {
-        position: "fixed", right: "24px", bottom: "24px",
-        width: "68px", height: "68px", zIndex: "9999",
-      });
-      document.body.appendChild(widget);
-    });
-  }
-
   async waitForAssistantResponse(type: string = "Result"): Promise<boolean> {
     return this.waitForChatAssistantMessage(type);
   }

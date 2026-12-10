@@ -15,6 +15,17 @@ export default class BasePage {
     return this.page.url();
   }
 
+  async simulateSupportWidgetOverlay(): Promise<void> {
+    await this.page.evaluate(() => {
+      const widget = document.createElement("div");
+      Object.assign(widget.style, {
+        position: "fixed", right: "24px", bottom: "24px",
+        width: "68px", height: "68px", zIndex: "9999",
+      });
+      document.body.appendChild(widget);
+    });
+  }
+
   async refreshPage() {
     await this.page.reload({ waitUntil: "networkidle" });
   }

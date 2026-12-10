@@ -223,12 +223,11 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   navigation; a source missing from both the recording and its response fails collection.
   Server-only test jobs do not require or launch a browser. For each server line (4.x and
   6.x) the updated gate waits for the smoke upload, all six shard uploads and the TLS,
-  cluster and stateless uploads, plus the Docker upload when the workflow declares it,
+  cluster, stateless and Docker uploads,
   not just an `e2e` or `smoke` flag from one job.
   It waits up to 15 minutes for required uploads to appear
-  and finish processing before reporting missing names. Docker is required only
-  when the measured commit's workflow declares Docker coverage; reruns of older
-  workflows retain their original requirements.
+  and finish processing before reporting missing names. Docker coverage is
+  required whenever the Playwright workflow runs.
 
   Docker smoke tests still check the normal production image first. They also run against
   a separate image built with `--build-arg COVERAGE=1`; its browser and server coverage

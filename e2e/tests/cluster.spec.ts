@@ -196,7 +196,7 @@ test.describe("Cluster Functionality Tests", () => {
       await loginPage.waitForSuccessfulLogin(urls.graphUrl);
 
       const page = await browser.getPage();
-      await expect(page.getByRole("status", { name: /^Deployment type: Cluster,/ })).toBeVisible();
+      await expect(loginPage.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Cluster,/);
 
       const info = await page.request.get(`${urls.localHost}/api/connection-info`);
       expect(info.ok()).toBe(true);

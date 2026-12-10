@@ -31,12 +31,22 @@ test('finds the graph module in object-shaped Redis and Valkey replies', () => {
   }
 });
 
+test('accepts digit-only string versions', () => {
+  for (const [value, expected] of [['42205', 42205], ['60201', 60201]]) {
+    assert.equal(graphModuleVersion([{ name: 'graph', ver: value }]), expected);
+  }
+});
+
 test('rejects missing or malformed graph module versions', () => {
   for (const modules of [
     [],
     [{ name: 'graph' }],
     [{ name: 'graph', ver: null }],
     [{ name: 'graph', ver: 'not-a-version' }],
+    [{ name: 'graph', ver: 0 }],
+    [{ name: 'graph', ver: 4.2 }],
+    [{ name: 'graph', ver: Number.MAX_SAFE_INTEGER + 1 }],
+    [['name', 'graph']],
     [['name', 'graph', 'ver', '6.2.1']],
   ]) {
     assert.throws(() => graphModuleVersion(modules), /graph module/);

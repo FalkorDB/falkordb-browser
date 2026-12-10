@@ -391,14 +391,7 @@ test.describe("@Tokens Personal Access Tokens Tests", () => {
       await page.route("**/api/auth/tokens", route => route.fulfill({ json: { tokens, role: "Admin" } }));
       await browser.navigateTo(urls.settingsUrl);
       await settingsTokensPage.navigateToTokensTab();
-      await page.evaluate(() => {
-        const widget = document.createElement("div");
-        Object.assign(widget.style, {
-          position: "fixed", right: "24px", bottom: "24px",
-          width: "68px", height: "68px", zIndex: "9999",
-        });
-        document.body.appendChild(widget);
-      });
+      await settingsTokensPage.simulateSupportWidgetOverlay();
 
       await settingsTokensPage.clickRevokeButtonByName(tokens[7].name);
       await expect(settingsTokensPage.revokeDialog).toBeVisible();

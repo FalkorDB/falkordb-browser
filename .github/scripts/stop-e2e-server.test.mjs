@@ -3,11 +3,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const execFileAsync = promisify(execFile);
-const script = new URL('./stop-e2e-server.mjs', import.meta.url).pathname;
+const script = fileURLToPath(new URL('./stop-e2e-server.mjs', import.meta.url));
 
 function startServer(marker) {
   const child = spawn(process.execPath, ['-e', `
@@ -54,10 +55,40 @@ test('reports a missing or invalid PID file', async () => {
     await assert.rejects(execFileAsync(process.execPath, [script, pidFile]));
     await writeFile(pidFile, 'not-a-pid');
     await assert.rejects(execFileAsync(process.execPath, [script, pidFile]));
+    await writeFile(pidFile, '1');
+    await assert.rejects(execFileAsync(process.execPath, [script, pidFile]), /Invalid test server PID/);
+    await assert.rejects(execFileAsync(process.execPath, [script]), /Expected the test server PID file/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const state of ['Z', 'S']) {
+  test(`handles ${state === 'Z' ? 'a zombie process' : 'a server exceeding the deadline'}`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'e2e-server-'));
+    try {
+      const pidFile = join(dir, 'server.pid');
+      const preload = join(dir, 'preload.mjs');
+      await writeFile(pidFile, '12345');
+      await writeFile(preload, `
+        import fs from 'node:fs/promises';
+        import { syncBuiltinESMExports } from 'node:module';
+        const readFile = fs.readFile;
+        fs.readFile = async (path, ...args) =>
+          path === '/proc/12345/stat' ? '12345 (next-server) ${state} 0' : readFile(path, ...args);
+        syncBuiltinESMExports();
+        process.kill = () => true;
+        let now = 0;
+        Date.now = () => { const result = now; now += 60_000; return result; };
+      `);
+      const command = execFileAsync(process.execPath, ['--import', preload, script, pidFile]);
+      if (state === 'Z') await command;
+      else await assert.rejects(command, /Test server 12345 did not stop/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const code of ['ESRCH', 'ENOENT', 'EACCES']) {
   test(`handles ${code} while reading the stopped server's process status`, async () => {
