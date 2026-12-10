@@ -849,6 +849,15 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   });
   assert.equal(await gate(noSmoke.args), false);
   assert.match(noSmoke.posted[0], /No smoke coverage/);
+  const unrelatedSmoke = world({
+    files: ['README.md'],
+    runs: [run('Build')],
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), fresh('unrelated', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(unrelatedSmoke.args), false);
+  assert.match(unrelatedSmoke.posted[0], /No carried-forward smoke coverage/);
 });
 
 test('gate: a skipped changed workflow cannot downgrade trusted matrix smoke', async () => {

@@ -758,6 +758,13 @@ export async function gate({
     return false;
   }
 
+  if (baseMatrixSmoke && !expected.includes('Playwright Tests')
+    && !currentUploads(uploads).some((upload) => upload.upload_type === 'carriedforward'
+      && upload.state !== 'error' && upload.flags.includes('smoke'))) {
+    for (const context of contexts) await post(context, { state: 'failure', description: 'No carried-forward smoke coverage for the skipped matrix workflow' });
+    return false;
+  }
+
   const missing = missingFlags(expected, uploads, workflows);
   if (missing.length) {
     console.log(`No upload of ${missing.join(', ')}`);
