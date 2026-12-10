@@ -781,7 +781,7 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
   const parsed = ctx?.executedQuery
     ? parseSyntaxError(rawMessage, ctx.executedQuery, { exactContext: true })
     : parseSyntaxError(rawMessage, ctx?.query);
-  const catalog = getCypherErrorHint(rawMessage, { query: ctx?.query });
+  const catalog = getCypherErrorHint(parsed?.message ?? rawMessage, { query: ctx?.query });
   if (parsed) {
     let { message, context, contextOffset } = parsed;
     // If a function-arg typo is the root cause, point the toast highlight at the typo.

@@ -635,6 +635,16 @@ describe("toUserFriendlyMessage syntax errors", () => {
     assert.match(renderToStaticMarkup(result.description), /<span class="font-bold text-xl underline mx-1">R<\/span>ETURN/);
   });
 
+  it("does not derive a syntax hint from text in the query excerpt", () => {
+    const query = "RETURN 'division by zero' + )";
+    const raw = `Invalid input RParen, errCtx: ${query}, pos ${query.indexOf(")")}`;
+    const result = toUserFriendlyMessage(raw, 400, { query });
+    assert.equal(result.title, "Syntax Error");
+    assert.equal(result.syntaxError?.contextOffset, query.indexOf(")"));
+    assert.match(result.hint ?? "", /highlighted position/);
+    assert.equal(result.hintLink, undefined);
+  });
+
   it("highlights a likely function-argument typo using the query context", () => {
     const result = toUserFriendlyMessage(raw, 400, { query: "MATCH (node) RETURN id(nod)" });
     const markup = renderToStaticMarkup(result.description);

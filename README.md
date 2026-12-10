@@ -227,7 +227,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   not just an `e2e` or `smoke` flag from one job.
   It waits up to 15 minutes for required uploads to appear
   and finish processing before reporting missing names. Docker coverage is
-  required whenever the Playwright workflow runs.
+  required for the PR and push Playwright runs the gate checks; manual runs do
+  not upload coverage.
 
   Docker smoke tests still check the normal production image first. They also run against
   a separate image built with `--build-arg COVERAGE=1`; its browser and server coverage
