@@ -16,7 +16,6 @@ import Link from "next/link";
 import { useTheme } from "next-themes";
 import useIsMobile, { MOBILE_BREAKPOINT } from "@/lib/useIsMobile";
 import {
-    consumePasswordChangeLogoutTarget,
     getPasswordChangeLogoutTarget,
     getPasswordChangeSignOutTarget,
 } from "@/lib/password-change-notice";
@@ -59,13 +58,8 @@ export default function Navbar({ showUDF }: Props) {
     const handleConfirmLogout = async () => {
         setLoggingOut(true);
         try {
-            let callbackUrl = "/login?signedOut=true";
-            try {
-                callbackUrl = getPasswordChangeLogoutTarget(window.sessionStorage, window.location.origin) ?? callbackUrl;
-            } catch (error) {
-                console.error("Failed to read the password reauthentication redirect:", error);
-                callbackUrl = getPasswordChangeLogoutTarget(undefined, window.location.origin) ?? callbackUrl;
-            }
+            const passwordTarget = getPasswordChangeLogoutTarget(window.location.origin);
+            const callbackUrl = passwordTarget ?? "/login?signedOut=true";
             const signOutResponse = await signOut({ redirect: false, redirectTo: callbackUrl });
             const logoutTarget = getPasswordChangeSignOutTarget(
                 signOutResponse?.url,
@@ -76,13 +70,11 @@ export default function Navbar({ showUDF }: Props) {
                 throw new Error("The sign-out endpoint did not confirm the requested redirect");
             }
             setLogoutDialogOpen(false);
-            try {
-                consumePasswordChangeLogoutTarget(window.sessionStorage, window.location.origin);
-            } catch (error) {
-                console.error("Failed to clear the password reauthentication redirect:", error);
-                consumePasswordChangeLogoutTarget(undefined, window.location.origin);
+            if (passwordTarget) {
+                router.push("/login?signedOut=true");
+            } else {
+                window.location.assign(logoutTarget);
             }
-            window.location.assign(logoutTarget);
         } catch {
             toast({ title: "Failed to sign out", description: "Please try again.", variant: "destructive" });
         } finally {

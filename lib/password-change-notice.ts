@@ -1,7 +1,6 @@
 import type { AclSaveStatus } from "../app/api/user/model.ts";
 
 export const PASSWORD_CHANGE_NOTICE_KEY = "passwordChangeNotice";
-export const PASSWORD_CHANGE_LOGOUT_TARGET_KEY = "passwordChangeLogoutTarget";
 
 let passwordChangeLogoutTarget: string | undefined;
 
@@ -55,16 +54,12 @@ export function consumePasswordChangeNotice(storage: Pick<Storage, "getItem" | "
     }
 }
 
-export function writePasswordChangeLogoutTarget(storage: Pick<Storage, "setItem"> | undefined, target: string): void {
+export function writePasswordChangeLogoutTarget(target: string): void {
     passwordChangeLogoutTarget = target;
-    storage?.setItem(PASSWORD_CHANGE_LOGOUT_TARGET_KEY, target);
 }
 
-export function getPasswordChangeLogoutTarget(
-    storage: Pick<Storage, "getItem"> | undefined,
-    origin: string,
-): string | undefined {
-    const target = passwordChangeLogoutTarget ?? storage?.getItem(PASSWORD_CHANGE_LOGOUT_TARGET_KEY);
+export function getPasswordChangeLogoutTarget(origin: string): string | undefined {
+    const target = passwordChangeLogoutTarget;
     if (!target) return undefined;
 
     try {
@@ -77,14 +72,9 @@ export function getPasswordChangeLogoutTarget(
     }
 }
 
-export function consumePasswordChangeLogoutTarget(
-    storage: Pick<Storage, "getItem" | "removeItem"> | undefined,
-    origin: string,
-): string | undefined {
+export function consumePasswordChangeLogoutTarget(origin: string): string | undefined {
     try {
-        const target = getPasswordChangeLogoutTarget(storage, origin);
-        storage?.removeItem(PASSWORD_CHANGE_LOGOUT_TARGET_KEY);
-        return target;
+        return getPasswordChangeLogoutTarget(origin);
     } finally {
         passwordChangeLogoutTarget = undefined;
     }
