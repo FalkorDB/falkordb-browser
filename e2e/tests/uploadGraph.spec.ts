@@ -514,17 +514,9 @@ test.describe("Upload Graph – Load CSV", () => {
       const requests: Array<{ action: string | string[] | undefined; method: string | undefined;
         pathname: string | null; authorization: string | undefined; contentType: string | string[] | undefined;
         access: string | string[] | undefined; body: Buffer | null; httpVersion?: string }> = [];
-      const transportEvents: string[] = [];
-      page.on("requestfailed", request => {
-        if (request.url().startsWith("https://vercel.com/api/blob/")) {
-          transportEvents.push(`request failed: ${request.failure()?.errorText}`);
-        }
-      });
       const imports: unknown[] = [];
       const isFirefox = testInfo.project.name.includes("Firefox");
       let certDir: string | undefined;
-      let keyFile: string | undefined;
-      let certFile: string | undefined;
       let storage: ReturnType<typeof createSecureServer> | undefined;
       const sockets = new Set<import("net").Socket>();
       const blobReply = (action: string | string[] | undefined) =>
@@ -536,7 +528,9 @@ test.describe("Upload Graph – Load CSV", () => {
             } : null;
       try {
         await page.route("https://vercel.com/**", route => route.abort());
-        // Firefox's forwarded request never connected; its XHR body is available directly to Playwright.
+        // Chromium streams Blob parts with fetch, which fulfilled routes cannot expose, so it goes to a local
+        // HTTP/2 server. Firefox's forwarded requests never connected (cause unknown), but its XHR body is
+        // visible to Playwright, so it is fulfilled in the page.
         if (isFirefox) {
           await page.route("https://vercel.com/api/blob/mpu**", async route => {
             const request = route.request();
@@ -553,8 +547,8 @@ test.describe("Upload Graph – Load CSV", () => {
           });
         } else {
           certDir = fs.mkdtempSync(path.join(os.tmpdir(), "blob-upload-test-"));
-          keyFile = path.join(certDir, "key.pem");
-          certFile = path.join(certDir, "cert.pem");
+          const keyFile = path.join(certDir, "key.pem");
+          const certFile = path.join(certDir, "cert.pem");
           execFileSync("openssl", [
             "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-keyout", keyFile, "-out", certFile, "-subj", "/CN=localhost",
@@ -563,7 +557,6 @@ test.describe("Upload Graph – Load CSV", () => {
           const server = createSecureServer({
             key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile), allowHTTP1: true,
           }, (request, response) => {
-            transportEvents.push(`server request: ${request.method}`);
             response.setHeader("access-control-allow-origin", "*");
             response.setHeader("access-control-allow-headers", "*");
             response.setHeader("access-control-allow-methods", "POST, OPTIONS");
@@ -591,11 +584,9 @@ test.describe("Upload Graph – Load CSV", () => {
           });
           storage = server;
           server.on("connection", (socket) => {
-            transportEvents.push("connection");
             sockets.add(socket);
             socket.on("close", () => sockets.delete(socket));
           });
-          server.on("tlsClientError", error => transportEvents.push(`TLS error: ${error.message}`));
           await new Promise<void>((resolve, reject) => {
             server.once("error", reject);
             server.listen(0, "127.0.0.1", resolve);
@@ -603,7 +594,6 @@ test.describe("Upload Graph – Load CSV", () => {
           const address = server.address();
           assert.ok(address && typeof address !== "string");
           await page.route("https://vercel.com/api/blob/mpu**", route => {
-            transportEvents.push(`route: ${route.request().method()}`);
             const url = new URL(route.request().url());
             return route.continue({ url: `https://127.0.0.1:${address.port}${url.pathname}${url.search}` });
           });
@@ -622,10 +612,7 @@ test.describe("Upload Graph – Load CSV", () => {
         await graph.selectUploadTab("csv");
         await graph.setUploadFile(CSV_FIXTURE);
         await graph.csvUploadTempConfirm.click();
-        await expect.poll(() => requests.length === 3
-          ? "ready"
-          : JSON.stringify({ actions: requests.map(({ action }) => action), transportEvents })).toBe("ready");
-        expect(requests.map(({ action }) => action)).toEqual(["create", "upload", "complete"]);
+        await expect.poll(() => requests.map(({ action }) => action)).toEqual(["create", "upload", "complete"]);
         await expect(graph.loadCsvRunConfirm).toBeVisible();
         if (!isFirefox) expect(requests.map(({ httpVersion }) => httpVersion)).toEqual(["2.0", "2.0", "2.0"]);
         for (const request of requests) {
@@ -646,9 +633,7 @@ test.describe("Upload Graph – Load CSV", () => {
         if (server?.listening) {
           await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         }
-        if (keyFile && fs.existsSync(keyFile)) fs.unlinkSync(keyFile);
-        if (certFile && fs.existsSync(certFile)) fs.unlinkSync(certFile);
-        if (certDir) fs.rmdirSync(certDir);
+        if (certDir) fs.rmSync(certDir, { recursive: true, force: true });
       }
     });
   });
