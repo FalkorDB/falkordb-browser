@@ -1157,11 +1157,10 @@ describe("getSSEGraphResult POST failures", () => {
     else Reflect.deleteProperty(globalThis, "window");
   });
 
-  async function runPost(fetchImpl: typeof fetch, options: { query?: string; signal?: AbortSignal; sessionStorage?: Pick<Storage, "getItem"> } = {}) {
+  async function runPost(fetchImpl: typeof fetch, options: { query?: string; signal?: AbortSignal } = {}) {
     Object.defineProperty(globalThis, "window", {
       configurable: true, value: {
         location: { href: "http://localhost/graph", origin: "http://localhost" },
-        sessionStorage: options.sessionStorage ?? { getItem: () => null },
       },
     });
     globalThis.fetch = fetchImpl;
@@ -1273,6 +1272,7 @@ describe("getSSEGraphResult POST failures", () => {
     let callbackUrl: string | null = null;
     const release = deferSessionInvalidationSignOut();
     const releaseSecond = deferSessionInvalidationSignOut();
+    writePasswordChangeLogoutTarget(target);
     try {
       const { error } = await runPost(async (input, init) => {
         const url = String(input);
@@ -1283,10 +1283,6 @@ describe("getSSEGraphResult POST failures", () => {
         signOutAttempts += 1;
         callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
         throw new Error("sign-out unavailable");
-      }, {
-        sessionStorage: {
-          getItem: key => key === "passwordChangeLogoutTarget" ? target : null,
-        },
       });
 
       assert.equal(error.message, "Expired");
@@ -1303,6 +1299,7 @@ describe("getSSEGraphResult POST failures", () => {
     } finally {
       release(true);
       releaseSecond(true);
+      consumePasswordChangeLogoutTarget("http://localhost");
     }
   });
 
