@@ -12,15 +12,16 @@ scheduled canary also covered only the 6.x-style `latest` image.
 
 Mechanism — `.github/workflows/playwright.yml` pins `v4.22.5` and `6.2.1` for its
 smoke and browser matrix jobs, and runs on every pull request and on pushes to `main`
-and `staging`. Steps that start containers (TLS, cluster, Docker smoke) read the
-workflow-level `FALKORDB_4X_IMAGE` / `FALKORDB_6X_IMAGE`; job `services` cannot read
+and `staging`. Steps that start containers (ACL persistence, TLS, cluster, Docker smoke)
+read the workflow-level `FALKORDB_4X_IMAGE` / `FALKORDB_6X_IMAGE`; job `services` cannot read
 `env`, so the smoke and shard service images repeat the same tags as literals, as does
 the drift canary's 4.x pin. A version bump updates every copy. Its `server-matrix result` job requires
 success from both smoke legs and every browser, stateless, TLS, cluster and Docker
 smoke leg. `.github/workflows/nextjs.yml` retains the unit/build coverage job.
 `.github/scripts/falkordb-line-check.mjs` reads `MODULE LIST` by module name and rejects a
-wrong server line. Drift fixtures in `lib/cypherErrorDriftCases.ts` can specify 4.x and 6.x
-expectations. Coverage uploads include the server line in the artifact name.
+wrong server line, including on the separate ACL persistence fixture. Drift fixtures in
+`lib/cypherErrorDriftCases.ts` can specify 4.x and 6.x expectations. Coverage uploads
+include the server line in the artifact name.
 
 Tests — unit tests cover the line guard and catalog resolution; smoke tests run on both
 lines; Playwright shards, stateless, TLS, cluster and Docker smoke jobs are configured
@@ -35,7 +36,7 @@ certificate generation, runner-owned keys and mTLS readiness check were reproduc
 locally on 4.22.5 and 6.2.1, where all 28 `@tls` tests passed in Chromium and Firefox;
 DH parameter generation makes the first start take tens of seconds. Local runs against
 real three-master clusters on 4.22.5 and 6.2.1 passed the cluster suite in Chromium and
-Firefox; the GitHub Actions cluster setup has not yet been validated in CI.
+Firefox; both server-line cluster jobs have also passed in GitHub Actions.
 
 Risks and deferred — 6.x-Redis is covered by the canary rather than every PR. Enterprise
 features and Graph offloading remain outside community-image CI. The privileged

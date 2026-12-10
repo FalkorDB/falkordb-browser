@@ -236,8 +236,9 @@ jobs:
           docker run --detach --rm --name falkordb-reauth-acl --publish 6381:6379 \
             --volume "$acl_dir:/var/lib/falkordb/data" \
             --env REDIS_ARGS="/var/lib/falkordb/data/redis.conf" \
-            falkordb/falkordb:v4.18.10
+            ${{ matrix.falkordb == 4 && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
           timeout 60s bash -c 'until echo PING | nc -w 2 localhost 6381 | grep -q PONG; do sleep 1; done'
+          node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6381
           aclfile="$(docker exec falkordb-reauth-acl redis-cli --raw CONFIG GET aclfile | tail -n 1)"
           if [ "$aclfile" != "/var/lib/falkordb/data/users.acl" ]; then
             echo "::error::ACL persistence fixture loaded unexpected aclfile: $aclfile"
