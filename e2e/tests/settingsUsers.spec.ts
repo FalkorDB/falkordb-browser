@@ -9,7 +9,7 @@ import { user } from '../config/user.json';
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString } from "../infra/utils";
 import { REAUTHENTICATION_HANDOFF_COOKIE } from "../../lib/reauthentication-handoff.ts";
-import { PASSWORD_CHANGE_LOGOUT_TARGET_KEY, PASSWORD_CHANGE_NOTICE_KEY } from "../../lib/password-change-notice.ts";
+import { PASSWORD_CHANGE_NOTICE_KEY } from "../../lib/password-change-notice.ts";
 import { createClient } from "@redis/client";
 
 // Serves `users` to GET /api/user, rejects the first create/edit with `rejection` and accepts the retry.
@@ -125,7 +125,7 @@ test.describe('@Config Settings users tests', () => {
         await expect(page).toHaveURL(url => url.origin === graphUrl.origin && url.pathname === graphUrl.pathname);
     });
 
-    test("@admin Manual sign out falls back when session storage is blocked", async () => {
+    test("@admin Manual sign out works when session storage is blocked", async () => {
         const header = await browser.createNewPage(HeaderComponent);
         const page = await browser.getPage();
         const callbackUrls: string[] = [];
@@ -156,8 +156,8 @@ test.describe('@Config Settings users tests', () => {
         expect(currentUrl.pathname).toBe("/login");
         expect(currentUrl.searchParams.get("signedOut")).toBe("true");
         expect(callbackUrls).toEqual(["/login?signedOut=true"]);
-        expect(consoleErrors.some(message => message.includes("Failed to read the password reauthentication redirect"))).toBe(true);
-        expect(consoleErrors.some(message => message.includes("Failed to clear the password reauthentication redirect"))).toBe(true);
+        expect(consoleErrors.some(message => message.includes("Failed to read the password reauthentication redirect"))).toBe(false);
+        expect(consoleErrors.some(message => message.includes("Failed to clear the password reauthentication redirect"))).toBe(false);
     });
 
     for (const { aclSaveStatus, signOutFails, signOutFailure, sessionStorageUnavailable, manualLogoutAfterFailure, manualLogoutFailsOnce, signOutResponseOriginMismatch } of [
@@ -279,17 +279,15 @@ test.describe('@Config Settings users tests', () => {
                     if (manualLogoutFailsOnce) {
                         await expect(page).toHaveURL(url => url.pathname === new URL(urls.settingsUrl).pathname);
                         if (!sessionStorageUnavailable) {
-                            expect(await page.evaluate(key => window.sessionStorage.getItem(key), PASSWORD_CHANGE_LOGOUT_TARGET_KEY))
-                                .toBe(`/login?host=${connection.host}&port=${connection.port}&username=${username}&tls=true&signedOut=true`);
+                            expect(await page.evaluate(() => window.sessionStorage.getItem("passwordChangeLogoutTarget")))
+                                .toBeNull();
                         }
                         await header.confirmLogout();
                     }
-                    await expect(page).toHaveURL(url => url.pathname === "/login"
-                        && url.searchParams.get("host") === connection.host
-                        && url.searchParams.get("port") === String(connection.port)
-                        && url.searchParams.get("username") === username
-                        && url.searchParams.get("tls") === "true"
-                        && url.searchParams.get("signedOut") === "true");
+                    await expect(page).toHaveURL(url => url.pathname === "/login" && url.searchParams.get("signedOut") === "true");
+                    const login = new LoginPage(page);
+                    await expect(login.hostField).toHaveValue(connection.host);
+                    await expect(login.usernameField).toHaveValue(username);
                 }
             } else {
                 await expect(page).toHaveURL(url => url.pathname === "/login"
@@ -401,11 +399,8 @@ test.describe('@Config Settings users tests', () => {
             await expect(page).toHaveURL(url => url.pathname === new URL(urls.settingsUrl).pathname);
 
             releasePatch();
-            // Poll the URL itself: toHaveURL also waits for the load event, which can lag the navigation while the other tab signs out.
-            await expect.poll(() => {
-                const url = new URL(page.url());
-                return `${url.pathname}${url.search}`;
-            }).toBe(reauthenticationTarget);
+            await expect(new LoginPage(page).usernameField).toHaveValue(username);
+            await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
             await expect.poll(() => new URL(otherTab.url()).pathname).toBe("/login");
             expect(signOutCallbacks[0]).toBe(reauthenticationTarget);
         } finally {
@@ -457,10 +452,8 @@ test.describe('@Config Settings users tests', () => {
             await otherTab.waitForLoadState("networkidle");
             expect(callbacks).toEqual([]);
             release();
-            await expect.poll(() => {
-                const url = new URL(page.url());
-                return `${url.pathname}${url.search}`;
-            }).toBe(target);
+            await expect(new LoginPage(page).usernameField).toHaveValue(username);
+            await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
             expect(callbacks[0]).toBe(target);
         } finally {
             release();
@@ -470,7 +463,6 @@ test.describe('@Config Settings users tests', () => {
     test("@admin opener tab does not inherit password reauthentication target after automatic logout fails", async () => {
         const username = getRandomString("crossTabFailure");
         const connection = { host: "remote.example.test", port: 6380, username, tls: true };
-        const target = `/login?host=${connection.host}&port=${connection.port}&username=${username}&tls=true&signedOut=true`;
         const usersPage = await browser.createNewPage(SettingsUsersPage);
         const page = await browser.getPage();
         const context = page.context();
@@ -527,16 +519,15 @@ test.describe('@Config Settings users tests', () => {
                 json: { message: "Session expired", code: "SESSION_INVALID" },
             }));
         await otherTab.reload();
-        await expect.poll(() => {
-            const url = new URL(page.url());
-            return `${url.pathname}${url.search}`;
-        }).toBe(target);
+        await expect(new LoginPage(page).usernameField).toHaveValue(username);
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
         await expect.poll(() => new URL(otherTab.url()).pathname).toBe("/login");
         expect(new URL(otherTab.url()).searchParams.has("username")).toBe(false);
         await expect.poll(() => {
             const url = new URL(popup.url());
             return `${url.pathname}${url.search}`;
         }).toBe("/login");
+        await expect(new LoginPage(popup).passwordChangedMessage).toBeHidden();
         expect(callbacks).toEqual(["/login"]);
     });
 

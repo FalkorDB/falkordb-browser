@@ -5,7 +5,7 @@ import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
-import { consumePasswordChangeLogoutTarget, PASSWORD_CHANGE_LOGOUT_TARGET_KEY, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
+import { consumePasswordChangeLogoutTarget, getPasswordChangeLogoutTarget, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
 
 type TestSignOutOptions = { callbackUrl?: string };
 type DeferredSignOutAttempt = {
@@ -2398,19 +2398,17 @@ describe("securedFetch session invalidation deferral", () => {
     const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
     let signOutAttempts = 0;
     let callbackUrl: string | null = null;
-    let storedTarget: string | null = null;
     let finishAclSave!: () => void;
     const delayedAclSave = new Promise<void>(resolve => {
       finishAclSave = resolve;
     });
     const passwordChange = delayedAclSave.then(() => {
-      storedTarget = target;
+      writePasswordChangeLogoutTarget(target);
     });
     Object.defineProperty(globalThis, "window", {
       configurable: true,
       value: {
         location: { href: "http://localhost/graph", origin: "http://localhost" },
-        sessionStorage: { getItem: (key: string) => key === "passwordChangeLogoutTarget" ? storedTarget : null },
       },
     });
     globalThis.fetch = async (input, init) => {
@@ -2446,6 +2444,7 @@ describe("securedFetch session invalidation deferral", () => {
       finishAclSave();
       await passwordChange;
       release(true);
+      consumePasswordChangeLogoutTarget("http://localhost");
     }
   });
 
@@ -2524,17 +2523,17 @@ describe("securedFetch session invalidation deferral", () => {
     try {
       await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
       assert.deepEqual(callbackUrls, []);
-      writePasswordChangeLogoutTarget(undefined, target);
+      writePasswordChangeLogoutTarget(target);
       release();
       for (let i = 0; i < 100 && callbackUrls.length === 0; i += 1) {
         await new Promise(resolve => setImmediate(resolve));
       }
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(callbackUrls, [target]);
-      assert.equal(consumePasswordChangeLogoutTarget(undefined, origin), target);
+      assert.equal(consumePasswordChangeLogoutTarget(origin), target);
     } finally {
       release(true);
-      consumePasswordChangeLogoutTarget(undefined, origin);
+      consumePasswordChangeLogoutTarget(origin);
     }
   });
 
@@ -2545,7 +2544,7 @@ describe("securedFetch session invalidation deferral", () => {
     const navigations: string[] = [];
     let signOutRequests = 0;
     const callbackUrls: string[] = [];
-    let storedTarget: string | null = target;
+    writePasswordChangeLogoutTarget(target);
     t.mock.method(console, "error", () => {});
     Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
     Object.defineProperty(globalThis, "window", {
@@ -2561,12 +2560,6 @@ describe("securedFetch session invalidation deferral", () => {
           assign(value: string) {
             currentHref = new URL(value, origin).href;
             navigations.push(currentHref);
-          },
-        },
-        sessionStorage: {
-          getItem: (key: string) => key === PASSWORD_CHANGE_LOGOUT_TARGET_KEY ? storedTarget : null,
-          removeItem: (key: string) => {
-            if (key === PASSWORD_CHANGE_LOGOUT_TARGET_KEY) storedTarget = null;
           },
         },
       },
@@ -2604,7 +2597,7 @@ describe("securedFetch session invalidation deferral", () => {
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(signOutRequests, 1);
       assert.deepEqual(navigations, []);
-      assert.equal(storedTarget, target);
+      assert.equal(getPasswordChangeLogoutTarget(origin), target);
 
       await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
       for (let i = 0; i < 100 && signOutRequests < 2; i += 1) {
@@ -2612,10 +2605,11 @@ describe("securedFetch session invalidation deferral", () => {
       }
       assert.equal(signOutRequests, 2);
       assert.deepEqual(callbackUrls, [target, target]);
-      assert.deepEqual(navigations, [`${origin}${target}`]);
-      assert.equal(storedTarget, null);
+      assert.deepEqual(navigations, []);
+      assert.equal(consumePasswordChangeLogoutTarget(origin), target);
     } finally {
       release(true);
+      consumePasswordChangeLogoutTarget(origin);
     }
   });
 

@@ -21,7 +21,6 @@ import {
   PENDING_PASSWORD_CHANGE_KEY,
 } from "./pending-password-change.ts";
 import {
-  consumePasswordChangeLogoutTarget,
   getPasswordChangeLogoutTarget,
   getPasswordChangeSignOutTarget,
 } from "./password-change-notice.ts";
@@ -953,17 +952,8 @@ function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): 
   let passwordChangeLogoutTarget: string | undefined;
   const browserWindow = typeof window !== "undefined" ? window : undefined;
   if (browserWindow) {
-    try {
-      passwordChangeLogoutTarget = getPasswordChangeLogoutTarget(
-        browserWindow.sessionStorage,
-        browserWindow.location.origin,
-      );
-      callbackUrl = passwordChangeLogoutTarget ?? callbackUrl;
-    } catch (error) {
-      console.error("Failed to read the password reauthentication redirect:", error);
-      passwordChangeLogoutTarget = getPasswordChangeLogoutTarget(undefined, browserWindow.location.origin);
-      callbackUrl = passwordChangeLogoutTarget ?? callbackUrl;
-    }
+    passwordChangeLogoutTarget = getPasswordChangeLogoutTarget(browserWindow.location.origin);
+    callbackUrl = passwordChangeLogoutTarget ?? callbackUrl;
   }
 
   if (!browserWindow || !passwordChangeLogoutTarget) {
@@ -986,13 +976,7 @@ function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): 
       return;
     }
 
-    try {
-      consumePasswordChangeLogoutTarget(browserWindow.sessionStorage, browserWindow.location.origin);
-    } catch (error) {
-      console.error("Failed to clear the password reauthentication redirect:", error);
-      consumePasswordChangeLogoutTarget(undefined, browserWindow.location.origin);
-    }
-    browserWindow.location.assign(signOutTarget);
+    sessionInvalidationInFlight = false;
   }).catch(error => {
     console.error("Failed to complete password reauthentication sign-out:", error);
     sessionInvalidationInFlight = false;

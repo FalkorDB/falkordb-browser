@@ -5,7 +5,7 @@ import urls from "../config/urls.json";
 import LoginPage from "../logic/POM/loginPage";
 import GraphPage from "../logic/POM/graphPage";
 import SettingsUsersPage from "../logic/POM/settingsUsersPage";
-import { PASSWORD_CHANGE_LOGOUT_TARGET_KEY, PASSWORD_CHANGE_NOTICE_KEY } from "../../lib/password-change-notice.ts";
+import { PASSWORD_CHANGE_NOTICE_KEY } from "../../lib/password-change-notice.ts";
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString, initializeLocalStorage } from "../infra/utils";
 import { user, userRoles } from "../config/user.json";
@@ -352,7 +352,7 @@ test.describe("Connection Manager Tests: own session", () => {
     expect(signOutRequests).toBe(0);
     expect(await page.evaluate(
       (keys) => keys.map((key) => window.sessionStorage.getItem(key)),
-      [PASSWORD_CHANGE_NOTICE_KEY, PASSWORD_CHANGE_LOGOUT_TARGET_KEY],
+      [PASSWORD_CHANGE_NOTICE_KEY, "passwordChangeLogoutTarget"],
     )).toEqual([null, null]);
     const session = await manager.getSession();
     expect(session.ok()).toBe(true);
