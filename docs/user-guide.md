@@ -8,6 +8,8 @@ After a successful password change and sign-out, the editing tab shows the login
 with the connection details prefilled once. Reloading the login page returns to the
 normal login; other tabs do not receive the prefill. If automatic sign-out fails,
 sign out manually. Reloading before that sign-out loses the pending prefill.
+Signing out clears live graph results and tab snapshots; saved tabs remain
+available when you sign back in to the same connection.
 
 ## Automatic query limiting
 

@@ -3,7 +3,7 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, signOutInvalidSession, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, signOutInvalidSession, supersedeUnpinnedSessionInvalidations, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
@@ -1688,8 +1688,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     graphNameRef.current = graphName;
   }, [graphName]);
 
-  const handleSetGraphName = useCallback((name: string) => {
-    if (graphNameRef.current === name) return;
+  const resetGraphContext = useCallback((name: string) => {
     // A real selection change: arm the one-shot automatic load for it.
     pendingAutoLoadRef.current = name || null;
     // Make the new graph name authoritative immediately (both refs otherwise only
@@ -1716,7 +1715,11 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     setScrollPosition(0);
     setDiagnostics(null);
     setHistoryQuery(h => ({ ...h, query: "", currentQuery: defaultQueryHistory.currentQuery }));
-  }, [toast, setIndicator, bumpContextGen, showPropertyKeyPrefix, limit]);
+  }, [toast, setIndicator, bumpContextGen, showPropertyKeyPrefix, limit, setHistoryQuery]);
+
+  const handleSetGraphName = useCallback((name: string) => {
+    if (graphNameRef.current !== name) resetGraphContext(name);
+  }, [resetGraphContext]);
 
   const graphContext = useMemo(() => ({
     graph,
@@ -2011,7 +2014,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // for tutorial recovery, which may still be removing old samples.
   const tabsReady = (tutorialOpen || graphNamesLoaded) && timeoutLoaded && tutorialRecoveryReady;
   const graphTabs = useGraphTabs({
-    prefixReady: prefixReady && (activeConnectionId ?? prefixConnectionId) !== null
+    prefixReady: status !== "unauthenticated" && prefixReady && (activeConnectionId ?? prefixConnectionId) !== null
       && (activeConnectionId === null || activeConnectionId === prefixConnectionId),
     canRestore: tabsReady,
     connectionKey: activeConnectionId ?? prefixConnectionId,
@@ -2028,6 +2031,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     captureMeta: captureTabMeta,
     onActivate: handleActivateTab,
   });
+  const { resetSession: resetGraphTabsSession } = graphTabs;
 
   useLayoutEffect(() => {
     activeCanvasTabRef.current = graphTabs.activeTabId;
@@ -2230,6 +2234,29 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     return () => { stale = true; };
   }, [status, toast, activeConnectionId]);
 
+  const hadAuthenticatedSessionRef = useRef(false);
+  useEffect(() => {
+    if (status === "authenticated") {
+      hadAuthenticatedSessionRef.current = true;
+    } else if (status === "unauthenticated" && hadAuthenticatedSessionRef.current) {
+      hadAuthenticatedSessionRef.current = false;
+      activationSeqRef.current += 1;
+      sameConnectionBootstrapRef.current = null;
+      initialTabIdRef.current = "";
+      initialShareRef.current = null;
+      activeCanvasTabRef.current = "";
+      schemaMetaRef.current = {};
+      supersedeGraphLists();
+      resetGraphContext("");
+      resetGraphTabsSession();
+      setHistoryQuery(defaultQueryHistory);
+      setPendingQueryProfiles([]);
+      setCurrentTab("Graph");
+      setLabels([]);
+      setRelationships([]);
+    }
+  }, [status, resetGraphContext, resetGraphTabsSession, setHistoryQuery]);
+
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {
     if (status !== "authenticated") {
@@ -2260,6 +2287,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       // null → B bumps no epoch, so a tab query or graph list read under the
       // session's connection could otherwise commit into B's state once the prefix moves.
       if (pin === "changed") {
+        if (getActiveConnectionIdGlobal() === null) supersedeUnpinnedSessionInvalidations();
         bumpContextGen();
         supersedeGraphLists();
       }

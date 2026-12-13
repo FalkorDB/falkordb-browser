@@ -5,6 +5,7 @@ import BrowserWrapper from "../infra/ui/browserWrapper";
 import LoginPage from "../logic/POM/loginPage";
 import SettingsUsersPage from "../logic/POM/settingsUsersPage";
 import HeaderComponent from "../logic/POM/headerComponent";
+import GraphPage from "../logic/POM/graphPage";
 import { user } from '../config/user.json';
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString } from "../infra/utils";
@@ -30,6 +31,7 @@ async function mockUserRequests(page: Page, users: object[], rejection: { status
                 : { json: {} });
         }
     });
+
     return { requests, saves: () => saves };
 }
 
@@ -1174,5 +1176,104 @@ test.describe('@Config Settings users tests', () => {
             expect(response.status).toBe(403);
             expect(response.body.message).toBe(ADMIN_ONLY_MESSAGE);
         });
+    });
+});
+
+test.describe("Password reauthentication graph ownership", () => {
+    test.use({ storageState: { cookies: [], origins: [] } });
+
+    test("@admin Manual password logout clears results before another user signs in", async ({ page, playwright }) => {
+        const origin = new URL(urls.graphUrl).origin;
+        const username = getRandomString("reauth");
+        const editedUser = getRandomString("editing");
+        const graphName = getRandomString("reauth");
+        const marker = getRandomString("private");
+        const admin = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
+        let userCreated = false;
+        let graphCreated = false;
+        try {
+            for (const request of [admin, page.request]) {
+                const csrf = await (await request.get(`${origin}/api/auth/csrf`)).json();
+                const login = await request.post(`${origin}/api/auth/callback/credentials`, {
+                    headers: { Origin: origin, "X-Auth-Return-Redirect": "1" },
+                    form: { csrfToken: csrf.csrfToken, callbackUrl: origin, host: "localhost", port: "6379", username: "default", password: "", tls: "false" },
+                });
+                expect(login.ok()).toBe(true);
+                expect((await (await request.get(`${origin}/api/auth/session`)).json())?.user?.host).toBe("localhost");
+            }
+            const createdUser = await admin.post("/api/user", { data: { username, password: user.password, role: user.ReadWrite, keys: ["*"] } });
+            expect(createdUser.status(), await createdUser.text()).toBe(201);
+            userCreated = true;
+            const createdGraph = await admin.post(`/api/graph/${encodeURIComponent(graphName)}`);
+            expect(createdGraph.ok(), await createdGraph.text()).toBe(true);
+            graphCreated = true;
+            await page.route("**/api/graph", async route => {
+                if (route.request().method() === "GET") await route.fulfill({ json: { opts: [graphName] } });
+                else await route.continue();
+            });
+            await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+            await page.goto(urls.graphUrl);
+            const graph = new GraphPage(page);
+            await graph.selectGraphByName(graphName);
+            await graph.insertQuery(`RETURN '${marker}' AS secret`);
+            await graph.clickRunQuery(false);
+            await graph.clickTableTab();
+            await expect(page.getByRole("row").filter({ hasText: marker })).toBeVisible();
+
+            await page.route(/\/api\/user(?:\/.*)?$/, async route => {
+                const request = route.request();
+                if (request.method() === "GET") {
+                    await route.fulfill({ json: { result: [{ username: editedUser, role: "Admin", keys: ["*"] }] } });
+                } else if (request.method() === "PATCH") {
+                    await route.fulfill({
+                        json: { message: "User role updated", requiresReauthentication: true, aclSaveStatus: "saved",
+                            reauthenticationConnection: { host: "localhost", port: 6379, username: "default", tls: false } },
+                        headers: { "Set-Cookie": `${REAUTHENTICATION_HANDOFF_COOKIE}=opaque; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=300` },
+                    });
+                } else await route.continue();
+            });
+            let signOuts = 0;
+            await page.route("**/api/auth/signout*", async route => {
+                signOuts += 1;
+                if (signOuts === 1) await route.fulfill({ json: { url: `${origin}/api/auth/error?error=Configuration` } });
+                else await route.continue();
+            });
+            const header = new HeaderComponent(page);
+            await header.clickOnSettingsBtn();
+            const users = new SettingsUsersPage(page);
+            await users.navigateToUserTab();
+            await users.editUser(editedUser, { password: "ChangedPassword1!" });
+            await expect(users.warningToastDescription.filter({ hasText: /automatic sign-out failed\. Sign out manually/ })).toBeVisible();
+            await header.openLogoutDialog();
+            await header.confirmLogout();
+            await expect(page).toHaveURL(url => url.pathname === "/login");
+            const loginPage = new LoginPage(page);
+            await expect(loginPage.hostField).toHaveValue("localhost");
+            await expect(loginPage.portField).toHaveValue("6379");
+            await expect(loginPage.usernameField).toHaveValue("default");
+            await loginPage.fillUsername(username);
+            await loginPage.fillPassword(user.password);
+            await loginPage.clickConnect();
+            await expect(page).toHaveURL(url => url.pathname === "/graph");
+            await expect(graph.select()).toContainText(graphName);
+            await expect(page.getByTestId("tableTab")).toBeDisabled();
+            await expect(page.getByRole("row").filter({ hasText: marker })).toHaveCount(0);
+        } finally {
+            try {
+                if (graphCreated) {
+                    const deleted = await admin.delete(`/api/graph/${encodeURIComponent(graphName)}`);
+                    expect(deleted.ok(), await deleted.text()).toBe(true);
+                }
+            } finally {
+                try {
+                    if (userCreated) {
+                        const deleted = await admin.delete("/api/user", { data: { users: [{ username }] } });
+                        expect(deleted.ok(), await deleted.text()).toBe(true);
+                    }
+                } finally {
+                    await admin.dispose();
+                }
+            }
+        }
     });
 });

@@ -849,17 +849,24 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
 // Guards against concurrent signOut calls when multiple in-flight requests hit an invalidated session.
 let sessionInvalidationInFlight = false;
 let sessionInvalidationDeferralCount = 0;
-type InvalidationOwner = { id: string | null; epoch: number };
+let unpinnedInvalidationGeneration = 0;
+type InvalidationOwner = { id: string | null; epoch: number; generation: number };
 let deferredSessionInvalidation: InvalidationOwner | undefined;
 let stopWatchingOtherTabPasswordChange: (() => void) | undefined;
 
 function currentInvalidationOwner(): InvalidationOwner {
-  return { id: getActiveConnectionIdGlobal(), epoch: getConnectionEpoch() };
+  return { id: getActiveConnectionIdGlobal(), epoch: getConnectionEpoch(), generation: unpinnedInvalidationGeneration };
+}
+
+export function supersedeUnpinnedSessionInvalidations(): void {
+  unpinnedInvalidationGeneration += 1;
 }
 
 function isCurrentInvalidationOwner(owner: InvalidationOwner): boolean {
   const current = currentInvalidationOwner();
-  return owner.epoch === current.epoch && (owner.id === current.id || owner.id === null);
+  return owner.epoch === current.epoch && (owner.id === null
+    ? owner.generation === current.generation
+    : owner.id === current.id);
 }
 
 function getBrowserLocalStorage(): Storage | undefined {
@@ -890,7 +897,8 @@ export function deferSessionInvalidationSignOut(): (discardPending?: boolean) =>
     // A discard covers what is already queued even while another deferral is
     // active, or that deferral's later release would still sign out.
     if (discardPending && deferredSessionInvalidation
-      && deferredSessionInvalidation.id === owner.id && deferredSessionInvalidation.epoch === owner.epoch) {
+      && deferredSessionInvalidation.id === owner.id && deferredSessionInvalidation.epoch === owner.epoch
+      && deferredSessionInvalidation.generation === owner.generation) {
       deferredSessionInvalidation = undefined;
     }
     if (sessionInvalidationDeferralCount !== 0 || !deferredSessionInvalidation) return;
@@ -1060,7 +1068,11 @@ export async function securedFetch(
   if (effectiveConnId && !existingHeaders.has("X-Connection-Id")) {
     existingHeaders.set("X-Connection-Id", effectiveConnId);
   }
-  const owner = { id: existingHeaders.get("X-Connection-Id"), epoch: getConnectionEpoch() };
+  const owner = {
+    id: existingHeaders.get("X-Connection-Id"),
+    epoch: getConnectionEpoch(),
+    generation: unpinnedInvalidationGeneration,
+  };
   effectiveInit.headers = existingHeaders;
 
   const response = await fetch(normalizeApiUrl(input), effectiveInit);

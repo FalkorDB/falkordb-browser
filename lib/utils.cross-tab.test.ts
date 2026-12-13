@@ -6,7 +6,7 @@ import {
   PENDING_PASSWORD_CHANGE_KEY,
   PENDING_PASSWORD_CHANGE_TTL_MS,
 } from "./pending-password-change.ts";
-import { deferSessionInvalidationSignOut, securedFetch, setActiveConnectionIdGlobal, signOutInvalidSession } from "./utils.ts";
+import { deferSessionInvalidationSignOut, securedFetch, setActiveConnectionIdGlobal, signOutInvalidSession, supersedeUnpinnedSessionInvalidations } from "./utils.ts";
 
 // Its own file so its own process starts with this module's sign-out state
 // clean; lib/utils.test.ts ends with a navigating sign-out that stays in flight.
@@ -211,6 +211,52 @@ describe("session invalidation sign-out across tabs", () => {
       assert.equal(counter.signOutAttempts, 0);
     } finally {
       setActiveConnectionIdGlobal(null);
+    }
+  });
+
+  it("does not sign out for an unpinned request superseded during discovery", async (t) => {
+    t.mock.method(console, "error", () => {});
+    installCrossTabWindow(new Map<string, string>());
+    const counter = installInvalidSessionFetch();
+    const fetchForSignOut = globalThis.fetch;
+    let finishRequest!: (response: Response) => void;
+    const response = new Promise<Response>(resolve => { finishRequest = resolve; });
+    globalThis.fetch = (input, init) => String(input).endsWith("/api/status")
+      ? response
+      : fetchForSignOut(input, init);
+    setActiveConnectionIdGlobal(null);
+    const indicators: string[] = [];
+    try {
+      const request = securedFetch("/api/status", { method: "GET" }, noopToast, indicator => indicators.push(indicator));
+      supersedeUnpinnedSessionInvalidations();
+      setActiveConnectionIdGlobal("replacement-connection");
+      finishRequest(new Response("", { status: 401, headers: { "X-Session-Invalid": "1" } }));
+      assert.equal((await request).status, 401);
+      await settle();
+      assert.equal(counter.signOutAttempts, 0);
+      assert.deepEqual(indicators, []);
+    } finally {
+      setActiveConnectionIdGlobal(null);
+    }
+  });
+
+  it("does not discard a newer unpinned invalidation when an older deferral releases", async (t) => {
+    t.mock.method(console, "error", () => {});
+    installCrossTabWindow(new Map<string, string>());
+    const counter = installInvalidSessionFetch();
+    setActiveConnectionIdGlobal(null);
+    const releaseOld = deferSessionInvalidationSignOut();
+    supersedeUnpinnedSessionInvalidations();
+    const releaseNew = deferSessionInvalidationSignOut();
+    try {
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      releaseOld(true);
+      releaseNew();
+      await settle(() => counter.signOutAttempts > 0);
+      assert.equal(counter.signOutAttempts, 1);
+    } finally {
+      releaseOld(true);
+      releaseNew(true);
     }
   });
 

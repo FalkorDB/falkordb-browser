@@ -140,6 +140,67 @@ test.describe("Connection Manager Tests: own session", () => {
     await page.close();
   });
 
+  for (const differentConnection of [true, false]) {
+    test(`@admin Bootstrap ${differentConnection ? "replacement" : "same-session"} connection handles an unpinned invalidation`, async ({ page }) => {
+      const current = await manager.getSession();
+      expect(current.ok()).toBe(true);
+      let id: string = (await current.json()).activeConnectionId;
+      const origin = new URL(urls.graphUrl).origin;
+      if (differentConnection) {
+        const added = await page.request.post(`${origin}/api/connections`, {
+          headers: { Origin: origin },
+          data: { host: "localhost", port: PRIMARY_PORT, username: ADMIN_USERNAME, password: "", tls: false },
+        });
+        expect(added.status(), await added.text()).toBe(201);
+        id = (await added.json()).connection.id;
+      }
+
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let unpinned = false;
+      let signOuts = 0;
+      try {
+        await page.evaluate(target => localStorage.setItem("lastActiveConnectionId", target), id);
+        await page.route("**/api/connection-info", async route => {
+          unpinned = !route.request().headers()["x-connection-id"];
+          reached.resolve();
+          await release.promise;
+          await route.fulfill({ status: 401, headers: { "X-Session-Invalid": "1" }, json: { code: "SESSION_INVALID" } });
+        }, { times: 1 });
+        await page.route("**/api/connections", async route => {
+          if (route.request().method() === "GET") await reached.promise;
+          await route.continue();
+        });
+        await page.route("**/api/auth/signout*", async route => {
+          signOuts += 1;
+          await route.fulfill({ json: { url: `${origin}/login` } });
+        });
+        const adopted = page.waitForResponse(async response => {
+          if (new URL(response.url()).pathname !== "/api/auth/session" || response.request().method() !== "POST") return false;
+          return (await response.json())?.activeConnectionId === id;
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await reached.promise;
+        await adopted;
+        expect(unpinned).toBe(true);
+        const invalidated = page.waitForResponse(response =>
+          new URL(response.url()).pathname === "/api/connection-info" && response.status() === 401);
+        release.resolve();
+        await invalidated;
+        await page.waitForLoadState("networkidle");
+        expect(signOuts).toBe(differentConnection ? 0 : 1);
+      } finally {
+        release.resolve();
+        if (differentConnection) {
+          const removed = await page.request.delete(`${origin}/api/connections/${encodeURIComponent(id)}`, {
+            headers: { Origin: origin },
+          });
+          expect(removed.ok()).toBe(true);
+        }
+      }
+    });
+  }
+
   test(`@admin Verify cancelling last-connection logout preserves the session`, async ({ page }) => {
     let signOutRequests = 0;
     page.on("request", (request) => {

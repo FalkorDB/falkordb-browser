@@ -26,6 +26,10 @@ The capture also covers a connection that is still being established: a page tha
 
 The server deletes the session's credential before the PATCH response arrives, so any tab's request in that window is answered `401 SESSION_INVALID`. The initiating tab defers its own invalidation sign-out; a discard (connection switched) clears a matching invalidation already queued under an overlapping deferral. Other tabs share the session cookie but not that memory, and their bare sign-out would be broadcast to the initiating tab before it can sign out to its prefilled login. So while a PATCH is pending, the tab records it in `localStorage` (`lib/pending-password-change.ts`: one expiring key per change, two minutes so a closed or crashed tab cannot hold sign-out indefinitely). Independent keys avoid concurrent changes overwriting each other. Automatic invalidation paths, including empty connection discovery and AI flows, use the same sign-out coordinator. Before signing out, a tab with no local deferral checks for a pending change from another tab; if one exists, it holds the sign-out until a `storage` event shows a marker changed or the latest expiry passes, then re-checks. `securedFetch` captures the request's connection and epoch to suppress a stale response after a switch. Without readable `localStorage`, tabs sign out immediately as before.
 
+During discovery, an unpinned request can belong to the JWT's connection before the selected connection is known. Selecting a different connection supersedes those unpinned invalidations, while selecting the JWT's own connection preserves them. This generation also distinguishes queued invalidations from overlapping password-change deferrals.
+
+On an authenticated-to-unauthenticated transition, the provider supersedes graph work and clears live graph results, query state, selection, and in-memory tab snapshots before another session can use them. Connection-scoped stored tabs remain available to their owner; the separate in-memory reauthentication target remains available to the login page.
+
 ## Approaches
 
 - **Server-side handoff with an HttpOnly reference cookie (chosen):** reuses stored TLS material without exposing it to the browser or URL.
@@ -33,7 +37,7 @@ The server deletes the session's credential before the PATCH response arrives, s
 
 ## Tests
 
-Unit tests cover password validation, ACL result classification, endpoint matching, handoff consumption, notice storage, callback URL handling, and overlapping cross-tab markers. Playwright covers the password-change flow, ACL persistence through a dedicated ACL-file fixture on port 6381, retry behavior, stale-client closure, manual logout, a PATCH answered after a connection switch, another tab's invalid session held until the initiating tab signs out, and preservation of the editing tab's prefilled login when a different tab signs out after automatic sign-out fails. The fixture restores and persists its passwordless default user in cleanup.
+Unit tests cover password validation, ACL result classification, endpoint matching, handoff consumption, notice storage, callback URL handling, and overlapping cross-tab markers. Playwright covers the password-change flow, ACL persistence through a dedicated ACL-file fixture on port 6381, retry behavior, stale-client closure, manual logout, a PATCH answered after a connection switch, another tab's invalid session held until the initiating tab signs out, discovery invalidations for same and replacement connections, and clearing graph results before a different user's login. It also checks preservation of the editing tab's prefilled login. The fixture restores and persists its passwordless default user in cleanup.
 
 ## Risks and deferred
 
