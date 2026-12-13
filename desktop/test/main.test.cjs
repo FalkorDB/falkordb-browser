@@ -179,9 +179,10 @@ test("packaged startup uses the server bundled in Electron resources", async (t)
 
 test("server stdout is forwarded to the desktop process", async (t) => {
     const output = [];
+    const chunk = Buffer.from("server stdout");
     const originalWrite = process.stdout.write;
     t.mock.method(process.stdout, "write", function (chunk, ...args) {
-        if (chunk === "server stdout") {
+        if (Buffer.isBuffer(chunk) && chunk.equals(Buffer.from("server stdout"))) {
             output.push(chunk);
             return true;
         }
@@ -190,17 +191,18 @@ test("server stdout is forwarded to the desktop process", async (t) => {
     const session = launch(t, { outputStreams: true });
     await nextTurn();
 
-    session.children[0].stdout.emit("data", "server stdout");
+    session.children[0].stdout.emit("data", chunk);
 
-    assert.deepEqual(output, ["server stdout"]);
+    assert.deepEqual(output, [Buffer.from("server stdout")]);
     session.app.emit("before-quit");
 });
 
 test("server stderr is forwarded to the desktop process", async (t) => {
     const output = [];
+    const chunk = Buffer.from("server stderr");
     const originalWrite = process.stderr.write;
     t.mock.method(process.stderr, "write", function (chunk, ...args) {
-        if (chunk === "server stderr") {
+        if (Buffer.isBuffer(chunk) && chunk.equals(Buffer.from("server stderr"))) {
             output.push(chunk);
             return true;
         }
@@ -209,9 +211,9 @@ test("server stderr is forwarded to the desktop process", async (t) => {
     const session = launch(t, { outputStreams: true });
     await nextTurn();
 
-    session.children[0].stderr.emit("data", "server stderr");
+    session.children[0].stderr.emit("data", chunk);
 
-    assert.deepEqual(output, ["server stderr"]);
+    assert.deepEqual(output, [Buffer.from("server stderr")]);
     session.app.emit("before-quit");
 });
 
