@@ -9,6 +9,7 @@ import {
   createUser,
   deleteGraphElementAttribute,
   deleteUdf,
+  expireTutorialGraph,
   fixRequest,
   loadUdf,
   login,
@@ -284,5 +285,17 @@ describe("mTLS credentials", () => {
     assert.equal(result.data?.cert, undefined);
     assert.equal(result.data?.key, undefined);
     assert.equal(result.data?.url, undefined);
+  });
+});
+
+describe("expireTutorialGraph (#2387)", () => {
+  it("accepts a whole-second ttl in range", () => {
+    assert.deepEqual(expireTutorialGraph.parse({ ttl: 1800 }), { ttl: 1800 });
+  });
+
+  it("rejects a missing, non-numeric or out-of-range ttl", () => {
+    for (const body of [{}, { ttl: "1800" }, { ttl: 59 }, { ttl: 86_401 }, { ttl: 90.5 }]) {
+      assert.equal(expireTutorialGraph.safeParse(body).success, false);
+    }
   });
 });
