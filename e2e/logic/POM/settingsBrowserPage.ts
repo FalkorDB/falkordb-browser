@@ -979,6 +979,16 @@ export default class SettingsBrowserPage extends BasePage {
     return this.getSliderValue(this.maxItemsForSearchSlider);
   }
 
+  async setMaxItemsForSearchBoundary(boundary: "min" | "max"): Promise<void> {
+    await this.waitForSettingsLoaded();
+    await this.maxItemsForSearchSlider.locator('[role="slider"]').press(boundary === "min" ? "Home" : "End");
+  }
+
+  async nudgeMaxItemsForSearch(direction: "increase" | "decrease"): Promise<void> {
+    const name = direction === "increase" ? "Increase max items for search" : "Decrease max items for search";
+    await this.page.getByRole("button", { name, exact: true }).click();
+  }
+
   // ===== User Experience Section =====
 
   private get userExperienceSectionHeader(): Locator {
