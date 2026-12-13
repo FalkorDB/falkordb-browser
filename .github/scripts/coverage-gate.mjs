@@ -94,42 +94,52 @@ const MATRIX_PLAYWRIGHT = {
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
 
-// Read job names in the workflow layout used here, ignoring YAML comments
-// without treating a hash inside a quoted name as the start of a comment.
+// Recognize coverage from a job's matrix, steps and upload rather than its
+// display name, which can use arbitrary GitHub expressions.
 function matrixJobs(workflow) {
   const jobs = [];
   let inJobs = false;
   let jobIndent;
-  let childIndent;
-  let id;
+  let current;
   for (const line of workflow.split('\n')) {
     if (/^jobs:\s*(?:#.*)?$/.test(line)) { inJobs = true; continue; }
     if (!inJobs || !line.trim() || /^\s*#/.test(line)) continue;
     if (/^\S/.test(line)) break;
     const key = /^( +)(?:"([\w-]+)"|'([\w-]+)'|([\w-]+)):\s*(.*)$/.exec(line);
-    if (!key) continue;
-    const indent = key[1].length;
-    const keyName = key[2] ?? key[3] ?? key[4];
-    if (jobIndent === undefined) jobIndent = indent;
-    if (indent === jobIndent) { id = keyName; childIndent = undefined; continue; }
-    if (childIndent === undefined) childIndent = indent;
-    if (!id || indent !== childIndent || keyName !== 'name') continue;
-    let value = key[5];
-    let quote;
-    for (let i = 0; i < value.length; i += 1) {
-      const c = value[i];
-      if (quote === '"' && c === '\\') { i += 1; continue; }
-      if (quote === "'" && c === "'" && value[i + 1] === "'") { i += 1; continue; }
-      if (quote && c === quote) quote = undefined;
-      else if (!quote && (c === '"' || c === "'")) quote = c;
-      else if (!quote && c === '#' && (i === 0 || /\s/.test(value[i - 1]))) {
-        value = value.slice(0, i);
-        break;
-      }
+    if (key && jobIndent === undefined) jobIndent = key[1].length;
+    if (key && key[1].length === jobIndent) {
+      current = { id: key[2] ?? key[3] ?? key[4], lines: [] };
+      jobs.push(current);
+    } else if (current) {
+      current.lines.push(line);
     }
-    if (/\$\{\{\s*matrix\.falkordb\s*\}\}/.test(value)) jobs.push({ id, name: value.trim().replace(/^['"]|['"]$/g, '') });
   }
-  return jobs;
+  return jobs.filter((job) => {
+    const { lines } = job;
+    let strategyIndent;
+    let matrixIndent;
+    let dimension = false;
+    for (const line of lines) {
+      const key = /^( +)([\w-]+):/.exec(line);
+      if (!key) continue;
+      const indent = key[1].length;
+      if (strategyIndent !== undefined && indent <= strategyIndent) { strategyIndent = undefined; matrixIndent = undefined; }
+      if (matrixIndent !== undefined && indent <= matrixIndent) matrixIndent = undefined;
+      if (key[2] === 'strategy') strategyIndent = indent;
+      else if (key[2] === 'matrix' && strategyIndent !== undefined) matrixIndent = indent;
+      else if (key[2] === 'falkordb' && matrixIndent !== undefined) dimension = true;
+    }
+    if (!dimension) return false;
+    const text = lines.join('\n');
+    const smokeStep = /^\s*-\s*name:\s*Run smoke tests against FalkorDB\s*(?:#.*)?$/m.test(text);
+    const e2eStep = /^\s*-\s*name:\s*(?:Build the e2e coverage report|Collect docker coverage and exact build artifacts)\s*(?:#.*)?$/m.test(text);
+    const codecov = /^\s*(?:-\s*)?uses:\s*['"]?codecov\/codecov-action@/m.test(text);
+    const smokeUpload = codecov && /^\s*flags:\s*['"]?smoke['"]?\s*(?:#.*)?$/m.test(text);
+    const e2eUpload = codecov && /^\s*flags:\s*['"]?e2e['"]?\s*(?:#.*)?$/m.test(text);
+    if (smokeStep !== smokeUpload || e2eStep !== e2eUpload) throw new Error('Unrecognized FalkorDB matrix coverage job');
+    job.smoke = smokeStep;
+    return smokeStep || e2eStep;
+  });
 }
 
 /** A GitHub path filter glob as a regular expression over a repository path. */
@@ -641,21 +651,19 @@ export async function gate({
       definitions.set(ref, workflow);
       if (ref === baseSha) baseDefinitions.set(file, workflow);
       if (name === 'Playwright Tests') {
-        const matrixNames = matrixJobs(workflow);
-        if (matrixNames.some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name
-          .replace(/\$\{\{\s*matrix\.falkordb\s*\}\}/g, '4')
-          .replace(/\$\{\{\s*matrix\.shard\s*\}\}/g, '1')))) matrix = true;
-        if (ref === baseSha
-          && matrixNames.some((job) => job.id === 'smoke-tests'
-            && /^Smoke tests \(FalkorDB \$\{\{\s*matrix\.falkordb\s*\}\}\.x\)$/.test(job.name))) baseMatrixSmoke = true;
+        const coverageJobs = matrixJobs(workflow);
+        if (coverageJobs.length) matrix = true;
+        if (ref === baseSha && coverageJobs.some((job) => job.id === 'smoke-tests' && job.smoke)) baseMatrixSmoke = true;
       }
     }
     // A changed workflow cannot exploit the 300-file limit to hide a base
     // requirement. Unchanged workflows retain GitHub's existing behavior.
     // The PR-files API returns at most 3,000 files; beyond that limit a
     // workflow change may be absent from the returned records.
-    const changed = pr && (changes.some((change) => change.filename === file || change.previous_filename === file)
-      || (changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha)));
+    const listed = changes.some((change) => change.filename === file || change.previous_filename === file);
+    const hiddenChange = pr && !listed && changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha);
+    const changed = pr && (listed || hiddenChange);
+    if (hiddenChange && !expected.includes(name)) expected.push(name);
     if (changed && !definitions.has(sha) && !expected.includes(name)) expected.push(name);
     for (const [ref, workflow] of definitions) {
       const filters = pathFilters(workflow, trigger);

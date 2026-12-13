@@ -792,6 +792,19 @@ test('gate: the PR-files API cap cannot hide a workflow change', async () => {
   assert.match(missing.posted[0], /Playwright Tests never ran/);
 });
 
+test('gate: an omitted workflow change at the PR-files cap cannot evade ignored paths', async () => {
+  const filtered = 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\njobs:\n';
+  const missing = world({
+    files: Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`),
+    runs: [run('Build')],
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml')
+      ? filtered + (ref === SHA ? '# changed\n' : '') : readFileSync(`${ROOT}${file}`, 'utf8'),
+    uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+});
+
 test('gate: a deleted workflow cannot hide beyond the PR-files API cap', async () => {
   const missing = world({
     files: Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`),
@@ -845,6 +858,67 @@ test('gate: unrelated FalkorDB matrix jobs do not change legacy coverage require
     });
     assert.equal(await gate(legacy.args), true, `${target}: ${name}`);
   }
+});
+
+test('gate: a matching name without matrix coverage remains legacy', async () => {
+  const legacy = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8')
+      + (file.endsWith('/playwright.yml')
+        ? '\n  diagnostics:\n    name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)\n' : ''),
+  });
+  assert.equal(await gate(legacy.args), true);
+});
+
+test('gate: an unrelated matrix job with a Codecov upload remains legacy', async () => {
+  const legacy = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8') + (file.endsWith('/playwright.yml') ? `
+  diagnostics:
+    name: Smoke tests (FalkorDB \${{ matrix.falkordb }}.x)
+    strategy:
+      matrix:
+        falkordb: [4, 6]
+    steps:
+      - name: Run diagnostics
+      - uses: codecov/codecov-action@v7
+        with:
+          flags: diagnostics
+          name: diagnostics
+` : ''),
+  });
+  assert.equal(await gate(legacy.args), true);
+});
+
+test('gate: incomplete matrix coverage shapes fail closed', async () => {
+  for (const [remove, replace] of [
+    ['      - name: Run smoke tests against FalkorDB\n', ''],
+    ['      - uses: codecov/codecov-action@v7', '      - uses: actions/upload-artifact@v4'],
+    ['          flags: smoke', '          flags: e2e'],
+  ]) {
+    const incomplete = world({
+      runs: ALL_DONE,
+      workflowOf: (file) => file.endsWith('/playwright.yml')
+        ? MATRIX_WORKFLOW.replace(remove, replace) : readFileSync(`${ROOT}${file}`, 'utf8'),
+    });
+    await assert.rejects(gate(incomplete.args), /Unrecognized FalkorDB matrix coverage job/);
+  }
+});
+
+test('gate: alternate matrix names cannot downgrade coverage to legacy', async () => {
+  const alternate = MATRIX_WORKFLOW
+    .replaceAll('name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)', "name: ${{ format('Smoke tests (FalkorDB {0}.x)', matrix.falkordb) }}")
+    .replaceAll('name: Run tests (FalkorDB ${{ matrix.falkordb }}.x, shard ${{ matrix.shard }}/6)', 'name: >-\n      Run matrix shard')
+    .replaceAll('name: Run stateless tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Matrix stateless')
+    .replaceAll('name: Run TLS tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Matrix TLS')
+    .replaceAll('name: Run cluster tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Matrix cluster')
+    .replaceAll('name: Run smoke tests against local docker build (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Matrix docker');
+  const missing = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? alternate : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
 });
 
 test('gate: a comment mentioning the matrix does not change legacy requirements', async () => {
@@ -916,6 +990,22 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   });
   assert.equal(await gate(unrelatedSmoke.args), false);
   assert.match(unrelatedSmoke.posted[0], /No carried-forward smoke coverage/);
+});
+
+test('gate: an e2e job named smoke-tests cannot authorize carried smoke', async () => {
+  const filtered = MATRIX_WORKFLOW
+    .replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "**/*.md"\n')
+    .replace('Run smoke tests against FalkorDB', 'Run e2e tests')
+    .replace('Build the smoke coverage report', 'Build the e2e coverage report')
+    .replace('flags: smoke', 'flags: e2e');
+  const skipped = world({
+    files: ['README.md'], runs: [run('Build')],
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(skipped.args), false);
+  assert.match(skipped.posted[0], /Build: smoke-tests/);
 });
 
 test('gate: a changed trusted matrix workflow may be skipped when its paths are ignored', async () => {
