@@ -623,6 +623,18 @@ test("a switch releases its gate if the selected connection was published meanwh
     assert.equal(gate.pending, 0);
 });
 
+test("connection-list mutations start before the coordinator returns", async () => {
+    const coordinator = connectionSwitch.createConnectionMutationCoordinator();
+    const events: string[] = [];
+    const pending = coordinator.run(async isCurrent => {
+        assert.equal(isCurrent(), true);
+        events.push("mutation started");
+    });
+    events.push("coordinator returned");
+    await pending;
+    assert.deepEqual(events, ["mutation started", "coordinator returned"]);
+});
+
 test("connection-list mutations cannot overlap and release their slot on failure", async () => {
     const coordinator = connectionSwitch.createConnectionMutationCoordinator();
     const response = Promise.withResolvers<void>();
