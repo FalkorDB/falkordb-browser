@@ -1,4 +1,5 @@
 import { afterEach, describe, it } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
   clearPendingPasswordChange,
@@ -23,6 +24,12 @@ afterEach(() => {
 
 describe("session invalidation sign-out across tabs", () => {
   const origin = "http://localhost";
+
+  function controlClockAndMarkerIds(t: TestContext) {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+    let nextId = 0;
+    t.mock.method(Math, "random", () => ++nextId / 1_000);
+  }
 
   function installCrossTabWindow(storage?: Map<string, string>) {
     const listeners = new Set<(event: { key: string | null }) => void>();
@@ -77,6 +84,7 @@ describe("session invalidation sign-out across tabs", () => {
   }
 
   it("holds sign-out while another tab changes the password and resumes when its marker clears", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     const storage = new Map<string, string>();
     const tab = installCrossTabWindow(storage);
@@ -102,6 +110,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("holds explicit automatic invalidation while another tab changes its password", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     const storage = new Map<string, string>();
     const tab = installCrossTabWindow(storage);
@@ -117,6 +126,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("waits for every other tab's pending password change before signing out", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     const storage = new Map<string, string>();
     const tab = installCrossTabWindow(storage);
@@ -139,8 +149,8 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("resumes sign-out when another tab's marker expires", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
-    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
     const storage = new Map<string, string>();
     const tab = installCrossTabWindow(storage);
     const counter = installInvalidSessionFetch();
@@ -157,6 +167,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("lets a local discard cancel sign-out queued behind another tab's change", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     const storage = new Map<string, string>();
     const tab = installCrossTabWindow(storage);
@@ -173,6 +184,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("leaves sign-out to this tab's own pending change when another tab's change finishes first", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     const storage = new Map<string, string>();
     const tab = installCrossTabWindow(storage);
@@ -193,6 +205,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("preserves the new connection's invalidation when an older password change discards its own", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     installCrossTabWindow(new Map<string, string>());
     const counter = installInvalidSessionFetch();
@@ -214,6 +227,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("does not sign out a new connection when an old request fails after a switch", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     installCrossTabWindow(new Map<string, string>());
     const counter = installInvalidSessionFetch();
@@ -237,6 +251,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("does not sign out for an unpinned request superseded during discovery", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     installCrossTabWindow(new Map<string, string>());
     const counter = installInvalidSessionFetch();
@@ -263,6 +278,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("does not discard a newer unpinned invalidation when an older deferral releases", async (t) => {
+    controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     installCrossTabWindow(new Map<string, string>());
     const counter = installInvalidSessionFetch();
@@ -282,7 +298,8 @@ describe("session invalidation sign-out across tabs", () => {
     }
   });
 
-  it("marks this tab's password change for other tabs until it is released", () => {
+  it("marks this tab's password change for other tabs until it is released", (t) => {
+    controlClockAndMarkerIds(t);
     const storage = new Map<string, string>();
     installCrossTabWindow(storage);
 
@@ -296,6 +313,7 @@ describe("session invalidation sign-out across tabs", () => {
   });
 
   it("signs out immediately when local storage is unavailable or blocked", async (t) => {
+    controlClockAndMarkerIds(t);
     const errors = t.mock.method(console, "error", () => {});
     installCrossTabWindow();
     const counter = installInvalidSessionFetch();

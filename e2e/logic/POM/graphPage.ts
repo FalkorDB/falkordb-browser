@@ -42,6 +42,10 @@ type NodeScreenPosition = {
 };
 
 export default class GraphPage extends BasePage {
+  async openGraph(): Promise<void> {
+    await this.page.goto(urls.graphUrl);
+  }
+
   public get graphPage(): Locator {
     return this.page.getByTestId("graphPage");
   }

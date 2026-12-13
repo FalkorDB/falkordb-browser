@@ -393,7 +393,7 @@ test.describe('@Config Settings users tests', () => {
                 json: { message: "Session expired", code: "SESSION_INVALID" },
             }));
             const invalidSessionResponse = otherTab.waitForResponse(response => response.url().endsWith("/api/connection-info") && response.status() === 401);
-            await otherTab.goto(urls.settingsUrl);
+            await new SettingsUsersPage(otherTab).openSettings();
             await invalidSessionResponse;
             // Without the cross-tab hold, its bare sign-out request would be sent before the network goes idle.
             await otherTab.waitForLoadState("networkidle");
@@ -449,7 +449,7 @@ test.describe('@Config Settings users tests', () => {
             const otherTab = await context.newPage();
             await otherTab.route(/\/api\/connections$/, route => route.fulfill({ json: { connections: [] } }));
             const discovery = otherTab.waitForResponse(response => response.url().endsWith("/api/connections") && response.status() === 200);
-            await otherTab.goto(urls.settingsUrl);
+            await new SettingsUsersPage(otherTab).openSettings();
             await discovery;
             await otherTab.waitForLoadState("networkidle");
             expect(callbacks).toEqual([]);
@@ -505,7 +505,8 @@ test.describe('@Config Settings users tests', () => {
 
         await browser.navigateTo(urls.settingsUrl);
         const otherTab = await context.newPage();
-        await otherTab.goto(urls.settingsUrl);
+        const otherTabUsersPage = new SettingsUsersPage(otherTab);
+        await otherTabUsersPage.openSettings();
         await usersPage.navigateToUserTab();
         await usersPage.editUser(username, { password: "NewPassword1!" });
         await expect(usersPage.warningToastDescription.filter({ hasText: /automatic sign-out failed/ })).toBeVisible();
@@ -520,7 +521,7 @@ test.describe('@Config Settings users tests', () => {
                 headers: { "X-Session-Invalid": "1" },
                 json: { message: "Session expired", code: "SESSION_INVALID" },
             }));
-        await otherTab.reload();
+        await otherTabUsersPage.reload();
         await expect(new LoginPage(page).usernameField).toHaveValue(username);
         await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
         await expect.poll(() => new URL(otherTab.url()).pathname).toBe("/login");
@@ -1212,8 +1213,8 @@ test.describe("Password reauthentication graph ownership", () => {
                 else await route.continue();
             });
             await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
-            await page.goto(urls.graphUrl);
             const graph = new GraphPage(page);
+            await graph.openGraph();
             await graph.selectGraphByName(graphName);
             await graph.insertQuery(`RETURN '${marker}' AS secret`);
             await graph.clickRunQuery(false);

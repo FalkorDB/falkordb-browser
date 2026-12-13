@@ -1,10 +1,19 @@
 import { expect, Locator } from "@playwright/test";
 import BasePage from "@/e2e/infra/ui/basePage";
 import { interactWhenVisible, waitForElementToBeVisible, waitForElementToNotBeVisible } from "../../infra/utils";
+import urls from "../../config/urls.json";
 
 type EditUserOptions = { role?: string, keys?: string, password?: string, confirmPassword?: string };
 
 export default class SettingsUsersPage extends BasePage {
+  async openSettings(): Promise<void> {
+    await this.page.goto(urls.settingsUrl);
+  }
+
+  async reload(): Promise<void> {
+    await this.page.reload();
+  }
+
   private get usersTabBtn(): Locator {
     return this.page.getByTestId("settingsTabUsers");
   }
