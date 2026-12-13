@@ -197,8 +197,7 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
   coverage when Playwright runs. If the trusted base has moved smoke coverage to a
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
-  smoke coverage, unless the PR changes that workflow, in which case the matrix
-  jobs must run; before that migration, Build must still produce its smoke coverage.
+  smoke coverage; before that migration, Build must still produce its smoke coverage.
   When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. Before each success it checks
   for PR retargeting and changes to the coverage workflow definitions; unrelated
@@ -207,7 +206,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   workflows after base requirements change.
   For PRs changing a workflow and more than 300 files, the gate conservatively
   applies that workflow's base filters to the changed files returned by GitHub;
-  unchanged workflows retain GitHub's trigger decision. At GitHub's 3,000-file
+  unchanged filtered workflows retain GitHub's trigger decision, while unfiltered
+  workflows are required regardless of file count. At GitHub's 3,000-file
   API limit, differing base and head definitions are treated as changed because
   the workflow's file record may be missing; a deleted workflow is required even
   if the returned paths are filtered out. GitHub may have skipped a

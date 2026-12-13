@@ -832,6 +832,21 @@ test('gate: a nested name cannot make a legacy job a matrix job', async () => {
   }
 });
 
+test('gate: unrelated FalkorDB matrix jobs do not change legacy coverage requirements', async () => {
+  for (const [target, name] of [
+    ['nextjs.yml', 'Diagnostics (FalkorDB ${{ matrix.falkordb }}.x)'],
+    ['playwright.yml', 'Diagnostics (FalkorDB ${{ matrix.falkordb }}.x)'],
+    ['nextjs.yml', 'Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)'],
+  ]) {
+    const legacy = world({
+      runs: ALL_DONE,
+      workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8')
+        + (file.endsWith(`/${target}`) ? `\n  diagnostics:\n    name: ${name}\n` : ''),
+    });
+    assert.equal(await gate(legacy.args), true, `${target}: ${name}`);
+  }
+});
+
 test('gate: a comment mentioning the matrix does not change legacy requirements', async () => {
   const legacy = world({
     runs: ALL_DONE,
@@ -860,6 +875,17 @@ test('gate: quoted hashes do not mask genuine matrix job names', async () => {
     uploads: [MATRIX_UPLOADS],
   });
   assert.equal(await gate(matrix.args), true);
+});
+
+test('gate: matrix e2e jobs require matrix coverage even if smoke is removed', async () => {
+  const missing = world({
+    runs: ALL_DONE,
+    workflowOf: (file) => file.endsWith('/playwright.yml')
+      ? MATRIX_WORKFLOW.replace('name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Legacy smoke')
+      : readFileSync(`${ROOT}${file}`, 'utf8'),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
 });
 
 test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow', async () => {
@@ -892,8 +918,33 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   assert.match(unrelatedSmoke.posted[0], /No carried-forward smoke coverage/);
 });
 
-test('gate: a skipped changed workflow cannot downgrade trusted matrix smoke', async () => {
+test('gate: a changed trusted matrix workflow may be skipped when its paths are ignored', async () => {
   const filters = '    paths-ignore:\n      - "**/*.md"\n      - ".github/workflows/**"\n';
+  const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', `  pull_request:\n${filters}`);
+  const skipped = world({
+    files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml')
+      ? filtered + (ref === SHA ? '\n# changed' : '') : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(skipped.args), true);
+  assert.match(skipped.posted[0], /success:/);
+});
+
+test('gate: an unfiltered trusted matrix workflow remains required above 300 files', async () => {
+  const missing = world({
+    files: Array.from({ length: 301 }, (_, i) => `docs/${i}.md`), runs: [run('Build')],
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+    jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
+    uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Playwright Tests never ran/);
+});
+
+test('gate: a changed workflow matching trusted filters cannot downgrade matrix smoke', async () => {
+  const filters = '    paths-ignore:\n      - "**/*.md"\n';
   const filteredMatrix = MATRIX_WORKFLOW.replace('  pull_request:\n', `  pull_request:\n${filters}`);
   const filteredLegacy = `name: Playwright Tests\non:\n  pull_request:\n${filters}jobs:\n`;
   const downgraded = world({
@@ -907,8 +958,8 @@ test('gate: a skipped changed workflow cannot downgrade trusted matrix smoke', a
   assert.match(downgraded.posted[0], /Playwright Tests never ran/);
 });
 
-test('gate: a skipped changed matrix workflow still requires trusted matrix jobs', async () => {
-  const filters = '    paths-ignore:\n      - "**/*.md"\n      - ".github/workflows/**"\n';
+test('gate: a changed matrix workflow matching trusted filters requires matrix jobs', async () => {
+  const filters = '    paths-ignore:\n      - "**/*.md"\n';
   const filtered = MATRIX_WORKFLOW.replace('  pull_request:\n', `  pull_request:\n${filters}`);
   const changed = world({
     files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],

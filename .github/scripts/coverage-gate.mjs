@@ -640,10 +640,12 @@ export async function gate({
       const workflow = Buffer.from(content.content, 'base64').toString('utf8');
       definitions.set(ref, workflow);
       if (ref === baseSha) baseDefinitions.set(file, workflow);
-      if (name === 'Build' || name === 'Playwright Tests') {
+      if (name === 'Playwright Tests') {
         const matrixNames = matrixJobs(workflow);
-        if (matrixNames.length) matrix = true;
-        if (name === 'Playwright Tests' && ref === baseSha
+        if (matrixNames.some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name
+          .replace(/\$\{\{\s*matrix\.falkordb\s*\}\}/g, '4')
+          .replace(/\$\{\{\s*matrix\.shard\s*\}\}/g, '1')))) matrix = true;
+        if (ref === baseSha
           && matrixNames.some((job) => job.id === 'smoke-tests'
             && /^Smoke tests \(FalkorDB \$\{\{\s*matrix\.falkordb\s*\}\}\.x\)$/.test(job.name))) baseMatrixSmoke = true;
       }
@@ -655,11 +657,11 @@ export async function gate({
     const changed = pr && (changes.some((change) => change.filename === file || change.previous_filename === file)
       || (changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha)));
     if (changed && !definitions.has(sha) && !expected.includes(name)) expected.push(name);
-    if (name === 'Playwright Tests' && changed && baseMatrixSmoke
-      && definitions.get(baseSha) !== definitions.get(sha) && !expected.includes(name)) expected.push(name);
     for (const [ref, workflow] of definitions) {
-      if (!expected.includes(name) && (filtersApply(files) || (changed && ref === baseSha))
-        && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
+      const filters = pathFilters(workflow, trigger);
+      if (!expected.includes(name) && (!filters.paths && !filters['paths-ignore']
+        || filtersApply(files) || (changed && ref === baseSha))
+        && runsFor(filters, files)) expected.push(name);
     }
   }
   // A pull request's workflows test it merged into its base: a run made
