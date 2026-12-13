@@ -23,6 +23,11 @@ import {
   validateBody,
 } from "./validate-body.ts";
 import { CALENDAR_DATE_ERROR } from "../../lib/graphValues.ts";
+import {
+  UDF_CHAT_MAX_FUNCTIONS_PER_LIBRARY,
+  UDF_CHAT_MAX_LIBRARIES,
+  UDF_CHAT_MAX_NAME_LENGTH,
+} from "../../app/utils.ts";
 
 const parse = (body: unknown) => updateGraphElementAttribute.safeParse(body);
 
@@ -208,6 +213,50 @@ describe("required-field validation messages", () => {
       );
     });
   }
+});
+
+describe("chatRequest UDF catalog", () => {
+  const request = {
+    messages: [{ role: "user", content: "hello" }],
+    graphName: "people",
+    model: "model",
+  };
+
+  it("trims valid UDF names and rejects invalid or oversized names", () => {
+    const result = chatRequest.safeParse({
+      ...request,
+      udfs: [{ name: " library ", functions: [{ name: " function " }] }],
+    });
+
+    assert.equal(result.success, true);
+    if (result.success) {
+      assert.deepEqual(result.data.udfs, [{ name: "library", functions: [{ name: "function" }] }]);
+    }
+
+    for (const udfs of [
+      [{ name: "not-a-name", functions: [] }],
+      [{ name: "library", functions: [{ name: "not a function" }] }],
+      [{ name: "x".repeat(UDF_CHAT_MAX_NAME_LENGTH + 1), functions: [] }],
+    ]) {
+      assert.equal(chatRequest.safeParse({ ...request, udfs }).success, false);
+    }
+  });
+
+  it("rejects UDF catalogs and per-library function lists above their limits", () => {
+    const tooManyLibraries = Array.from({ length: UDF_CHAT_MAX_LIBRARIES + 1 }, (_, index) => ({
+      name: `library${index}`,
+      functions: [],
+    }));
+    const tooManyFunctions = [{
+      name: "library",
+      functions: Array.from({ length: UDF_CHAT_MAX_FUNCTIONS_PER_LIBRARY + 1 }, (_, index) => ({
+        name: `function${index}`,
+      })),
+    }];
+
+    assert.equal(chatRequest.safeParse({ ...request, udfs: tooManyLibraries }).success, false);
+    assert.equal(chatRequest.safeParse({ ...request, udfs: tooManyFunctions }).success, false);
+  });
 });
 
 it("returns a generic error when a schema throws outside of validation", () => {
