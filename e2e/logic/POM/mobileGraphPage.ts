@@ -144,6 +144,26 @@ export default class MobileGraphPage extends GraphPage {
     await this.longPressCanvas(box.x + box.width / 2, box.y + box.height / 2);
   }
 
+  async holdUntilSelected(row: Locator, selectedCount: Locator): Promise<void> {
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    if (!box) throw new Error("the history row has no box to press");
+    const cdp = await this.page.context().newCDPSession(this.page);
+    try {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      try {
+        await expect(selectedCount).toHaveText("1");
+      } finally {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }
+    } finally {
+      await cdp.detach();
+    }
+  }
+
   public get layoutMenu(): Locator {
     return this.page.getByTestId("layoutDropdownContent");
   }
