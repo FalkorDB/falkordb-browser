@@ -8,7 +8,14 @@ const { isAppUrl, isExternalWebUrl } = require("../lib/shell.cjs");
 
 const mainPath = require.resolve("../main.cjs");
 
-function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 } = {}) {
+function launch(t, {
+    lock = true,
+    entryExists = true,
+    exitsBeforeListening = 0,
+    isPackaged = false,
+    serverReady = true,
+    outputStreams = false,
+} = {}) {
     const app = new EventEmitter();
     const errors = [];
     const externalUrls = [];
@@ -17,7 +24,7 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
     const privateDirs = [];
     let quitCalls = 0;
     let nextPort = 43210;
-    app.isPackaged = false;
+    app.isPackaged = isPackaged;
     app.getPath = () => "/test/user-data";
     app.requestSingleInstanceLock = () => lock;
     app.quit = () => { quitCalls += 1; };
@@ -54,11 +61,15 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
                 child.entry = entry;
                 child.args = args;
                 child.options = options;
+                if (outputStreams) {
+                    child.stdout = new EventEmitter();
+                    child.stderr = new EventEmitter();
+                }
                 child.kill = () => { child.killed = true; };
                 children.push(child);
                 queueMicrotask(() => {
                     if (children.length <= exitsBeforeListening) child.emit("exit", 1);
-                    else child.emit("message", { type: "listening", port: options.env.port });
+                    else if (serverReady) child.emit("message", { type: "listening", port: options.env.port });
                 });
                 return child;
             },
@@ -79,9 +90,12 @@ function launch(t, { lock = true, entryExists = true, exitsBeforeListening = 0 }
         if (parent?.filename === mainPath && request === "./lib/shell.cjs") return shell;
         return originalLoad.call(this, request, parent, isMain);
     });
+    const serverDirectory = isPackaged
+        ? path.join(process.resourcesPath, "server")
+        : path.join(path.dirname(mainPath), "server");
     const originalExists = fs.existsSync;
     t.mock.method(fs, "existsSync", (file) =>
-        file === path.join(path.dirname(mainPath), "server", "desktop-entry.cjs")
+        file === path.join(serverDirectory, "desktop-entry.cjs")
             ? entryExists : originalExists(file));
     delete require.cache[mainPath];
     t.after(() => { delete require.cache[mainPath]; });
@@ -144,6 +158,76 @@ test("startup isolates data and keeps untrusted navigation out of the app window
     assert.equal(window.minimized, false);
     assert.equal(window.focused, true);
     session.app.emit("before-quit");
+    assert.equal(session.children[0].killed, true);
+});
+
+test("packaged startup uses the server bundled in Electron resources", async (t) => {
+    const resourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: "/test/resources" });
+    t.after(() => {
+        if (resourcesPath) Object.defineProperty(process, "resourcesPath", resourcesPath);
+        else delete process.resourcesPath;
+    });
+
+    const session = launch(t, { isPackaged: true });
+    await nextTurn();
+
+    assert.equal(session.children[0].entry, path.join("/test/resources", "server", "desktop-entry.cjs"));
+    assert.equal(session.children[0].options.cwd, path.join("/test/resources", "server"));
+    session.app.emit("before-quit");
+});
+
+test("server stdout is forwarded to the desktop process", async (t) => {
+    const output = [];
+    const originalWrite = process.stdout.write;
+    t.mock.method(process.stdout, "write", function (chunk, ...args) {
+        if (chunk === "server stdout") {
+            output.push(chunk);
+            return true;
+        }
+        return originalWrite.call(this, chunk, ...args);
+    });
+    const session = launch(t, { outputStreams: true });
+    await nextTurn();
+
+    session.children[0].stdout.emit("data", "server stdout");
+
+    assert.deepEqual(output, ["server stdout"]);
+    session.app.emit("before-quit");
+});
+
+test("server stderr is forwarded to the desktop process", async (t) => {
+    const output = [];
+    const originalWrite = process.stderr.write;
+    t.mock.method(process.stderr, "write", function (chunk, ...args) {
+        if (chunk === "server stderr") {
+            output.push(chunk);
+            return true;
+        }
+        return originalWrite.call(this, chunk, ...args);
+    });
+    const session = launch(t, { outputStreams: true });
+    await nextTurn();
+
+    session.children[0].stderr.emit("data", "server stderr");
+
+    assert.deepEqual(output, ["server stderr"]);
+    session.app.emit("before-quit");
+});
+
+test("a server startup timeout reports the failure and quits", async (t) => {
+    t.mock.method(global, "setTimeout", (callback) => {
+        queueMicrotask(callback);
+        return 0;
+    });
+    const session = launch(t, { serverReady: false });
+    await nextTurn();
+
+    await nextTurn();
+
+    assert.equal(session.quitCalls, 1);
+    assert.equal(session.errors.length, 1);
+    assert.match(session.errors[0].message, /The server did not start in time/);
     assert.equal(session.children[0].killed, true);
 });
 
