@@ -10,6 +10,7 @@ import {
   isCalendarDate,
   type ValueType,
 } from "../../lib/graphValues.ts";
+import { parseTutorialDemoGraphTtl } from "../../lib/tutorialDemoGraphs.ts";
 
 export const createUser = z.object({
   username: z
@@ -73,6 +74,14 @@ export const duplicateGraph = z.object({
       error: (issue) => issue.input === undefined ? "Source name is required" : "Invalid Source name",
     })
     .min(1, "Source name cannot be empty"),
+});
+
+export const expireTutorialGraph = z.object({
+  ttl: z
+    .number({
+      error: (issue) => issue.input === undefined ? "TTL is required" : "Invalid TTL",
+    })
+    .refine((value) => parseTutorialDemoGraphTtl(value) !== null, "TTL must be a whole number of seconds between 60 and 86400"),
 });
 
 export const createGraphElement = z.object({
