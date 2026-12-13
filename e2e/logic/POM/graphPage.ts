@@ -836,8 +836,12 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("graphTab");
   }
 
-  private get tableTab(): Locator {
+  public get tableTab(): Locator {
     return this.page.getByTestId("tableTab");
+  }
+
+  public resultRow(text: string): Locator {
+    return this.page.getByRole("row").filter({ hasText: text });
   }
 
   protected get schemaTab(): Locator {

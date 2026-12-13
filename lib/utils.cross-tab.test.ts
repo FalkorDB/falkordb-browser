@@ -116,6 +116,28 @@ describe("session invalidation sign-out across tabs", () => {
     assert.equal(counter.signOutAttempts, 1);
   });
 
+  it("waits for every other tab's pending password change before signing out", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const storage = new Map<string, string>();
+    const tab = installCrossTabWindow(storage);
+    const counter = installInvalidSessionFetch();
+    markPendingPasswordChange(window.localStorage, "first", Date.now());
+    markPendingPasswordChange(window.localStorage, "second", Date.now());
+
+    await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+    clearPendingPasswordChange(window.localStorage, "first");
+    tab.dispatchStorage(`${PENDING_PASSWORD_CHANGE_KEY}first`);
+    await settle();
+    assert.equal(counter.signOutAttempts, 0);
+    assert.equal(tab.listenerCount(), 1);
+
+    clearPendingPasswordChange(window.localStorage, "second");
+    tab.dispatchStorage(`${PENDING_PASSWORD_CHANGE_KEY}second`);
+    await settle(() => counter.signOutAttempts > 0);
+    assert.equal(counter.signOutAttempts, 1);
+    assert.equal(tab.listenerCount(), 0);
+  });
+
   it("resumes sign-out when another tab's marker expires", async (t) => {
     t.mock.method(console, "error", () => {});
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });

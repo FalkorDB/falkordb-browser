@@ -179,7 +179,7 @@ test.describe("Connection Manager Tests: own session", () => {
           if (new URL(response.url()).pathname !== "/api/auth/session" || response.request().method() !== "POST") return false;
           return (await response.json())?.activeConnectionId === id;
         });
-        await page.reload({ waitUntil: "domcontentloaded" });
+        await manager.reloadOnDomContentLoaded();
         await reached.promise;
         await adopted;
         expect(unpinned).toBe(true);

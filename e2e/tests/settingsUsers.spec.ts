@@ -1218,7 +1218,7 @@ test.describe("Password reauthentication graph ownership", () => {
             await graph.insertQuery(`RETURN '${marker}' AS secret`);
             await graph.clickRunQuery(false);
             await graph.clickTableTab();
-            await expect(page.getByRole("row").filter({ hasText: marker })).toBeVisible();
+            await expect(graph.resultRow(marker)).toBeVisible();
 
             await page.route(/\/api\/user(?:\/.*)?$/, async route => {
                 const request = route.request();
@@ -1256,8 +1256,8 @@ test.describe("Password reauthentication graph ownership", () => {
             await loginPage.clickConnect();
             await expect(page).toHaveURL(url => url.pathname === "/graph");
             await expect(graph.select()).toContainText(graphName);
-            await expect(page.getByTestId("tableTab")).toBeDisabled();
-            await expect(page.getByRole("row").filter({ hasText: marker })).toHaveCount(0);
+            await expect(graph.tableTab).toBeDisabled();
+            await expect(graph.resultRow(marker)).toHaveCount(0);
         } finally {
             try {
                 if (graphCreated) {
