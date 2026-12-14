@@ -179,7 +179,7 @@ test("times out stalled live model requests", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let markFetchStarted!: () => void;
     const fetchStarted = new Promise<void>(resolve => { markFetchStarted = resolve; });
-    let fetchSignal: AbortSignal | undefined;
+    let fetchSignal: AbortSignal | null | undefined;
     t.mock.method(globalThis, "fetch", async (_input: string | URL | Request, init?: RequestInit) => {
         fetchSignal = init?.signal;
         markFetchStarted();
