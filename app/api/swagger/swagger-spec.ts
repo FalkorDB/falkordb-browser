@@ -975,7 +975,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - graph already exists, missing sourceName, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
+            description: "Bad request - graph already exists, missing sourceName, the source is a detected non-graph key, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
           },
           "500": {
             description: "Internal server error"

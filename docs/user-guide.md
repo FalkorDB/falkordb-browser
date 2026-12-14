@@ -160,7 +160,8 @@ the 60-second fallback.
 - If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs and
   cleanup falls back to the ownership records above. A sample that still has its
   expiry cannot be renamed to a normal graph name (the rename would keep the
-  expiry); duplicate it to keep a copy.
+  expiry); duplicate it to keep a copy. An expiring non-graph key with a tutorial
+  name is rejected by graph rename and expiry renewal.
 - Unconfirmed creations are retained for manual verification, with a notice at
   most once per connection per browser session. The app never deletes them
   automatically, even after a timeout or reload; only their server-side expiry

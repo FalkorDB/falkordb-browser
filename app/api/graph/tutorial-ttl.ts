@@ -31,11 +31,11 @@ export async function renewTutorialDemoGraph(client: Pick<ExpiryClient, "connect
   }
 }
 
-export type TutorialDemoGraphExpiry = "missing" | "persistent" | "expiring";
+export type TutorialDemoGraphExpiry = "missing" | "persistent" | "expiring" | "not-graph";
 
 // A demo name is not proof that a graph is a tutorial sample, so an expiry is only ever added to
 // a graph this API creates and afterwards only renewed while it is still counting down.
-// Every other name, and any key that is not a graph, is "persistent" and is left alone.
+// Other names are treated as persistent; an expiring non-graph key is identified separately.
 export async function tutorialDemoGraphExpiry(client: ExpiryClient, graphId: string): Promise<TutorialDemoGraphExpiry> {
   if (!isTutorialDemoGraphName(graphId)) return "persistent";
   const ttl = Number(await (await client.connection).pTTL(graphId));
@@ -47,7 +47,7 @@ export async function tutorialDemoGraphExpiry(client: ExpiryClient, graphId: str
   try {
     await client.selectGraph(graphId).roQuery("RETURN 1");
   } catch (error) {
-    if (error instanceof ErrorReply && (/^WRONGTYPE/.test(error.message) || error.message === "Existing key has wrong Redis type")) return "persistent";
+    if (error instanceof ErrorReply && (/^WRONGTYPE/.test(error.message) || error.message === "Existing key has wrong Redis type")) return "not-graph";
     if (error instanceof ErrorReply && /empty key/.test(error.message)) return "missing";
     throw error;
   }

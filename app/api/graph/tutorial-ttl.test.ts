@@ -65,7 +65,7 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
       "Existing key has wrong Redis type",
     ]) {
       const wrongType = () => { throw new ErrorReply(message); };
-      assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "persistent");
+      assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "not-graph");
     }
   });
 

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { ErrorReply } from "@redis/client";
 import { NextRequest, NextResponse } from "next/server.js";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
@@ -588,6 +589,18 @@ test("PATCH refuses to rename a demo graph that still expires to a non-demo name
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" });
     assert.deepEqual(state.renameCalls, []);
+});
+
+test("PATCH never renames a detected non-graph key", async () => {
+    for (const message of ["WRONGTYPE Operation against a key holding the wrong kind of value", "Existing key has wrong Redis type"]) {
+        for (const destination of ["my-copy", "tutorial-social-test-1a2b"]) {
+            const state = harness({ pttlResult: 1_500_000, graphError: new ErrorReply(message) });
+            const response = await PATCH(patchRequest(destination, { sourceName: "tutorial-social-demo-1a2b" }), routeParams(destination));
+            assert.equal(response.status, 400);
+            assert.deepEqual(await response.json(), { message: "Source key is not a graph" });
+            assert.deepEqual(state.renameCalls, []);
+        }
+    }
 });
 
 test("PATCH still renames a demo graph without an expiry, a demo graph to a demo name, and any other graph without asking about expiry", async () => {
