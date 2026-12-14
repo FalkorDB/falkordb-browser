@@ -85,6 +85,16 @@ describe("getCypherErrorHint — recognized FalkorDB errors", () => {
   });
 });
 
+describe("getCypherErrorHint — 6.x CSV DNS failures", () => {
+  it("classifies DNS resolution failures and advises checking database-side reachability", () => {
+    const result = getCypherErrorHint("DNS resolution failed for 'example.invalid'");
+
+    assert.ok(result);
+    assert.equal(result.id, "csv-open-failed");
+    assert.match(result.hint, /reachable from the database/i);
+  });
+});
+
 describe("getCypherErrorHint — unrecognized messages return undefined", () => {
   // The raw message is a mixed bucket: connection/auth/Redis/API/chat errors must
   // NOT false-positive into a Cypher hint.

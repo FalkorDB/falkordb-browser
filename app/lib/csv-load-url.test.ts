@@ -9,6 +9,7 @@ test("recognizes database errors when a CSV source cannot be opened", () => {
         "Error opening CSV URI: file://missing.csv",
         "Failed to canonicalize import folder '/var/lib/FalkorDB/import/': No such file or directory",
         "Failed to canonicalize file path '/var/lib/FalkorDB/import/missing.csv': No such file or directory (os error 2)",
+        "DNS resolution failed for 'example.invalid'",
     ];
     for (const error of errors) assert.equal(isCsvFetchError(error), true, error);
     assert.equal(isCsvFetchError("Failed reading CSV header row"), false);

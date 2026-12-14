@@ -68,6 +68,43 @@ describe("computeEditorDiagnostics — syntax errors", () => {
     assert.equal(diagnostic.startColumn, 1);
   });
 
+  it("maps a syntax error in an auto-limited UNION wrapper to the editor query", () => {
+    const query = "RETURN 1 AS x UNION RETURN EXISTS { MATCH (n) } AS x";
+    const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;
+    const offset = executedQuery.indexOf("MATCH");
+    const raw = `Invalid input 'MATCH': expected ')', errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${offset}`;
+
+    const diagnostic = computeEditorDiagnostics(query, raw, executedQuery).diagnostics[0];
+
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startLineNumber, 1);
+    assert.equal(diagnostic.startColumn, query.indexOf("MATCH") + 1);
+    assert.equal(diagnostic.endColumn, query.indexOf("MATCH") + "MATCH".length + 1);
+  });
+
+  it("maps syntax errors when UNION wrapping inserts an import before a branch", () => {
+    const query = "RETURN 1 AS x UNION\nWITH 2 AS x RETURN x";
+    const executedQuery = "CALL { RETURN 1 AS x UNION\nWITH * WITH 2 AS x RETURN x\n} RETURN * LIMIT 300";
+    const offset = executedQuery.indexOf("RETURN x", executedQuery.indexOf("UNION"));
+    const raw = `Invalid input 'RETURN': expected ')', errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${offset}`;
+
+    const diagnostic = computeEditorDiagnostics(query, raw, executedQuery).diagnostics[0];
+
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startLineNumber, 2);
+    const branchReturn = query.split("\n")[1].indexOf("RETURN x") + 1;
+    assert.equal(diagnostic.startColumn, branchReturn);
+    assert.equal(diagnostic.endColumn, branchReturn + "RETURN".length);
+  });
+
+  it("does not mark generated wrapper syntax in the editor query", () => {
+    const query = "RETURN 1 AS x UNION RETURN 2 AS x";
+    const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;
+    const raw = `Invalid input 'CALL': expected a query, errCtx: ${executedQuery.replace(/\n/g, " ")}, pos 0`;
+
+    assert.deepEqual(computeEditorDiagnostics(query, raw, executedQuery).diagnostics, []);
+  });
+
   it("underlines the word at the reported column", () => {
     const { diagnostics, sourceQuery } = computeEditorDiagnostics("MATCH (n) XRETURN n", syntaxError(11));
     assert.equal(sourceQuery, "MATCH (n) XRETURN n");

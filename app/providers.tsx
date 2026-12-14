@@ -1643,7 +1643,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         const errorMessage = (err as Error).message || "";
         // Edited while it ran: its markers and fix would land on the new text.
         if (editorQueryRef.current === q) {
-          setDiagnostics(computeEditorDiagnostics(newQuery.text, errorMessage));
+          setDiagnostics(computeEditorDiagnostics(newQuery.text, errorMessage, query));
           setLastFailure({ query: newQuery.text, errorMessage });
         }
 

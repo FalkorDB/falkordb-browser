@@ -38,9 +38,10 @@ export const CSV_UNSUPPORTED_URI_PATTERN = /^(?:Unsupported URI|File path must s
 
 /**
  * LOAD CSV could not open the source: "Error opening CSV URI: ..." (4.x) or
- * "Failed to canonicalize import folder|file path ..." (6.x).
+ * "Failed to canonicalize import folder|file path ..." or "DNS resolution failed
+ * for '...'" (6.x).
  */
-export const CSV_OPEN_ERROR_PATTERN = /^(?:Error opening CSV URI:|Failed to canonicalize (?:import folder|file path)\b)/i;
+export const CSV_OPEN_ERROR_PATTERN = /^(?:DNS resolution failed for ['"][^'"]+['"]|Error opening CSV URI:|Failed to canonicalize (?:import folder|file path)\b)/i;
 
 /**
  * Split a Cypher batch file into individual statements on top-level `;`,
