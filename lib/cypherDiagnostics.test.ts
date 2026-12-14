@@ -105,6 +105,29 @@ describe("computeEditorDiagnostics — syntax errors", () => {
     assert.deepEqual(computeEditorDiagnostics(query, raw, executedQuery).diagnostics, []);
   });
 
+  it("maps an error immediately after the source query to its end", () => {
+    const query = "RETURN 1 AS x UNION RETURN 2 AS x";
+    const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;
+    const offset = executedQuery.indexOf("\n}");
+    const raw = `Invalid input ' ': expected a clause, errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${offset}`;
+
+    const diagnostic = computeEditorDiagnostics(query, raw, executedQuery).diagnostics[0];
+
+    assert.equal(diagnostic.startColumn, query.length);
+    assert.equal(diagnostic.endColumn, query.length + 1);
+  });
+
+  it("does not mark syntax errors in the generated suffix or an unrelated query", () => {
+    const query = "RETURN 1 AS x UNION RETURN 2 AS x";
+    const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;
+    const suffixOffset = executedQuery.indexOf("LIMIT");
+    const suffixError = `Invalid input 'LIMIT': expected a clause, errCtx: ${executedQuery.replace(/\n/g, " ")}, pos ${suffixOffset}`;
+    assert.deepEqual(computeEditorDiagnostics(query, suffixError, executedQuery).diagnostics, []);
+
+    const unrelated = "Invalid input 'MATCH': expected a clause, errCtx: MATCH (n), pos 0";
+    assert.deepEqual(computeEditorDiagnostics("RETURN 1", unrelated, "MATCH (n)").diagnostics, []);
+  });
+
   it("underlines the word at the reported column", () => {
     const { diagnostics, sourceQuery } = computeEditorDiagnostics("MATCH (n) XRETURN n", syntaxError(11));
     assert.equal(sourceQuery, "MATCH (n) XRETURN n");
