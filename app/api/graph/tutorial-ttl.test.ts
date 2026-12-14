@@ -60,8 +60,13 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
   });
 
   it("leaves a key that is not a graph alone, even when it has an expiry", async () => {
-    const wrongType = () => { throw new ErrorReply("WRONGTYPE Operation against a key holding the wrong kind of value"); };
-    assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "persistent");
+    for (const message of [
+      "WRONGTYPE Operation against a key holding the wrong kind of value",
+      "Existing key has wrong Redis type",
+    ]) {
+      const wrongType = () => { throw new ErrorReply(message); };
+      assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "persistent");
+    }
   });
 
   it("reports a graph that expired between the two reads as missing", async () => {
@@ -74,6 +79,8 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
     const down = () => { throw new Error("connect ECONNREFUSED"); };
     await assert.rejects(tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: busy }), "tutorial-social-demo-a1"), /Max pending/);
     await assert.rejects(tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: down }), "tutorial-social-demo-a1"), /ECONNREFUSED/);
+    const similar = () => { throw new ErrorReply("Existing key has wrong Redis type: unexpected detail"); };
+    await assert.rejects(tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: similar }), "tutorial-social-demo-a1"), /unexpected detail/);
   });
 
   it("treats every other graph name as persistent without asking the server", async () => {
