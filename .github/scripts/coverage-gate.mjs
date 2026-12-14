@@ -24,9 +24,6 @@ const CODECOV = 'https://api.codecov.io/api/v2/github';
 
 // The e2e coverage steps of a Playwright job, after the step that runs its tests.
 const E2E_STEPS = ['Stop the server', 'Build the e2e coverage report'];
-const SMOKE_JOBS = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
-  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
-}]));
 
 // The workflows that upload coverage: the file that defines when each runs,
 // the Codecov flags it uploads, and the jobs that make those uploads. Each
@@ -38,28 +35,26 @@ const SMOKE_JOBS = Object.fromEntries([4, 6].map((line) => [`Smoke tests (Falkor
 export const COVERAGE_WORKFLOWS = {
   Build: {
     file: '.github/workflows/nextjs.yml',
-    flags: ['unit'],
+    flags: ['unit', 'smoke'],
     jobs: {
       build: { upload: 'unit', steps: ['Run unit tests with coverage', 'Build the unit coverage report'] },
+      'smoke-tests': { upload: 'smoke', steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'] },
     },
   },
   'Playwright Tests': {
     file: '.github/workflows/playwright.yml',
-    flags: ['e2e', 'smoke'],
+    flags: ['e2e'],
     jobs: {
-      ...SMOKE_JOBS,
-      ...Object.fromEntries([4, 6].flatMap((line) => [
-        ...[1, 2, 3, 4, 5, 6].map((n) => [`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, {
-          upload: `e2e-${line}x-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
-        }]),
-        [`Run stateless tests (FalkorDB ${line}.x)`, { upload: `e2e-${line}x-stateless`, steps: ['Run stateless tests', ...E2E_STEPS] }],
-        [`Run TLS tests (FalkorDB ${line}.x)`, { upload: `e2e-${line}x-tls`, steps: ['Run TLS tests', ...E2E_STEPS] }],
-        [`Run cluster tests (FalkorDB ${line}.x)`, { upload: `e2e-${line}x-cluster`, steps: ['Run cluster tests', ...E2E_STEPS] }],
-        [`Run smoke tests against local docker build (FalkorDB ${line}.x)`, {
-          upload: `e2e-${line}x-docker`,
-          steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
-        }],
-      ])),
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`Run tests (shard ${n}/6)`, {
+        upload: `e2e-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
+      }])),
+      'Run stateless tests': { upload: 'e2e-stateless', steps: ['Run stateless tests', ...E2E_STEPS] },
+      'Run TLS tests': { upload: 'e2e-tls', steps: ['Run TLS tests', ...E2E_STEPS] },
+      'Run cluster tests': { upload: 'e2e-cluster', steps: ['Run cluster tests', ...E2E_STEPS] },
+      'Run smoke tests against local docker build': {
+        upload: 'e2e-docker',
+        steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
+      },
     },
   },
   'Desktop app': {
@@ -78,26 +73,74 @@ export const COVERAGE_WORKFLOWS = {
   },
 };
 
-const LEGACY_JOBS = {
-  Build: {
-    build: COVERAGE_WORKFLOWS.Build.jobs.build,
-    'smoke-tests': { upload: 'smoke', steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'] },
-  },
-  'Playwright Tests': {
-    ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`Run tests (shard ${n}/6)`, {
-      upload: `e2e-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
-    }])),
-    'Run stateless tests': { upload: 'e2e-stateless', steps: ['Run stateless tests', ...E2E_STEPS] },
-    'Run TLS tests': { upload: 'e2e-tls', steps: ['Run TLS tests', ...E2E_STEPS] },
-    'Run cluster tests': { upload: 'e2e-cluster', steps: ['Run cluster tests', ...E2E_STEPS] },
-    'Run smoke tests against local docker build': {
-      upload: 'e2e-docker', steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
-    },
-  },
+const MATRIX_SMOKE = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
+  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
+}]));
+export const MATRIX_PLAYWRIGHT = {
+  ...MATRIX_SMOKE,
+  ...Object.fromEntries([4, 6].flatMap((line) => [
+    ...[1, 2, 3, 4, 5, 6].map((n) => [`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, {
+      upload: `e2e-${line}x-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
+    }]),
+    ...['stateless', 'TLS', 'cluster'].map((type) => [`Run ${type} tests (FalkorDB ${line}.x)`, {
+      upload: `e2e-${line}x-${type.toLowerCase()}`, steps: [`Run ${type} tests`, ...E2E_STEPS],
+    }]),
+    [`Run smoke tests against local docker build (FalkorDB ${line}.x)`, {
+      upload: `e2e-${line}x-docker`, steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
+    }],
+  ])),
 };
 
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
+
+// Recognize coverage from a job's matrix, steps and upload rather than its
+// display name, which can use arbitrary GitHub expressions.
+function matrixJobs(workflow) {
+  const jobs = [];
+  let inJobs = false;
+  let jobIndent;
+  let current;
+  for (const line of workflow.split('\n')) {
+    if (/^jobs:\s*(?:#.*)?$/.test(line)) { inJobs = true; continue; }
+    if (!inJobs || !line.trim() || /^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const key = /^( +)(?:"([\w-]+)"|'([\w-]+)'|([\w-]+)):\s*(.*)$/.exec(line);
+    if (key && jobIndent === undefined) jobIndent = key[1].length;
+    if (key && key[1].length === jobIndent) {
+      current = { id: key[2] ?? key[3] ?? key[4], lines: [] };
+      jobs.push(current);
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  return jobs.filter((job) => {
+    const { lines } = job;
+    let strategyIndent;
+    let matrixIndent;
+    let dimension = false;
+    for (const line of lines) {
+      const key = /^( +)([\w-]+):/.exec(line);
+      if (!key) continue;
+      const indent = key[1].length;
+      if (strategyIndent !== undefined && indent <= strategyIndent) { strategyIndent = undefined; matrixIndent = undefined; }
+      if (matrixIndent !== undefined && indent <= matrixIndent) matrixIndent = undefined;
+      if (key[2] === 'strategy') strategyIndent = indent;
+      else if (key[2] === 'matrix' && strategyIndent !== undefined) matrixIndent = indent;
+      else if (key[2] === 'falkordb' && matrixIndent !== undefined) dimension = true;
+    }
+    if (!dimension) return false;
+    const text = lines.join('\n');
+    const smokeStep = /^\s*-\s*name:\s*Run smoke tests against FalkorDB\s*(?:#.*)?$/m.test(text);
+    const e2eStep = /^\s*-\s*name:\s*(?:Build the e2e coverage report|Collect docker coverage and exact build artifacts)\s*(?:#.*)?$/m.test(text);
+    const codecov = /^\s*(?:-\s*)?uses:\s*['"]?codecov\/codecov-action@/m.test(text);
+    const smokeUpload = codecov && /^\s*flags:\s*['"]?smoke['"]?\s*(?:#.*)?$/m.test(text);
+    const e2eUpload = codecov && /^\s*flags:\s*['"]?e2e['"]?\s*(?:#.*)?$/m.test(text);
+    if (smokeStep !== smokeUpload || e2eStep !== e2eUpload) throw new Error('Unrecognized FalkorDB matrix coverage job');
+    job.smoke = smokeStep;
+    return smokeStep || e2eStep;
+  });
+}
 
 /** A GitHub path filter glob as a regular expression over a repository path. */
 export function globToRegExp(glob) {
@@ -584,41 +627,51 @@ export async function gate({
   // runs at once, so a push of several commits, whose earlier commits the
   // files above leave out, still has a run of each workflow it triggered;
   // and a workflow its files call for is waited for even before it shows.
-  const expected = [...new Set(runs.map((run) => run.name))];
-  const workflows = { ...COVERAGE_WORKFLOWS };
-  let smokeInBuild = true;
+  const expected = [...new Set(['Build', ...runs.map((run) => run.name)])];
+  const baseTip = async () => {
+    const branch = await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`));
+    if (typeof branch?.commit?.sha !== 'string' || !branch.commit.sha) throw new Error('GitHub returned no base branch commit');
+    return branch.commit.sha;
+  };
+  let baseSha = pr ? await baseTip() : sha;
+  const baseDefinitions = new Map();
+  let matrix = false;
+  let baseMatrixSmoke = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
-    let content;
-    try {
-      content = await gh(`contents/${file}?ref=${sha}`);
-    } catch (error) {
-      if (error.status === 404 && name === 'Build') {
-        for (const context of contexts) await post(context, { state: 'failure', description: 'Required Build workflow is missing' });
-        return false;
+    const definitions = new Map();
+    for (const ref of new Set([baseSha, sha])) {
+      let content;
+      try {
+        content = await gh(`contents/${file}?ref=${ref}`);
+      } catch (error) {
+        if (error.status === 404 && ref === sha && ref !== baseSha) continue;
+        throw error;
       }
-      // A commit without the workflow does not run it; any other failure
-      // stops the gate rather than leave the workflow out.
-      if (error.status === 404) continue;
-      throw error;
-    }
-    const workflow = Buffer.from(content.content, 'base64').toString('utf8');
-    if (name === 'Build') {
-      smokeInBuild = /^  smoke-tests:\s*$/m.test(workflow);
-      if (smokeInBuild) {
-        const smokeJobs = workflow.includes('matrix.falkordb') ? SMOKE_JOBS : { 'smoke-tests': LEGACY_JOBS.Build['smoke-tests'] };
-        workflows.Build = { ...workflows.Build, flags: ['unit', 'smoke'], jobs: { ...workflows.Build.jobs, ...smokeJobs } };
+      const workflow = Buffer.from(content.content, 'base64').toString('utf8');
+      definitions.set(ref, workflow);
+      if (ref === baseSha) baseDefinitions.set(file, workflow);
+      if (name === 'Playwright Tests') {
+        const coverageJobs = matrixJobs(workflow);
+        if (coverageJobs.length) matrix = true;
+        if (ref === baseSha && coverageJobs.some((job) => job.id === 'smoke-tests' && job.smoke)) baseMatrixSmoke = true;
       }
-    } else if (name === 'Playwright Tests' && smokeInBuild) {
-      const e2eJobs = Object.fromEntries(Object.entries(workflows[name].jobs).filter(([jobName]) => !(jobName in SMOKE_JOBS)));
-      workflows[name] = {
-        ...workflows[name],
-        flags: ['e2e'],
-        jobs: workflow.includes('matrix.falkordb') ? e2eJobs : { ...LEGACY_JOBS[name] },
-      };
     }
-    if (!expected.includes(name) && filtersApply(files) && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
+    // A changed workflow cannot exploit the 300-file limit to hide a base
+    // requirement. Unchanged workflows retain GitHub's existing behavior.
+    // The PR-files API returns at most 3,000 files; beyond that limit a
+    // workflow change may be absent from the returned records.
+    const listed = changes.some((change) => change.filename === file || change.previous_filename === file);
+    const hiddenChange = pr && !listed && changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha);
+    const changed = pr && (listed || hiddenChange);
+    if (hiddenChange && !expected.includes(name)) expected.push(name);
+    if (changed && !definitions.has(sha) && !expected.includes(name)) expected.push(name);
+    for (const [ref, workflow] of definitions) {
+      const filters = pathFilters(workflow, trigger);
+      if (!expected.includes(name) && (!filters.paths && !filters['paths-ignore']
+        || filtersApply(files) || (changed && ref === baseSha))
+        && runsFor(filters, files)) expected.push(name);
+    }
   }
-  if (!smokeInBuild && !expected.includes('Playwright Tests')) expected.push('Playwright Tests');
   // A pull request's workflows test it merged into its base: a run made
   // before it last moved to another base measured the old one (a re-run
   // too, which keeps its run's base). Only a push or a reopen tests it anew.
@@ -659,6 +712,17 @@ export async function gate({
     const { id } = latest.get(name);
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
   }
+  const playwrightRun = latest.get('Playwright Tests');
+  matrix ||= Boolean(playwrightRun && jobs.get(playwrightRun.id).some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name)));
+  // Only the trusted base can authorize carrying smoke forward when its
+  // path-filtered Playwright workflow did not run. Before that migration,
+  // retain the legacy Build smoke requirement even if the head uses a matrix.
+  const matrixRequirements = matrix && (expected.includes('Playwright Tests') || baseMatrixSmoke);
+  const workflows = matrixRequirements ? {
+    ...COVERAGE_WORKFLOWS,
+    Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
+    'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+  } : COVERAGE_WORKFLOWS;
   const failed = unsuccessful(expected, runs, jobs, workflows);
   if (failed.length) {
     console.log(`Did not produce their coverage: ${failed.join(', ')}`);
@@ -705,6 +769,13 @@ export async function gate({
     return false;
   }
 
+  if (baseMatrixSmoke && !expected.includes('Playwright Tests')
+    && !currentUploads(uploads).some((upload) => upload.upload_type === 'carriedforward'
+      && upload.state !== 'error' && upload.flags.includes('smoke'))) {
+    for (const context of contexts) await post(context, { state: 'failure', description: 'No carried-forward smoke coverage for the skipped matrix workflow' });
+    return false;
+  }
+
   const missing = missingFlags(expected, uploads, workflows);
   if (missing.length) {
     console.log(`No upload of ${missing.join(', ')}`);
@@ -724,6 +795,23 @@ export async function gate({
   const report = await again(() => codecov(`${base}/report/?sha=${sha}`));
   if (typeof report.totals?.coverage !== 'number') throw new Error('Codecov has no coverage total for the commit');
   if (!Array.isArray(report.files)) throw new Error('Codecov has no report of the commit');
+  const checkBase = async () => {
+    if (!pr) return;
+    const currentPr = await again(() => gh(`pulls/${pr.number}`));
+    if (currentPr.base?.ref !== pr.base.ref) {
+      throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+    }
+    const current = await baseTip();
+    if (current === baseSha) return;
+    for (const [file, previous] of baseDefinitions) {
+      const content = await gh(`contents/${file}?ref=${current}`);
+      if (Buffer.from(content.content, 'base64').toString('utf8') !== previous) {
+        throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+      }
+    }
+    baseSha = current;
+  };
+  await checkBase();
   const project = verdict(report.totals.coverage, target);
   console.log(`${contexts[0]}: ${project.description}`);
   await post(contexts[0], project);
@@ -734,6 +822,18 @@ export async function gate({
     if (head.sha !== sha) {
       console.log(`The pull request moved on to ${head.sha}: its own gate will post`);
       return true;
+    }
+    try {
+      await checkBase();
+    } catch (error) {
+      for (const context of [...contexts].reverse()) {
+        try {
+          await post(context, { state: 'error', description: 'Base requirements could not be rechecked; rerun the gate' });
+        } catch (postError) {
+          console.error(`Could not invalidate ${context}:`, postError);
+        }
+      }
+      throw error;
     }
     // The lines it changes against what the commit's report says of them.
     // (Codecov's comparison endpoint would do this, but it fails on Codecov's
