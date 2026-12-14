@@ -694,6 +694,23 @@ describe("toUserFriendlyMessage database failures", () => {
   });
 });
 
+describe("toUserFriendlyMessage empty messages", () => {
+  it("uses a safe fallback for each status class when the response has no message", () => {
+    const cases = [
+      ["", 401, "Your session has expired. Please sign in again."],
+      ["   ", 503, "Something went wrong on the server. Please try again later."],
+      [null, 400, "An unexpected error occurred. Please try again."],
+    ] as const;
+
+    for (const [message, status, description] of cases) {
+      assert.deepEqual(toUserFriendlyMessage(message, status), {
+        title: "Error",
+        description,
+      });
+    }
+  });
+});
+
 describe("toUserFriendlyMessage syntax errors", () => {
   const raw = "errMsg: Invalid input 'nod' line: 1, column: 24, offset: 23 errCtx: MATCH (node) RETURN id(nod) errCtxOffset: 23";
 
