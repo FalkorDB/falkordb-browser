@@ -3,7 +3,7 @@ import BasePage from "@/e2e/infra/ui/basePage";
 import { interactWhenVisible } from "@/e2e/infra/utils";
 
 export default class ConnectionManagerComponent extends BasePage {
-    private get dropdownTrigger(): Locator {
+    public get trigger(): Locator {
         return this.page.getByTestId("connections-dropdown-trigger");
     }
 
@@ -11,8 +11,16 @@ export default class ConnectionManagerComponent extends BasePage {
         return this.page.getByTestId("connections-dropdown-content");
     }
 
-    private get addConnectionButton(): Locator {
+    public get addConnectionButton(): Locator {
         return this.dropdownContent.getByRole("menuitem", { name: "Add Connection" });
+    }
+
+    public get retryDiscovery(): Locator {
+        return this.dropdownContent.getByTestId("retry-connection-discovery");
+    }
+
+    public get waitingForConnectionUpdate(): Locator {
+        return this.page.getByRole("status").filter({ hasText: "Waiting for a connection update." });
     }
 
     private get addDialogUsername(): Locator {
@@ -83,7 +91,7 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async openDropdown(): Promise<void> {
-        await interactWhenVisible(this.dropdownTrigger, (el) => el.click(), "Open connections dropdown");
+        await interactWhenVisible(this.trigger, (el) => el.click(), "Open connections dropdown");
         await this.dropdownContent.waitFor({ state: "visible", timeout: 5000 });
     }
 
@@ -230,6 +238,6 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async isTriggerVisible(): Promise<boolean> {
-        return this.dropdownTrigger.isVisible();
+        return this.trigger.isVisible();
     }
 }

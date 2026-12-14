@@ -42,6 +42,10 @@ type NodeScreenPosition = {
 };
 
 export default class GraphPage extends BasePage {
+  public get graphSelector(): Locator {
+    return this.page.getByTestId("selectGraph");
+  }
+
   public get graphPage(): Locator {
     return this.page.getByTestId("graphPage");
   }

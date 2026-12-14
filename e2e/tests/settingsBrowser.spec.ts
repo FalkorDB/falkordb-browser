@@ -291,8 +291,10 @@ test.describe('@browser Browser Settings tests', () => {
         await page.route("**/api/connections", route => route.fulfill({ json: { connections: [first, second] } }));
         await page.route("**/api/auth/csrf", route => route.fulfill({ json: { csrfToken: "model-test-csrf" } }));
         await page.route("**/api/auth/session", async route => {
+            let requested: string | undefined;
             if (route.request().method() === "POST") {
                 const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
+                requested = body.data?.activeConnectionId;
                 if (body.data?.activeConnectionId === second.id) {
                     markSwitchStarted();
                     await switchGate;
@@ -302,6 +304,7 @@ test.describe('@browser Browser Settings tests', () => {
             await route.fulfill({ json: {
                 ...session,
                 activeConnectionId: active.id,
+                connectionUpdateAccepted: requested === undefined ? undefined : requested === active.id,
                 user: { ...session.user, host: active.host, port: active.port },
             } });
         });
@@ -383,14 +386,17 @@ test.describe('@browser Browser Settings tests', () => {
         await page.route("**/api/connections", route => route.fulfill({ json: { connections: [first, second] } }));
         await page.route("**/api/auth/csrf", route => route.fulfill({ json: { csrfToken: "rejected-test-csrf" } }));
         await page.route("**/api/auth/session", async route => {
+            let requested: string | undefined;
             if (route.request().method() === "POST") {
                 const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
+                requested = body.data?.activeConnectionId;
                 if (body.data?.activeConnectionId === second.id) markSwitchRequested();
             }
             // The session never adopts `second`, so the switch is rejected and rolls back.
             await route.fulfill({ json: {
                 ...session,
                 activeConnectionId: first.id,
+                connectionUpdateAccepted: requested === undefined ? undefined : requested === first.id,
                 user: { ...session.user, host: first.host, port: first.port },
             } });
         });

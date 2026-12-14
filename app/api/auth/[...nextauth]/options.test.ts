@@ -743,7 +743,7 @@ test("JWT callback preserves the complete connection binding when Token DB looku
         session: { activeConnectionId: "connection-2" },
     } as never);
 
-    assert.deepEqual(updated, previousBinding);
+    assert.deepEqual(updated, { ...previousBinding, connectionUpdateAccepted: false });
 });
 
 test("JWT callback adopts the first legacy connection when there is no active ID", async () => {

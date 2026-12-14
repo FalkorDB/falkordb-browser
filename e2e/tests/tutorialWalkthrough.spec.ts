@@ -36,14 +36,17 @@ async function mockTutorialConnectionSwitches(page: Page) {
     await page.route("**/api/connections", route => route.fulfill({ json: { connections: [first, second] } }));
     await page.route("**/api/auth/csrf", route => route.fulfill({ json: { csrfToken: "tutorial-test-csrf" } }));
     await page.route("**/api/auth/session", async route => {
+        let accepted: boolean | undefined;
         if (route.request().method() === "POST") {
             const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
             const requested = body.data?.activeConnectionId;
             if (requested) active = requested === second.id ? second : first;
+            accepted = requested === active.id;
         }
         await route.fulfill({ json: {
             ...session,
             activeConnectionId: active.id,
+            connectionUpdateAccepted: accepted,
             user: { ...session.user, host: active.host, port: active.port },
         } });
         if (route.request().method() === "POST") synced();

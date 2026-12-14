@@ -240,18 +240,83 @@ restored tabs and the editor wait on it.
 
 The reset effect skips the **same‑connection bootstrap** (`null → A` where discovery confirmed the
 session's existing connection, recorded in `sameConnectionBootstrapRef` with the epoch): the loaded list
-and restored tabs are kept, and a later epoch bump invalidates the record. When discovery instead adopts a
+and restored tabs are kept, and a later epoch bump invalidates the record. A still-current list request
+started before that bootstrap is reused across session refreshes instead of being superseded by a duplicate;
+if it is absent or loses ownership, the normal fetch runs. When discovery instead adopts a
 different connection, `pinAndSync` bumps `contextGen` and supersedes in-flight graph lists
 (`supersedeGraphLists`) first: `null → B` bumps no epoch, so a tab query restored, or a graph list read,
-under the session's connection would otherwise commit into B's state. Restored tabs additionally
-wait for the saved query timeout (`lib/timeoutInitialization.ts`), keyed on the session's user and
+under the session's connection would otherwise commit into B's state.
+Discovery shares one in-flight operation per session identity, including across temporary NextAuth
+loading transitions and StrictMode effect cleanup. A session change invalidates its ownership before
+its result can update the connection list, pin, indicator or synchronized flag. A repeated owned pin
+avoids superseding graph-list reads only when its active ID, connection epoch and switch ticket still
+match. It preserves the current bootstrap marker, including its absence after consumption; only the
+original same-session bootstrap can create one. A new target or invalidated ownership retains the
+original reset and invalidation behavior. A failed current pin is rolled back even if an older attempt
+is pending, so a declined session update cannot leave the UI pinned to a different connection.
+An older attempt can restore the pin only after an unconfirmed newer failure, when its own session
+update explicitly confirms acceptance and returns that ID, and only while its rollback, epoch,
+switch ticket, authentication cycle and lack of a newer owner still match. A newer response carrying
+an explicit rejection or a conflicting accepted ID prevents older attempts from restoring the pin.
+Only a current or successfully recovered owner can mark discovery synchronized.
+An unchanged same-ID response alone does not prove that the server accepted the update: a failed lookup
+also retains the old ID. The JWT callback clears the previous result on each invocation, sets
+`connectionUpdateAccepted` only for the current update, and confirms success only after validating
+the session's connection record. The client checks that result on the update's own response as well
+as the returned ID. An older server that does not return the result causes the client to fail closed;
+mixed-version deployments can temporarily make connection selection unavailable.
+Same-target retries following that rollback inherit the pending attempt's lineage, so repeated failed
+retries do not strand an older success; a different target or superseding switch starts a new lineage.
+Recovery advances the connection epoch and supersedes graph work started during the unpinned interval.
+The framework-free `pinDiscoveryConnection` orchestrates these transitions; the provider supplies its
+state refs, invalidation callbacks and session updater.
+Before discovery pins its target, graph ownership is seeded from the existing signed session even
+when the selected target differs, so already restored state cannot carry over to that target.
+The provider also owns the shared connection list and the selection and mutation coordinators.
+Identical in-flight selections share their update; a different update is rejected while one is
+pending, rather than allowing session responses to race within the page. Discovery for a new
+authentication cycle waits for any earlier session update to settle, then rechecks its ownership
+before fetching the list. On pages with the Connections menu, reload guidance is shown both during
+that wait and while a connection update remains pending, including a warning to save work. It also
+appears inside the Add Connection dialog when that dialog is open.
+This does not cancel the update or prevent NextAuth from applying the earlier response.
+The connection menu is
+disabled during discovery, selection and connection-list mutations. Add/remove completions check
+their session owner before publishing, and removed connections are never restored after a failed
+switch to a replacement. Graph state keeps its connection owner across a failed same-session bootstrap,
+preserving an editor draft while unpinned; choosing a different connection clears that state. Removing
+the active connection, or changing the authenticated identity, clears it even when the new pin is null.
+The removal dialog warns the user to save or copy unsaved Cypher, closes after successful removal, and
+does not release the switch gate while the replacement update is pending. A removed-owner graph-read
+gate is established before unpinning, invalidates existing graph-list and offload probes, and
+blocks new reads (including tutorial verification) and late publication until an explicit,
+current-owner replacement is confirmed. While blocked it also holds graph tabs and creation
+controls unavailable, including in tutorial mode. A rejected replacement leaves it blocked; an actual
+authentication ownership change resets it. Ordinary failed same-session bootstrap recovery remains unchanged.
+An unsuccessful discovery is not automatically repeated; the Connections menu offers an explicit
+retry after the attempt settles. A connection list is complete only after a successful list response,
+and completion is reset on authentication ownership change. Adding, selecting and removing menu
+items are disabled while the list is incomplete; the confirmation rechecks the current list's
+removal mode so an incomplete or changed list cannot trigger a full sign-out.
+Graph-list publication and invalid-session responses also check the captured authentication identity
+against the latest rendered session. A different-target bootstrap invalidates graph-read ownership;
+same-session bootstrap does not. A late response for a removed or superseded connection cannot sign
+out its replacement, while an invalid-session response for the current owner retains normal sign-out.
+This check does not cancel a sign-out that was current when it started; NextAuth can still complete
+that sign-out after the browser session changes.
+The normal graph reset also clears canvas data and viewport. Switch gate slots belong to individual tickets, so a stale completion
+cannot release another operation's slot.
+Sign-out clears pending ownership and invalidates the discovery cycle. Session updates and their
+ordering are unchanged; these local guards and the acceptance result do not order NextAuth's session
+or cookie updates and do not prove a record remains usable after the lookup.
+Restored tabs additionally wait for the saved query timeout (`lib/timeoutInitialization.ts`), keyed on the session's user and
 connection details plus the storage prefix's connection, so a reload never re‑runs them with
 `timeout=0`.
 
 ### 3i. `selectGraph.tsx` dropdown refresh (`:75‑77`, `:196‑203`) — the 2nd `fetchOptions` caller
-Replace the direct `fetchOptions` call with the provider's guarded `handleFetchOptions` (now on
-`GraphContext`), so all graph‑list fetching flows through one guarded path. (This also removes the
-duplicate offline/auto‑select logic.)
+The dropdown retains its own refresh, guarded by connection epoch, graph-list generation, request
+sequence and the provider's removed-owner graph-read gate. The provider and tutorial verification
+paths use the same gate, including checks before publishing late results.
 
 ---
 

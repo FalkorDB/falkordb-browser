@@ -10,6 +10,7 @@ import {
     parseConnectionUrl,
     patPayloadStatus,
 } from "./connectionBinding.ts";
+import * as binding from "./connectionBinding.ts";
 
 // ---------------------------------------------------------------------------
 // parseConnectionUrl
@@ -159,6 +160,43 @@ function record(overrides: Partial<TokenData> = {}): TokenData {
         ...overrides,
     };
 }
+
+test("connection update records acceptance only after validating the requested record", () => {
+    assert.equal(typeof binding.applySessionConnectionUpdate, "function");
+    const token: Record<string, unknown> = { id: "session-1", activeConnectionId: "c1", host: "old" };
+    const accepted = binding.applySessionConnectionUpdate(token, "c1", record(), NOW);
+    assert.equal(accepted, true);
+    assert.equal(token.connectionUpdateAccepted, true);
+    assert.equal(token.host, "db");
+});
+
+test("rejected connection updates replace a stale success without changing identity", () => {
+    for (const data of [
+        null, record({ is_active: false }), record({ expires_at: NOW }),
+        record({ user_id: "another-session" }), record({ token_id: "other" }),
+        record({ kind: "pat" }),
+    ]) {
+        const token: Record<string, unknown> = {
+            id: "session-1", activeConnectionId: "c1", host: "old",
+            connectionUpdateAccepted: true,
+        };
+        assert.equal(binding.applySessionConnectionUpdate(token, "c1", data, NOW), false);
+        assert.equal(token.connectionUpdateAccepted, false);
+        assert.equal(token.activeConnectionId, "c1");
+        assert.equal(token.host, "old");
+    }
+});
+
+test("connection adoption rejects a missing session and preserves default connection fields", () => {
+    const invalid: Record<string, unknown> = { connectionUpdateAccepted: true };
+    assert.equal(binding.applySessionConnectionUpdate(invalid, "c1", record(), NOW), false);
+    assert.equal(invalid.connectionUpdateAccepted, false);
+
+    const valid: Record<string, unknown> = { id: "session-1" };
+    assert.equal(binding.applySessionConnectionUpdate(valid, "c1", record({ username: "", tls: undefined }), NOW), true);
+    assert.equal(valid.username, "default");
+    assert.equal(valid.tls, false);
+});
 
 test("an active, unexpired connection record of this session is usable", () => {
     assert.equal(isUsableConnectionRecord(record(), "session-1", NOW), true);
