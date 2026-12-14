@@ -367,11 +367,13 @@ describe("validateContentFromPath", () => {
     const filePath = getUploadFilePath(`${crypto.randomUUID()}.txt`, owner);
     assert.ok(filePath);
     let ownsDirectory = false;
+    let ownsFile = false;
 
     try {
       await fs.mkdir(directory);
       ownsDirectory = true;
       const file = await fs.open(filePath, "wx");
+      ownsFile = true;
       try {
         await file.writeFile("valid text\n");
       } finally {
@@ -386,7 +388,9 @@ describe("validateContentFromPath", () => {
       await fs.writeFile(filePath, new Uint8Array([0xc3, 0x28]));
       assert.equal(await validateContentFromPath(".txt", filePath), false);
     } finally {
-      await fs.rm(filePath, { force: true });
+      if (ownsFile) {
+        await fs.rm(filePath, { force: true });
+      }
       if (ownsDirectory) {
         await fs.rmdir(directory);
       }
