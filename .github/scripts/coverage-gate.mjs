@@ -73,8 +73,74 @@ export const COVERAGE_WORKFLOWS = {
   },
 };
 
+const MATRIX_SMOKE = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
+  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
+}]));
+const MATRIX_PLAYWRIGHT = {
+  ...MATRIX_SMOKE,
+  ...Object.fromEntries([4, 6].flatMap((line) => [
+    ...[1, 2, 3, 4, 5, 6].map((n) => [`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, {
+      upload: `e2e-${line}x-shard-${n}`, steps: [`Run Playwright tests (shard ${n} of 6)`, ...E2E_STEPS],
+    }]),
+    ...['stateless', 'TLS', 'cluster'].map((type) => [`Run ${type} tests (FalkorDB ${line}.x)`, {
+      upload: `e2e-${line}x-${type.toLowerCase()}`, steps: [`Run ${type} tests`, ...E2E_STEPS],
+    }]),
+    [`Run smoke tests against local docker build (FalkorDB ${line}.x)`, {
+      upload: `e2e-${line}x-docker`, steps: ['Record existing docker smoke tests', 'Collect docker coverage and exact build artifacts'],
+    }],
+  ])),
+};
+
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
+
+// Recognize coverage from a job's matrix, steps and upload rather than its
+// display name, which can use arbitrary GitHub expressions.
+function matrixJobs(workflow) {
+  const jobs = [];
+  let inJobs = false;
+  let jobIndent;
+  let current;
+  for (const line of workflow.split('\n')) {
+    if (/^jobs:\s*(?:#.*)?$/.test(line)) { inJobs = true; continue; }
+    if (!inJobs || !line.trim() || /^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const key = /^( +)(?:"([\w-]+)"|'([\w-]+)'|([\w-]+)):\s*(.*)$/.exec(line);
+    if (key && jobIndent === undefined) jobIndent = key[1].length;
+    if (key && key[1].length === jobIndent) {
+      current = { id: key[2] ?? key[3] ?? key[4], lines: [] };
+      jobs.push(current);
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  return jobs.filter((job) => {
+    const { lines } = job;
+    let strategyIndent;
+    let matrixIndent;
+    let dimension = false;
+    for (const line of lines) {
+      const key = /^( +)([\w-]+):/.exec(line);
+      if (!key) continue;
+      const indent = key[1].length;
+      if (strategyIndent !== undefined && indent <= strategyIndent) { strategyIndent = undefined; matrixIndent = undefined; }
+      if (matrixIndent !== undefined && indent <= matrixIndent) matrixIndent = undefined;
+      if (key[2] === 'strategy') strategyIndent = indent;
+      else if (key[2] === 'matrix' && strategyIndent !== undefined) matrixIndent = indent;
+      else if (key[2] === 'falkordb' && matrixIndent !== undefined) dimension = true;
+    }
+    if (!dimension) return false;
+    const text = lines.join('\n');
+    const smokeStep = /^\s*-\s*name:\s*Run smoke tests against FalkorDB\s*(?:#.*)?$/m.test(text);
+    const e2eStep = /^\s*-\s*name:\s*(?:Build the e2e coverage report|Collect docker coverage and exact build artifacts)\s*(?:#.*)?$/m.test(text);
+    const codecov = /^\s*(?:-\s*)?uses:\s*['"]?codecov\/codecov-action@/m.test(text);
+    const smokeUpload = codecov && /^\s*flags:\s*['"]?smoke['"]?\s*(?:#.*)?$/m.test(text);
+    const e2eUpload = codecov && /^\s*flags:\s*['"]?e2e['"]?\s*(?:#.*)?$/m.test(text);
+    if (smokeStep !== smokeUpload || e2eStep !== e2eUpload) throw new Error('Unrecognized FalkorDB matrix coverage job');
+    job.smoke = smokeStep;
+    return smokeStep || e2eStep;
+  });
+}
 
 /** A GitHub path filter glob as a regular expression over a repository path. */
 export function globToRegExp(glob) {
@@ -275,11 +341,11 @@ export function failedUploads(uploads) {
  * The flags the expected workflows upload that the commit has no upload of
  * its own for (a carried-forward one is an earlier commit's).
  */
-export function missingFlags(expected, uploads) {
+export function missingFlags(expected, uploads, workflows = COVERAGE_WORKFLOWS) {
   const uploaded = new Set(uploads
     .filter((u) => u.upload_type !== 'carriedforward' && u.state !== 'error')
     .flatMap((u) => u.flags));
-  return expected.flatMap((name) => COVERAGE_WORKFLOWS[name].flags).filter((flag) => !uploaded.has(flag));
+  return expected.flatMap((name) => workflows[name].flags).filter((flag) => !uploaded.has(flag));
 }
 
 /**
@@ -561,32 +627,50 @@ export async function gate({
   // runs at once, so a push of several commits, whose earlier commits the
   // files above leave out, still has a run of each workflow it triggered;
   // and a workflow its files call for is waited for even before it shows.
-  const expected = [...new Set(runs.map((run) => run.name))];
-  const workflows = { ...COVERAGE_WORKFLOWS };
+  const expected = [...new Set(['Build', ...runs.map((run) => run.name)])];
+  const baseTip = async () => {
+    const branch = await again(() => gh(`branches/${encodeURIComponent(pr.base.ref)}`));
+    if (typeof branch?.commit?.sha !== 'string' || !branch.commit.sha) throw new Error('GitHub returned no base branch commit');
+    return branch.commit.sha;
+  };
+  let baseSha = pr ? await baseTip() : sha;
+  const baseDefinitions = new Map();
+  let matrix = false;
+  let baseMatrixSmoke = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
-    let content;
-    try {
-      content = await gh(`contents/${file}?ref=${sha}`);
-    } catch (error) {
-      // A commit without the workflow does not run it; any other failure
-      // stops the gate rather than leave the workflow out.
-      if (error.status === 404) continue;
-      throw error;
-    }
-    const workflow = Buffer.from(content.content, 'base64').toString('utf8');
-    // Only the newly introduced Docker job is conditional. Older commits
-    // keep every existing safeguard without running code from their workflow.
-    if (name === 'Playwright Tests') {
-      const declared = workflow.split(/^      - /m).some((step) =>
-        /^name: (?:Record existing docker smoke tests|Collect docker coverage and exact build artifacts)\s*$/m.test(step)
-        || (step.includes('codecov/codecov-action') && /^ {10}name:\s*['"]?e2e-docker['"]?\s*(?:#.*)?$/m.test(step)));
-      if (!declared) {
-        const jobs = { ...COVERAGE_WORKFLOWS[name].jobs };
-        delete jobs['Run smoke tests against local docker build'];
-        workflows[name] = { ...COVERAGE_WORKFLOWS[name], jobs };
+    const definitions = new Map();
+    for (const ref of new Set([baseSha, sha])) {
+      let content;
+      try {
+        content = await gh(`contents/${file}?ref=${ref}`);
+      } catch (error) {
+        if (error.status === 404 && ref === sha && ref !== baseSha) continue;
+        throw error;
+      }
+      const workflow = Buffer.from(content.content, 'base64').toString('utf8');
+      definitions.set(ref, workflow);
+      if (ref === baseSha) baseDefinitions.set(file, workflow);
+      if (name === 'Playwright Tests') {
+        const coverageJobs = matrixJobs(workflow);
+        if (coverageJobs.length) matrix = true;
+        if (ref === baseSha && coverageJobs.some((job) => job.id === 'smoke-tests' && job.smoke)) baseMatrixSmoke = true;
       }
     }
-    if (!expected.includes(name) && filtersApply(files) && runsFor(pathFilters(workflow, trigger), files)) expected.push(name);
+    // A changed workflow cannot exploit the 300-file limit to hide a base
+    // requirement. Unchanged workflows retain GitHub's existing behavior.
+    // The PR-files API returns at most 3,000 files; beyond that limit a
+    // workflow change may be absent from the returned records.
+    const listed = changes.some((change) => change.filename === file || change.previous_filename === file);
+    const hiddenChange = pr && !listed && changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha);
+    const changed = pr && (listed || hiddenChange);
+    if (hiddenChange && !expected.includes(name)) expected.push(name);
+    if (changed && !definitions.has(sha) && !expected.includes(name)) expected.push(name);
+    for (const [ref, workflow] of definitions) {
+      const filters = pathFilters(workflow, trigger);
+      if (!expected.includes(name) && (!filters.paths && !filters['paths-ignore']
+        || filtersApply(files) || (changed && ref === baseSha))
+        && runsFor(filters, files)) expected.push(name);
+    }
   }
   // A pull request's workflows test it merged into its base: a run made
   // before it last moved to another base measured the old one (a re-run
@@ -628,6 +712,17 @@ export async function gate({
     const { id } = latest.get(name);
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
   }
+  const playwrightRun = latest.get('Playwright Tests');
+  matrix ||= Boolean(playwrightRun && jobs.get(playwrightRun.id).some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name)));
+  // Only the trusted base can authorize carrying smoke forward when its
+  // path-filtered Playwright workflow did not run. Before that migration,
+  // retain the legacy Build smoke requirement even if the head uses a matrix.
+  const matrixRequirements = matrix && (expected.includes('Playwright Tests') || baseMatrixSmoke);
+  const workflows = matrixRequirements ? {
+    ...COVERAGE_WORKFLOWS,
+    Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
+    'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+  } : COVERAGE_WORKFLOWS;
   const failed = unsuccessful(expected, runs, jobs, workflows);
   if (failed.length) {
     console.log(`Did not produce their coverage: ${failed.join(', ')}`);
@@ -674,7 +769,14 @@ export async function gate({
     return false;
   }
 
-  const missing = missingFlags(expected, uploads);
+  if (baseMatrixSmoke && !expected.includes('Playwright Tests')
+    && !currentUploads(uploads).some((upload) => upload.upload_type === 'carriedforward'
+      && upload.state !== 'error' && upload.flags.includes('smoke'))) {
+    for (const context of contexts) await post(context, { state: 'failure', description: 'No carried-forward smoke coverage for the skipped matrix workflow' });
+    return false;
+  }
+
+  const missing = missingFlags(expected, uploads, workflows);
   if (missing.length) {
     console.log(`No upload of ${missing.join(', ')}`);
     for (const context of contexts) await post(context, { state: 'failure', description: `No ${missing.join(', ')} coverage was uploaded for this commit` });
@@ -693,6 +795,23 @@ export async function gate({
   const report = await again(() => codecov(`${base}/report/?sha=${sha}`));
   if (typeof report.totals?.coverage !== 'number') throw new Error('Codecov has no coverage total for the commit');
   if (!Array.isArray(report.files)) throw new Error('Codecov has no report of the commit');
+  const checkBase = async () => {
+    if (!pr) return;
+    const currentPr = await again(() => gh(`pulls/${pr.number}`));
+    if (currentPr.base?.ref !== pr.base.ref) {
+      throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+    }
+    const current = await baseTip();
+    if (current === baseSha) return;
+    for (const [file, previous] of baseDefinitions) {
+      const content = await gh(`contents/${file}?ref=${current}`);
+      if (Buffer.from(content.content, 'base64').toString('utf8') !== previous) {
+        throw new Error('The base branch changed during coverage evaluation; rerun the gate');
+      }
+    }
+    baseSha = current;
+  };
+  await checkBase();
   const project = verdict(report.totals.coverage, target);
   console.log(`${contexts[0]}: ${project.description}`);
   await post(contexts[0], project);
@@ -703,6 +822,18 @@ export async function gate({
     if (head.sha !== sha) {
       console.log(`The pull request moved on to ${head.sha}: its own gate will post`);
       return true;
+    }
+    try {
+      await checkBase();
+    } catch (error) {
+      for (const context of [...contexts].reverse()) {
+        try {
+          await post(context, { state: 'error', description: 'Base requirements could not be rechecked; rerun the gate' });
+        } catch (postError) {
+          console.error(`Could not invalidate ${context}:`, postError);
+        }
+      }
+      throw error;
     }
     // The lines it changes against what the commit's report says of them.
     // (Codecov's comparison endpoint would do this, but it fails on Codecov's
