@@ -5,6 +5,7 @@ import { signOut } from "next-auth/react";
 import { CreateUser, User, type UpdateUserResponse } from "@/app/api/user/model";
 import { deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
 import captureActiveConnection from "@/lib/connection-ownership";
+import useRouter from "@/lib/useAppRouter";
 import {
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
@@ -30,8 +31,9 @@ export default function Users() {
     const [users, setUsers] = useState<User[]>([]);
     const [rows, setRows] = useState<Row[]>([]);
     const { toast } = useToast();
+    const router = useRouter();
     const { setIndicator } = useContext(IndicatorContext);
-    const { activeConnectionId } = useContext(ConnectionContext);
+    const { activeConnectionId, prefixConnectionId } = useContext(ConnectionContext);
 
     useEffect(() => {
         (async () => {
@@ -116,7 +118,7 @@ export default function Users() {
         // The PATCH runs on the connection active now. The drawer can be closed and
         // the connection switched before it answers; signing out then would end the
         // whole session, including the connection the user switched to.
-        const isSameConnection = captureActiveConnection();
+        const isSameConnection = captureActiveConnection(prefixConnectionId);
         const releaseInvalidationDeferral = password ? deferSessionInvalidationSignOut() : undefined;
         let discardDeferredInvalidation = false;
         try {
@@ -157,6 +159,7 @@ export default function Users() {
                         signedOut: "true",
                     });
                     const callbackUrl = `/login?${params}`;
+                    writePasswordChangeLogoutTarget(callbackUrl);
                     try {
                         const signOutResponse = await signOut({ redirect: false, redirectTo: callbackUrl });
                         const signOutTarget = getPasswordChangeSignOutTarget(
@@ -167,15 +170,9 @@ export default function Users() {
                         if (!signOutTarget) {
                             throw new Error("The sign-out endpoint did not confirm the requested redirect");
                         }
-                        window.location.assign(signOutTarget);
+                        router.push("/login?signedOut=true");
                         discardDeferredInvalidation = true;
                     } catch {
-                        writePasswordChangeLogoutTarget(undefined, callbackUrl);
-                        try {
-                            writePasswordChangeLogoutTarget(window.sessionStorage, callbackUrl);
-                        } catch (error) {
-                            console.error("Failed to preserve the password reauthentication redirect:", error);
-                        }
                         toast({
                             title: "Password changed",
                             description: `Your password changed, but automatic sign-out failed. Sign out manually, then sign in with your new password.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,

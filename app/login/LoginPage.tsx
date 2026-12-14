@@ -11,7 +11,7 @@ import { useTheme } from "next-themes";
 import { getTheme } from "@/lib/utils";
 import type { PreconfiguredConnectionInfo } from "@/lib/preconfiguredConnection";
 import type { AclSaveStatus } from "@/app/api/user/model";
-import { consumePasswordChangeNotice, getPasswordChangePersistenceWarning } from "@/lib/password-change-notice";
+import { consumePasswordChangeLogoutTarget, consumePasswordChangeNotice, getPasswordChangePersistenceWarning } from "@/lib/password-change-notice";
 import Spinning from "@/app/components/ui/spinning";
 import Button from "@/app/components/ui/Button";
 import LoginForm, { LoginFormCredentials } from "./LoginForm";
@@ -48,6 +48,7 @@ export default function LoginPage() {
   const [autoConnectRetries, setAutoConnectRetries] = useState(0);
   const [lookupError, setLookupError] = useState("");
   const [passwordChangeNotice, setPasswordChangeNotice] = useState<AclSaveStatus | undefined>();
+  const [passwordChangeParams, setPasswordChangeParams] = useState<URLSearchParams | undefined>();
   const passwordChangeNoticeConsumed = useRef(false);
   const autoConnectAttempt = useRef<Promise<SignInResponse | undefined> | null>(null);
 
@@ -66,14 +67,18 @@ export default function LoginPage() {
   }, []);
 
   useEffect(() => {
+    if (status !== "unauthenticated") return;
     if (passwordChangeNoticeConsumed.current) return;
     passwordChangeNoticeConsumed.current = true;
+    const target = consumePasswordChangeLogoutTarget(window.location.origin);
+    if (!target) return;
+    setPasswordChangeParams(new URL(target, window.location.origin).searchParams);
     try {
       setPasswordChangeNotice(consumePasswordChangeNotice(window.sessionStorage));
     } catch (error) {
       console.error("Failed to read password-change notice:", error);
     }
-  }, []);
+  }, [status]);
 
   useEffect(() => {
     let active = true;
@@ -151,10 +156,10 @@ export default function LoginPage() {
   }, [preconfigured, signedOut, hasConnectionParams, router, status, autoConnectRetries]);
 
   useEffect(() => {
-    const hostParam = searchParams.get("host");
-    const portParam = searchParams.get("port");
-    const usernameParam = searchParams.get("username");
-    const tls = searchParams.get("tls");
+    const hostParam = passwordChangeParams?.get("host") ?? searchParams.get("host");
+    const portParam = passwordChangeParams?.get("port") ?? searchParams.get("port");
+    const usernameParam = passwordChangeParams?.get("username") ?? searchParams.get("username");
+    const tls = passwordChangeParams?.get("tls") ?? searchParams.get("tls");
 
     // Neither source needs decoding: URLSearchParams already decoded the query
     // params, and the preconfigured values are plain strings. Decoding again
@@ -163,7 +168,7 @@ export default function LoginPage() {
     setInitialPort(portParam ?? (preconfigured?.port ? String(preconfigured.port) : ""));
     setInitialUsername(usernameParam ?? preconfigured?.username ?? "");
     setInitialTLS(tls !== null ? tls === "true" : preconfigured?.tls ?? false);
-  }, [searchParams, preconfigured]);
+  }, [searchParams, preconfigured, passwordChangeParams]);
 
   const retryAutoConnect = () => {
     autoConnectAttempt.current = null;

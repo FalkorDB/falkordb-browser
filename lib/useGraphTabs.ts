@@ -174,6 +174,17 @@ export default function useGraphTabs<S>({
         setSettledFor(false);
     }, []);
 
+    const resetSession = useCallback(() => {
+        sessionsRef.current.clear();
+        restoredKeyRef.current = null;
+        restoredStateRef.current = null;
+        initialTabIdRef.current = "";
+        initialShareRef.current = null;
+        const tab = createTab();
+        setState({ tabs: [tab], activeTabId: tab.id });
+        setSettledFor(null);
+    }, []);
+
     const persist = useCallback(() => {
         // Never write before the restore has run: on mount the state is a single
         // blank tab, and saving that would erase the stored strip we are about
@@ -397,7 +408,8 @@ export default function useGraphTabs<S>({
         renameTab,
         closeTab,
         markRan,
+        resetSession,
         activeShareParams,
         restored,
-    }), [tabs, state.activeTabId, limit, selectTab, addTab, renameTab, closeTab, markRan, activeShareParams, restored]);
+    }), [tabs, state.activeTabId, limit, selectTab, addTab, renameTab, closeTab, markRan, resetSession, activeShareParams, restored]);
 }

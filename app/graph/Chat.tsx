@@ -1,4 +1,4 @@
-import { cn, getTheme, Message, getActiveConnectionIdGlobal, toUserFriendlyMessage } from "@/lib/utils";
+import { cn, getTheme, Message, getActiveConnectionIdGlobal, signOutInvalidSession, toUserFriendlyMessage } from "@/lib/utils";
 import { UDF_CHAT_MAX_LIBRARIES, UDF_CHAT_MAX_FUNCTIONS_PER_LIBRARY, UDF_CHAT_MAX_NAME_LENGTH } from "@/app/utils";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import MarkdownIt from "markdown-it";
@@ -319,8 +319,7 @@ export default function Chat({ onClose }: Props) {
             });
 
             if (response.status === 401 && response.headers.get("X-Session-Invalid") === "1") {
-                const { signOut } = await import("next-auth/react");
-                signOut({ callbackUrl: "/login" });
+                signOutInvalidSession();
                 setIndicator("offline");
                 stopLoading(submittedKey);
                 return;

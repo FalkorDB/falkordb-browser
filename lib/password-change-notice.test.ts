@@ -6,7 +6,6 @@ import {
     getPasswordChangeLogoutTarget,
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
-    PASSWORD_CHANGE_LOGOUT_TARGET_KEY,
     PASSWORD_CHANGE_NOTICE_KEY,
     writePasswordChangeLogoutTarget,
     writePasswordChangeNotice,
@@ -99,41 +98,41 @@ test("warns and preserves an unknown notice for malformed API statuses", (t) => 
 });
 
 test("keeps the password reauthentication target for manual logout without allowing external redirects", () => {
-    const storage = new MemoryStorage();
     const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
 
-    writePasswordChangeLogoutTarget(storage, target);
-    assert.equal(storage.getItem(PASSWORD_CHANGE_LOGOUT_TARGET_KEY), target);
-    assert.equal(consumePasswordChangeLogoutTarget(storage, "https://browser.example.test"), target);
-    assert.equal(consumePasswordChangeLogoutTarget(storage, "https://browser.example.test"), undefined);
+    writePasswordChangeLogoutTarget(target);
+    assert.equal(consumePasswordChangeLogoutTarget("https://browser.example.test"), target);
+    assert.equal(consumePasswordChangeLogoutTarget("https://browser.example.test"), undefined);
 
-    writePasswordChangeLogoutTarget(storage, "https://attacker.example.test/login?host=db.example.test");
-    assert.equal(consumePasswordChangeLogoutTarget(storage, "https://browser.example.test"), undefined);
-    writePasswordChangeLogoutTarget(storage, "/settings");
-    assert.equal(consumePasswordChangeLogoutTarget(storage, "https://browser.example.test"), undefined);
-    writePasswordChangeLogoutTarget(storage, "/login");
-    assert.equal(consumePasswordChangeLogoutTarget(storage, "invalid origin"), undefined);
+    writePasswordChangeLogoutTarget("https://attacker.example.test/login?host=db.example.test");
+    assert.equal(consumePasswordChangeLogoutTarget("https://browser.example.test"), undefined);
+    writePasswordChangeLogoutTarget("/settings");
+    assert.equal(consumePasswordChangeLogoutTarget("https://browser.example.test"), undefined);
+    writePasswordChangeLogoutTarget("/login");
+    assert.equal(consumePasswordChangeLogoutTarget("invalid origin"), undefined);
 });
 
 test("reads a valid manual logout target without consuming it", () => {
-  const storage = new MemoryStorage();
   const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
-  writePasswordChangeLogoutTarget(storage, target);
+  writePasswordChangeLogoutTarget(target);
 
-  assert.equal(getPasswordChangeLogoutTarget(storage, "https://browser.example.test"), target);
-  assert.equal(storage.getItem(PASSWORD_CHANGE_LOGOUT_TARGET_KEY), target);
-  consumePasswordChangeLogoutTarget(storage, "https://browser.example.test");
+  assert.equal(getPasswordChangeLogoutTarget("https://browser.example.test"), target);
+  assert.equal(getPasswordChangeLogoutTarget("https://browser.example.test"), target);
+  consumePasswordChangeLogoutTarget("https://browser.example.test");
 });
 
-test("retains a failed storage write in memory until the target is consumed", () => {
+test("does not put the pending reauthentication target in copyable session storage", () => {
+    const storage = new MemoryStorage();
     const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
-    const blockedStorage = {
-        setItem() { throw new Error("storage blocked"); },
-    };
-    const emptyStorage = new MemoryStorage();
-
-    assert.throws(() => writePasswordChangeLogoutTarget(blockedStorage, target), /storage blocked/);
-    assert.equal(getPasswordChangeLogoutTarget(emptyStorage, "https://browser.example.test"), target);
-    assert.equal(consumePasswordChangeLogoutTarget(emptyStorage, "https://browser.example.test"), target);
-    assert.equal(getPasswordChangeLogoutTarget(emptyStorage, "https://browser.example.test"), undefined);
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { sessionStorage: storage } });
+    try {
+        writePasswordChangeLogoutTarget(target);
+        assert.equal(storage.getItem("passwordChangeLogoutTarget"), null);
+        assert.equal(getPasswordChangeLogoutTarget("https://browser.example.test"), target);
+    } finally {
+        consumePasswordChangeLogoutTarget("https://browser.example.test");
+        if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+    }
 });

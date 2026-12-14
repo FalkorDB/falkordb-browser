@@ -3,6 +3,7 @@
 import { useSession } from "next-auth/react";
 import { usePathname, useSearchParams } from "next/navigation";
 import useRouter from "@/lib/useAppRouter";
+import { getPasswordChangeLogoutTarget } from "@/lib/password-change-notice";
 import { useEffect } from "react";
 
 export default function LoginVerification({ children }: { children: React.ReactNode }) {
@@ -15,6 +16,16 @@ export default function LoginVerification({ children }: { children: React.ReactN
     useEffect(() => {
         // Skip authentication redirects for /docs routes
         if (url.startsWith('/docs')) return;
+
+        if (status === "unauthenticated") {
+            const target = getPasswordChangeLogoutTarget(window.location.origin);
+            if (target) {
+                if (url !== "/login") {
+                    router.push("/login?signedOut=true");
+                    return;
+                }
+            }
+        }
 
         const hostParam = searchParams.get("host");
         const portParam = searchParams.get("port");

@@ -14,7 +14,7 @@ import useRouter from "@/lib/useAppRouter";
 import { useToast } from "@/components/ui/use-toast";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import useIsMobile from "@/lib/useIsMobile";
-import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, HistoryQuery, prepareArg, securedFetch } from "@/lib/utils";
+import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, HistoryQuery, prepareArg, securedFetch, signOutInvalidSession } from "@/lib/utils";
 import { BUILTIN_FUNCTIONS, CYPHER_KEYWORDS, FALLBACK_PROCEDURE_NAMES, udfFunctionNames } from "@/lib/cypherLang";
 import { codeActionEditsForMarkers, analyzeSchemaWarnings, type EditorDiagnostic } from "@/lib/cypherDiagnostics";
 import { extractVariableCandidates } from "@/lib/cypherSuggestions";
@@ -334,8 +334,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             if (!isCurrent()) return;
 
             if (response.status === 401 && response.headers.get("X-Session-Invalid") === "1") {
-                const { signOut } = await import("next-auth/react");
-                await signOut({ callbackUrl: "/login" });
+                signOutInvalidSession();
                 setIndicator("offline");
                 setOptimizationResult({ status: "idle" });
                 setOptimizationOpen(false);

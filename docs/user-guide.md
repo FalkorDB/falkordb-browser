@@ -2,6 +2,15 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Changing your own password
+
+After a successful password change and sign-out, the editing tab shows the login
+with the connection details prefilled once. Reloading the login page returns to the
+normal login; other tabs do not receive the prefill. If automatic sign-out fails,
+sign out manually. Reloading before that sign-out loses the pending prefill.
+Signing out clears live graph results and tab snapshots; saved tabs remain
+available when you sign back in to the same connection.
+
 ## Automatic query limiting
 
 When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query

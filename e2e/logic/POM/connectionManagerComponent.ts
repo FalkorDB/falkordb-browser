@@ -159,6 +159,10 @@ export default class ConnectionManagerComponent extends BasePage {
             new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "POST");
     }
 
+    async reloadOnDomContentLoaded(): Promise<void> {
+        await this.page.reload({ waitUntil: "domcontentloaded" });
+    }
+
     waitForAddConnectionResponse(): Promise<Response> {
         return this.page.waitForResponse(response =>
             new URL(response.url()).pathname === "/api/connections" && response.request().method() === "POST");
