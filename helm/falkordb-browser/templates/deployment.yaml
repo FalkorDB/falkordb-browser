@@ -4,6 +4,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "falkordb-browser.fullname" . }}
+  namespace: {{ include "falkordb-browser.namespace" . | quote }}
   labels:
     {{- include "falkordb-browser.labels" . | nindent 4 }}
 spec:

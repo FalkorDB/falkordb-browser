@@ -17,6 +17,10 @@ global:
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
+# Override the namespace of the chart's resources. Defaults to the release
+# namespace. Useful when the chart is a subchart of a release that lives in a
+# different namespace. The namespace must already exist.
+namespaceOverride: ""
 
 encryption:
   # Server-side encryption key for stored credentials and tokens.
