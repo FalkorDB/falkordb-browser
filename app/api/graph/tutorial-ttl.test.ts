@@ -69,6 +69,16 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
     }
   });
 
+  it("detects a persistent key that is not a graph even when PTTL is -1", async () => {
+    for (const message of [
+      "WRONGTYPE Operation against a key holding the wrong kind of value",
+      "Existing key has wrong Redis type",
+    ]) {
+      const wrongType = () => { throw new ErrorReply(message); };
+      assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: -1, roQuery: wrongType }), "tutorial-social-demo-a1"), "not-graph");
+    }
+  });
+
   it("reports a graph that expired between the two reads as missing", async () => {
     const emptyKey = () => { throw new ErrorReply("ERR Invalid graph operation on empty key"); };
     assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: emptyKey }), "tutorial-social-demo-a1"), "missing");

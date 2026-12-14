@@ -603,6 +603,16 @@ test("PATCH never renames a detected non-graph key", async () => {
     }
 });
 
+test("PATCH never renames a persistent tutorial-named non-graph key", async () => {
+    for (const message of ["WRONGTYPE Operation against a key holding the wrong kind of value", "Existing key has wrong Redis type"]) {
+        const state = harness({ pttlResult: -1, graphError: new ErrorReply(message) });
+        const response = await PATCH(patchRequest("my-copy", { sourceName: "tutorial-social-demo-1a2b" }), routeParams("my-copy"));
+        assert.equal(response.status, 400);
+        assert.deepEqual(await response.json(), { message: "Source key is not a graph" });
+        assert.deepEqual(state.renameCalls, []);
+    }
+});
+
 test("PATCH still renames a demo graph without an expiry, a demo graph to a demo name, and any other graph without asking about expiry", async () => {
     const withoutExpiry = harness({ pttlResult: -1 });
     assert.equal((await PATCH(patchRequest("my-copy", { sourceName: "tutorial-social-demo-1a2b" }), routeParams("my-copy"))).status, 200);

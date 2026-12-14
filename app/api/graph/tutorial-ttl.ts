@@ -40,7 +40,6 @@ export async function tutorialDemoGraphExpiry(client: ExpiryClient, graphId: str
   if (!isTutorialDemoGraphName(graphId)) return "persistent";
   const ttl = Number(await (await client.connection).pTTL(graphId));
   if (ttl === -2) return "missing";
-  if (ttl === -1) return "persistent";
   // PTTL is 0 for the last millisecond, so only -1 means persistent. TYPE is not in the Read-Write ACL,
   // so a graph query distinguishes a graph from another key. FalkorDB 4.x and 6.x
   // report different wrong-type errors; an expired graph answers with an empty key.
@@ -51,5 +50,5 @@ export async function tutorialDemoGraphExpiry(client: ExpiryClient, graphId: str
     if (error instanceof ErrorReply && /empty key/.test(error.message)) return "missing";
     throw error;
   }
-  return "expiring";
+  return ttl === -1 ? "persistent" : "expiring";
 }
