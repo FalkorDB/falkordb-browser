@@ -28,7 +28,7 @@ be overridden with namespaceOverride (for example when the chart is a subchart
 of a release that lives in another namespace).
 */}}
 {{- define "falkordb-browser.namespace" -}}
-{{- default .Release.Namespace .Values.namespaceOverride | trunc 63 | trimSuffix "-" }}
+{{- default .Release.Namespace .Values.namespaceOverride | toString | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/*
