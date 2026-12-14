@@ -82,6 +82,17 @@ describe("computeEditorDiagnostics — syntax errors", () => {
     assert.equal(diagnostic.endColumn, query.indexOf("MATCH") + "MATCH".length + 1);
   });
 
+  it("falls back to editor-query context when the error does not describe the executed query", () => {
+    const query = "RETURN 1 + )";
+    const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;
+    const raw = `Invalid input RParen, errCtx: ${query}, pos ${query.indexOf(")")}`;
+
+    const diagnostic = computeEditorDiagnostics(query, raw, executedQuery).diagnostics[0];
+
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startColumn, query.indexOf(")") + 1);
+  });
+
   it("maps syntax errors when UNION wrapping inserts an import before a branch", () => {
     const query = "RETURN 1 AS x UNION\nWITH 2 AS x RETURN x";
     const executedQuery = "CALL { RETURN 1 AS x UNION\nWITH * WITH 2 AS x RETURN x\n} RETURN * LIMIT 300";
@@ -126,6 +137,11 @@ describe("computeEditorDiagnostics — syntax errors", () => {
 
     const unrelated = "Invalid input 'MATCH': expected a clause, errCtx: MATCH (n), pos 0";
     assert.deepEqual(computeEditorDiagnostics("RETURN 1", unrelated, "MATCH (n)").diagnostics, []);
+
+    const sourceWithTerminator = "RETURN 1;";
+    const withoutTerminator = "CALL { RETURN 1\n} RETURN * LIMIT 300";
+    const endError = `Invalid input EOF, errCtx: ${withoutTerminator.replace(/\n/g, " ")}, pos ${withoutTerminator.length}`;
+    assert.deepEqual(computeEditorDiagnostics(sourceWithTerminator, endError, withoutTerminator).diagnostics, []);
   });
 
   it("underlines the word at the reported column", () => {
