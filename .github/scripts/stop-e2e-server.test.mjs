@@ -63,6 +63,29 @@ test('reports a missing or invalid PID file', async () => {
   }
 });
 
+for (const code of ['ESRCH', 'EPERM']) {
+  test(`handles ${code} when signalling the server`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'e2e-server-'));
+    try {
+      const pidFile = join(dir, 'server.pid');
+      const preload = join(dir, 'preload.mjs');
+      await writeFile(pidFile, '12345');
+      await writeFile(preload, `
+        process.kill = () => {
+          const error = new Error('injected ${code}');
+          error.code = '${code}';
+          throw error;
+        };
+      `);
+      const command = execFileAsync(process.execPath, ['--import', preload, script, pidFile]);
+      if (code === 'ESRCH') await command;
+      else await assert.rejects(command, /injected EPERM/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const state of ['Z', 'S']) {
   test(`handles ${state === 'Z' ? 'a zombie process' : 'a server exceeding the deadline'}`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'e2e-server-'));

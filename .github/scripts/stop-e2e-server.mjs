@@ -7,7 +7,12 @@ const value = (await readFile(pidFile, 'utf8')).trim();
 if (!/^[1-9]\d*$/.test(value) || Number(value) <= 1) throw new Error('Invalid test server PID');
 const pid = Number(value);
 
-process.kill(pid, 'SIGTERM');
+try {
+  process.kill(pid, 'SIGTERM');
+} catch (error) {
+  if (error.code === 'ESRCH') process.exit(0);
+  throw error;
+}
 const deadline = Date.now() + 60_000;
 while (true) {
   let stat;
