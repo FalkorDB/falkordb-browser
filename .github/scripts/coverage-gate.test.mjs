@@ -1,14 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  BUDGET_MS, COVERAGE_WORKFLOWS, changedLines, codecovSettled, failedUploads, followPages, gate, globToRegExp, postFailure, retry, statusPoster,
+  BUDGET_MS, COVERAGE_WORKFLOWS, MATRIX_PLAYWRIGHT, changedLines, codecovSettled, failedUploads, followPages, gate, globToRegExp, postFailure, retry, statusPoster,
   transient, missingFlags, missingUploads, absentFlags, movedSince, notStarted, patchTotals, patchVerdict, pathFilters, runsFor, runsOf, unsuccessful,
   verdict, waitingFor,
 } from './coverage-gate.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const CURRENT_WORKFLOWS = {
+  ...COVERAGE_WORKFLOWS,
+  Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
+  'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+};
+
+const LEGACY_PLAYWRIGHT = `name: Playwright Tests
+on:
+  push:
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE.txt'
+      - 'helm/**'
+      - '.github/workflows/helm-chart.yml'
+      - '.github/dependabot.yml'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE.txt'
+      - 'helm/**'
+      - '.github/workflows/helm-chart.yml'
+      - '.github/dependabot.yml'
+jobs:
+  legacy:
+    name: Run stateless tests
+`;
+const legacyWorkflow = (file) => file.endsWith('/playwright.yml')
+  ? LEGACY_PLAYWRIGHT : readFileSync(`${ROOT}${file}`, 'utf8');
 
 // A job as GitHub lists it, it and its steps each ending in `conclusion`.
 const job = (name, steps, conclusion = 'success') => ({ name, conclusion, steps: steps.map((step) => ({ name: step, conclusion })) });
@@ -72,10 +101,10 @@ test('expects the coverage workflows their own path filters run', () => {
   const expected = (event, files) => Object.entries(COVERAGE_WORKFLOWS)
     .filter(([, { file }]) => runsFor(pathFilters(readFileSync(`${ROOT}${file}`, 'utf8'), event), files))
     .map(([name]) => name);
-  assert.deepEqual(expected('pull_request', ['README.md']), ['Build']);
+  assert.deepEqual(expected('pull_request', ['README.md']), ['Build', 'Playwright Tests']);
   assert.deepEqual(expected('pull_request', ['app/graph/page.tsx']), ['Build', 'Playwright Tests', 'Desktop app']);
   assert.deepEqual(expected('pull_request', ['mobile/capacitor.config.ts']), ['Build', 'Playwright Tests', 'Mobile app']);
-  assert.deepEqual(expected('push', ['helm/values.yaml']), ['Build']);
+  assert.deepEqual(expected('push', ['helm/values.yaml']), ['Build', 'Playwright Tests']);
 });
 
 test('waits for an expected workflow until its latest run has completed', () => {
@@ -199,6 +228,35 @@ function jobBlocks(workflow) {
   return blocks;
 }
 
+test('one server matrix result fails for any unsuccessful server-backed job', () => {
+  const workflow = readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8');
+  const blocks = jobBlocks(workflow);
+  const jobs = ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests'];
+  const result = blocks.find((block) => block.id === 'server-matrix-result');
+  assert.ok(result);
+  assert.match(result.text, /^    name: server-matrix result$/m);
+  assert.match(result.text, /^    if: \$\{\{ always\(\) \}\}$/m);
+  const needs = /^    needs:\n((?:      - [\w-]+\n)+)/m.exec(result.text)?.[1];
+  assert.ok(needs);
+  assert.deepEqual([...needs.matchAll(/^      - ([\w-]+)$/gm)].map((match) => match[1]), jobs);
+  for (const id of jobs) {
+    assert.ok(blocks.some((block) => block.id === id), `missing job ${id}`);
+  }
+  const script = /^        run: \|\n((?:          .*\n)+)/m.exec(result.text)?.[1];
+  assert.ok(script);
+  const evaluate = (failedJob, conclusion) => {
+    const command = script.replace(/\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}/g,
+      (_, id) => id === failedJob ? conclusion : 'success');
+    return spawnSync('bash', ['-e', '-c', command], { encoding: 'utf8' }).status;
+  };
+  assert.equal(evaluate(null, null), 0);
+  for (const id of jobs) {
+    for (const conclusion of ['failure', 'cancelled', 'skipped']) {
+      assert.notEqual(evaluate(id, conclusion), 0, `${id}: ${conclusion}`);
+    }
+  }
+});
+
 /** A `name:` with `${{ ... }}` expressions as a pattern of the names GitHub makes of it. */
 const namePattern = (name) => new RegExp(`^${name.trim().replace(/^['"]|['"]$/g, '').split(/\$\{\{[^}]*\}\}/)
   .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+')}$`);
@@ -228,7 +286,7 @@ const uploadStepName = (step) => (/^ {10}name: (.+)$/m.exec(step) ?? /^ {10}flag
  */
 function uncheckedUploads(file, workflow) {
   const workflowName = /^name: (.+)$/m.exec(workflow)?.[1].trim();
-  const configured = Object.values(COVERAGE_WORKFLOWS).find((w) => w.file === file);
+  const configured = Object.values(CURRENT_WORKFLOWS).find((w) => w.file === file);
   const blocks = jobBlocks(workflow);
   const unchecked = [];
   // Every use of the action is in a step of a job the parsing found: fail closed on a layout it does not read.
@@ -238,7 +296,7 @@ function uncheckedUploads(file, workflow) {
   for (const block of blocks) {
     for (const step of uploadSteps(block)) {
       const upload = uploadStepName(step);
-      if (!configured || COVERAGE_WORKFLOWS[workflowName] !== configured) {
+      if (!configured || CURRENT_WORKFLOWS[workflowName] !== configured) {
         unchecked.push(`${file}: ${block.id} uploads ${upload} from workflow ${workflowName}, not in COVERAGE_WORKFLOWS`);
         continue;
       }
@@ -251,7 +309,7 @@ function uncheckedUploads(file, workflow) {
 }
 
 test('names only coverage jobs, steps and uploads the workflow files have', () => {
-  for (const [workflowName, { file, flags, jobs }] of Object.entries(COVERAGE_WORKFLOWS)) {
+  for (const [workflowName, { file, flags, jobs }] of Object.entries(CURRENT_WORKFLOWS)) {
     const workflow = readFileSync(`${ROOT}${file}`, 'utf8');
     assert.equal(/^name: (.+)$/m.exec(workflow)[1].trim(), workflowName);
     const blocks = jobBlocks(workflow);
@@ -268,7 +326,7 @@ test('names only coverage jobs, steps and uploads the workflow files have', () =
     }
   }
   // The matrices the job names count on.
-  assert.match(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8'), /shard: \[1, 2, 3, 4, 5, 6\]/);
+  assertMatrixDimensions(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8'));
   assert.match(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'), /os: \[ubuntu-latest,/);
 });
 
@@ -381,7 +439,7 @@ function world({
   renamedFrom = {}, branchResponse, prBase = 'staging',
   // A run's jobs: by default its coverage jobs, each ending as the run did.
   jobsOf = (r) => coverageJobs(r.name, r.conclusion),
-  workflowOf = (file) => readFileSync(`${ROOT}${file}`, 'utf8'),
+  workflowOf = (file) => legacyWorkflow(file),
 } = {}) {
   const posted = [];
   const sleeps = [];
@@ -582,7 +640,7 @@ const matrixWorld = (options = {}) => world({
   uploads: [MATRIX_UPLOADS],
   workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
     ? MATRIX_WORKFLOW
-    : readFileSync(`${ROOT}${file}`, 'utf8'),
+    : legacyWorkflow(file),
   jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
     : r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name),
   ...options,
@@ -596,6 +654,19 @@ test('matrix fixture check rejects missing matrix dimensions', () => {
     assert.throws(() => assertMatrixDimensions(mutated), undefined, id);
   }
   assert.throws(() => assertMatrixDimensions(MATRIX_WORKFLOW.replace('        shard: [1, 2, 3, 4, 5, 6]\n', '')));
+});
+
+test('gate: the actual matrix workflow selects all versioned coverage requirements', async () => {
+  const workflowOf = (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
+    ? readFileSync(`${ROOT}${file}`, 'utf8') : legacyWorkflow(file);
+  assert.equal(await gate(matrixWorld({ workflowOf }).args), true);
+  const missing = matrixWorld({
+    workflowOf,
+    jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+      : r.name === 'Playwright Tests' ? MATRIX_JOBS.filter((j) => j.name !== 'Smoke tests (FalkorDB 6.x)') : coverageJobs(r.name),
+  });
+  assert.equal(await gate(missing.args), false);
+  assert.match(missing.posted[0], /Smoke tests \(FalkorDB 6\.x\)/);
 });
 
 test('gate: matrix requires every 4.x and 6.x coverage job and upload', async () => {
@@ -618,7 +689,7 @@ test('gate: PR workflow filters cannot suppress base-required coverage', async (
     runs: [run('Build'), run('Desktop app')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
       ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
+      : legacyWorkflow(file),
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Playwright Tests never ran/);
@@ -627,7 +698,7 @@ test('gate: PR workflow filters cannot suppress base-required coverage', async (
     runs: [run('Build')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
       ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
+      : legacyWorkflow(file),
   });
   assert.equal(await gate(big.args), false);
   assert.match(big.posted[0], /Playwright Tests never ran/);
@@ -636,7 +707,7 @@ test('gate: PR workflow filters cannot suppress base-required coverage', async (
 test('gate: matrix jobs cannot be downgraded by editing the PR workflow', async () => {
   const missing = matrixWorld({
     workflowOf: (file, ref) => ref === 'base-sha' && file.endsWith('/playwright.yml')
-      ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? MATRIX_WORKFLOW : legacyWorkflow(file),
     jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
       : r.name === 'Playwright Tests' ? MATRIX_JOBS.filter((j) => j.name !== 'Run TLS tests (FalkorDB 6.x)') : coverageJobs(r.name),
   });
@@ -647,7 +718,7 @@ test('gate: matrix jobs cannot be downgraded by editing the PR workflow', async 
 test('gate: a matrix base cannot be downgraded to legacy jobs', async () => {
   const missing = world({
     runs: ALL_DONE,
-    workflowOf: (file, ref) => ref === 'base-sha' && file.endsWith('/playwright.yml') ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file, ref) => ref === 'base-sha' && file.endsWith('/playwright.yml') ? MATRIX_WORKFLOW : legacyWorkflow(file),
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
@@ -658,7 +729,7 @@ test('gate: the current base tip prevents stale PR metadata from downgrading mat
     baseTip: 'new-base-sha',
     runs: ALL_DONE,
     workflowOf: (file, ref) => ref === 'new-base-sha' && file.endsWith('/playwright.yml')
-      ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? MATRIX_WORKFLOW : legacyWorkflow(file),
   });
   assert.equal(await gate(stale.args), false);
   assert.match(stale.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
@@ -676,7 +747,7 @@ test('gate: a missing trusted base workflow fails closed', async () => {
       if (ref === 'base-sha' && file.endsWith('/playwright.yml')) {
         throw Object.assign(new Error('base workflow not found'), { status: 404 });
       }
-      return readFileSync(`${ROOT}${file}`, 'utf8');
+      return legacyWorkflow(file);
     },
   });
   await assert.rejects(gate(missing.args), /base workflow not found/);
@@ -685,7 +756,7 @@ test('gate: a missing trusted base workflow fails closed', async () => {
 test('gate: relevant workflow changes during evaluation do not produce a success', async () => {
   const advancing = world({
     runs: ALL_DONE, baseTip: ['base-sha', 'new-base-sha'],
-    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'new-base-sha' ? '\n# changed' : ''),
+    workflowOf: (file, ref) => legacyWorkflow(file) + (ref === 'new-base-sha' ? '\n# changed' : ''),
   });
   await assert.rejects(gate(advancing.args), /base branch changed/);
   assert.ok(advancing.posted.every((status) => !status.includes('success:')));
@@ -717,7 +788,7 @@ test('gate: PR retargeting invalidates statuses before and after project publica
 test('gate: a workflow change after project status invalidates both statuses', async () => {
   const advancing = world({
     runs: ALL_DONE, baseTip: ['base-sha', 'base-sha', 'new-base-sha'],
-    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'new-base-sha' ? '\n# changed' : ''),
+    workflowOf: (file, ref) => legacyWorkflow(file) + (ref === 'new-base-sha' ? '\n# changed' : ''),
   });
   await assert.rejects(gate(advancing.args), /base branch changed/);
   assert.match(advancing.posted.at(-1), /coverage\/project (error|failure):/);
@@ -728,7 +799,7 @@ test('gate: a workflow change after project status invalidates both statuses', a
 test('gate: failure to invalidate patch does not prevent project invalidation', async () => {
   const advancing = world({
     runs: ALL_DONE, baseTip: ['base-sha', 'base-sha', 'new-base-sha'],
-    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'new-base-sha' ? '\n# changed' : ''),
+    workflowOf: (file, ref) => legacyWorkflow(file) + (ref === 'new-base-sha' ? '\n# changed' : ''),
   });
   const post = advancing.args.post;
   advancing.args.post = async (context, status) => {
@@ -760,7 +831,7 @@ test('gate: base-only workflow changes do not override the 300-file trigger limi
   const legacy = world({
     files: [...Array.from({ length: 300 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx'],
     runs: [run('Build')],
-    workflowOf: (file, ref) => readFileSync(`${ROOT}${file}`, 'utf8') + (ref === 'base-sha' ? '\n# base-only change' : ''),
+    workflowOf: (file, ref) => legacyWorkflow(file) + (ref === 'base-sha' ? '\n# base-only change' : ''),
     uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
   });
   assert.equal(await gate(legacy.args), true);
@@ -774,7 +845,7 @@ test('gate: renaming a base workflow cannot bypass the 300-file safeguard', asyn
     runs: [run('Build')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
       ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
+      : legacyWorkflow(file),
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Playwright Tests never ran/);
@@ -786,7 +857,7 @@ test('gate: the PR-files API cap cannot hide a workflow change', async () => {
     runs: [run('Build')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
       ? 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**"\njobs:\n'
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
+      : legacyWorkflow(file),
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Playwright Tests never ran/);
@@ -798,7 +869,7 @@ test('gate: an omitted workflow change at the PR-files cap cannot evade ignored 
     files: Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`),
     runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
-      ? filtered + (ref === SHA ? '# changed\n' : '') : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? filtered + (ref === SHA ? '# changed\n' : '') : legacyWorkflow(file),
     uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
   });
   assert.equal(await gate(missing.args), false);
@@ -814,7 +885,7 @@ test('gate: a deleted workflow cannot hide beyond the PR-files API cap', async (
         if (ref === SHA) throw Object.assign(new Error('head workflow not found'), { status: 404 });
         return 'name: Playwright Tests\non:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\njobs:\n';
       }
-      return readFileSync(`${ROOT}${file}`, 'utf8');
+      return legacyWorkflow(file);
     },
   });
   assert.equal(await gate(missing.args), false);
@@ -826,7 +897,7 @@ test('gate: trusted matrix smoke remains recognized with valid alternate indenta
   const reindented = filtered.replace(/^( +)/gm, (spaces) => spaces + spaces);
   const skipped = world({
     files: ['README.md'], runs: [run('Build')],
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? reindented : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? reindented : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -839,7 +910,7 @@ test('gate: a nested name cannot make a legacy job a matrix job', async () => {
       runs: ALL_DONE,
       workflowOf: (file) => file.endsWith('/playwright.yml')
         ? `name: Playwright Tests\non:\n  pull_request:\njobs:\n  other:\n    ${key}:\n      name: \${{ matrix.falkordb }}\n    name: Legacy job\n`
-        : readFileSync(`${ROOT}${file}`, 'utf8'),
+        : legacyWorkflow(file),
     });
     assert.equal(await gate(legacy.args), true, key);
   }
@@ -853,7 +924,7 @@ test('gate: unrelated FalkorDB matrix jobs do not change legacy coverage require
   ]) {
     const legacy = world({
       runs: ALL_DONE,
-      workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8')
+      workflowOf: (file) => legacyWorkflow(file)
         + (file.endsWith(`/${target}`) ? `\n  diagnostics:\n    name: ${name}\n` : ''),
     });
     assert.equal(await gate(legacy.args), true, `${target}: ${name}`);
@@ -863,7 +934,7 @@ test('gate: unrelated FalkorDB matrix jobs do not change legacy coverage require
 test('gate: a matching name without matrix coverage remains legacy', async () => {
   const legacy = world({
     runs: ALL_DONE,
-    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8')
+    workflowOf: (file) => legacyWorkflow(file)
       + (file.endsWith('/playwright.yml')
         ? '\n  diagnostics:\n    name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)\n' : ''),
   });
@@ -873,7 +944,7 @@ test('gate: a matching name without matrix coverage remains legacy', async () =>
 test('gate: an unrelated matrix job with a Codecov upload remains legacy', async () => {
   const legacy = world({
     runs: ALL_DONE,
-    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8') + (file.endsWith('/playwright.yml') ? `
+    workflowOf: (file) => legacyWorkflow(file) + (file.endsWith('/playwright.yml') ? `
   diagnostics:
     name: Smoke tests (FalkorDB \${{ matrix.falkordb }}.x)
     strategy:
@@ -899,7 +970,7 @@ test('gate: incomplete matrix coverage shapes fail closed', async () => {
     const incomplete = world({
       runs: ALL_DONE,
       workflowOf: (file) => file.endsWith('/playwright.yml')
-        ? MATRIX_WORKFLOW.replace(remove, replace) : readFileSync(`${ROOT}${file}`, 'utf8'),
+        ? MATRIX_WORKFLOW.replace(remove, replace) : legacyWorkflow(file),
     });
     await assert.rejects(gate(incomplete.args), /Unrecognized FalkorDB matrix coverage job/);
   }
@@ -915,7 +986,7 @@ test('gate: alternate matrix names cannot downgrade coverage to legacy', async (
     .replaceAll('name: Run smoke tests against local docker build (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Matrix docker');
   const missing = world({
     runs: ALL_DONE,
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? alternate : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? alternate : legacyWorkflow(file),
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
@@ -924,7 +995,7 @@ test('gate: alternate matrix names cannot downgrade coverage to legacy', async (
 test('gate: a comment mentioning the matrix does not change legacy requirements', async () => {
   const legacy = world({
     runs: ALL_DONE,
-    workflowOf: (file) => `${readFileSync(`${ROOT}${file}`, 'utf8')}\n# Future: matrix.falkordb\n`,
+    workflowOf: (file) => `${legacyWorkflow(file)}\n# Future: matrix.falkordb\n`,
   });
   assert.equal(await gate(legacy.args), true);
 });
@@ -932,7 +1003,7 @@ test('gate: a comment mentioning the matrix does not change legacy requirements'
 test('gate: an inline comment mentioning matrix does not change legacy requirements', async () => {
   const legacy = world({
     runs: ALL_DONE,
-    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8')
+    workflowOf: (file) => legacyWorkflow(file)
       .replace(/^name: (.*)$/m, 'name: $1 # matrix.falkordb')
       .replace(/^    name: (.+)$/m, '    name: "$1 # ordinary text" # ${{ matrix.falkordb }}'),
   });
@@ -944,7 +1015,7 @@ test('gate: quoted hashes do not mask genuine matrix job names', async () => {
     runs: ALL_DONE,
     workflowOf: (file) => file.endsWith('/playwright.yml')
       ? MATRIX_WORKFLOW.replace('name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: "Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)" # quoted # comment')
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
+      : legacyWorkflow(file),
     jobsOf: (r) => r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name, r.conclusion),
     uploads: [MATRIX_UPLOADS],
   });
@@ -956,7 +1027,7 @@ test('gate: matrix e2e jobs require matrix coverage even if smoke is removed', a
     runs: ALL_DONE,
     workflowOf: (file) => file.endsWith('/playwright.yml')
       ? MATRIX_WORKFLOW.replace('name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)', 'name: Legacy smoke')
-      : readFileSync(`${ROOT}${file}`, 'utf8'),
+      : legacyWorkflow(file),
   });
   assert.equal(await gate(missing.args), false);
   assert.match(missing.posted[0], /Smoke tests \(FalkorDB 4\.x\)/);
@@ -967,7 +1038,7 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   const skipped = world({
     files: ['README.md'],
     runs: [run('Build')],
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -975,7 +1046,7 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   const noSmoke = world({
     files: ['README.md'],
     runs: [run('Build')],
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -984,7 +1055,7 @@ test('gate: a trusted path-filtered matrix may carry smoke on a skipped workflow
   const unrelatedSmoke = world({
     files: ['README.md'],
     runs: [run('Build')],
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), fresh('unrelated', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -1000,7 +1071,7 @@ test('gate: an e2e job named smoke-tests cannot authorize carried smoke', async 
     .replace('flags: smoke', 'flags: e2e');
   const skipped = world({
     files: ['README.md'], runs: [run('Build')],
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? filtered : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -1014,7 +1085,7 @@ test('gate: a changed trusted matrix workflow may be skipped when its paths are 
   const skipped = world({
     files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
-      ? filtered + (ref === SHA ? '\n# changed' : '') : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? filtered + (ref === SHA ? '\n# changed' : '') : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -1025,7 +1096,7 @@ test('gate: a changed trusted matrix workflow may be skipped when its paths are 
 test('gate: an unfiltered trusted matrix workflow remains required above 300 files', async () => {
   const missing = world({
     files: Array.from({ length: 301 }, (_, i) => `docs/${i}.md`), runs: [run('Build')],
-    workflowOf: (file) => file.endsWith('/playwright.yml') ? MATRIX_WORKFLOW : readFileSync(`${ROOT}${file}`, 'utf8'),
+    workflowOf: (file) => file.endsWith('/playwright.yml') ? MATRIX_WORKFLOW : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -1040,7 +1111,7 @@ test('gate: a changed workflow matching trusted filters cannot downgrade matrix 
   const downgraded = world({
     files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
-      ? (ref === SHA ? filteredLegacy : filteredMatrix) : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? (ref === SHA ? filteredLegacy : filteredMatrix) : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -1054,7 +1125,7 @@ test('gate: a changed matrix workflow matching trusted filters requires matrix j
   const changed = world({
     files: ['README.md', '.github/workflows/playwright.yml'], runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
-      ? filtered + (ref === SHA ? '\n# changed' : '') : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? filtered + (ref === SHA ? '\n# changed' : '') : legacyWorkflow(file),
   });
   assert.equal(await gate(changed.args), false);
   assert.match(changed.posted[0], /Playwright Tests never ran/);
@@ -1066,7 +1137,7 @@ test('gate: a PR cannot move smoke to a skipped matrix workflow', async () => {
     files: ['README.md'],
     runs: [run('Build')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
-      ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? filtered : legacyWorkflow(file),
     jobsOf: () => [job('build', ['Run unit tests with coverage', 'Build the unit coverage report'])],
     uploads: [[fresh('unit', ['unit']), carried('smoke'), carried('e2e'), carried('desktop'), MOBILE]],
   });
@@ -1076,7 +1147,7 @@ test('gate: a PR cannot move smoke to a skipped matrix workflow', async () => {
     files: ['README.md'],
     runs: [run('Build')],
     workflowOf: (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
-      ? filtered : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? filtered : legacyWorkflow(file),
     uploads: [[fresh('unit', ['unit']), fresh('smoke', ['smoke']), carried('e2e'), carried('desktop'), MOBILE]],
   });
   assert.equal(await gate(legacySmoke.args), true);
@@ -1088,7 +1159,7 @@ test('gate: a PR cannot filter out a matrix required by the trusted base', async
     files: ['README.md'],
     runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
-      ? (ref === SHA ? filtered : MATRIX_WORKFLOW) : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? (ref === SHA ? filtered : MATRIX_WORKFLOW) : legacyWorkflow(file),
   });
   assert.equal(await gate(skipped.args), false);
   assert.match(skipped.posted[0], /Playwright Tests never ran/);
@@ -1096,7 +1167,7 @@ test('gate: a PR cannot filter out a matrix required by the trusted base', async
     files: [...Array.from({ length: 299 }, (_, i) => `docs/${i}.md`), 'app/graph/page.tsx', '.github/workflows/playwright.yml'],
     runs: [run('Build')],
     workflowOf: (file, ref) => file.endsWith('/playwright.yml')
-      ? (ref === SHA ? filtered.replace('"**/*.md"', '"**"') : MATRIX_WORKFLOW) : readFileSync(`${ROOT}${file}`, 'utf8'),
+      ? (ref === SHA ? filtered.replace('"**/*.md"', '"**"') : MATRIX_WORKFLOW) : legacyWorkflow(file),
   });
   assert.equal(await gate(big.args), false);
   assert.match(big.posted[0], /Playwright Tests never ran/);
@@ -1120,7 +1191,7 @@ test('gate: deleting required workflow files cannot suppress their checks', asyn
       runs: file === 'nextjs.yml' ? [run('Playwright Tests'), run('Desktop app')] : [run('Build'), run('Desktop app')],
       workflowOf: (path, ref) => {
         if (ref === SHA && path.endsWith(`/${file}`)) throw Object.assign(new Error('not found'), { status: 404 });
-        return readFileSync(`${ROOT}${path}`, 'utf8');
+        return legacyWorkflow(path);
       },
     });
     assert.equal(await gate(missing.args), false);
@@ -1229,7 +1300,7 @@ test('gate: removing Docker collection cannot disable its coverage requirement',
   const legacy = world({
     runs: ALL_DONE,
     uploads: [FRESH.filter((u) => u.name !== 'e2e-docker')],
-    workflowOf: (file) => readFileSync(`${ROOT}${file}`, 'utf8').replace(
+    workflowOf: (file) => legacyWorkflow(file).replace(
       /^      # Keep the shipped-image smoke check above\.[\s\S]*?(?=      - name: Collect container logs)/m, '',
     ),
     jobsOf: (r) => coverageJobs(r.name).map((j) => j.name === 'Run smoke tests against local docker build'

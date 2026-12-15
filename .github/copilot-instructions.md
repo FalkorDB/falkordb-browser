@@ -37,7 +37,8 @@ npm run lint              # ESLint (no errors; do not add warnings)
 npx tsc --noEmit          # type-check; `npm run build` (webpack) also type-checks
 npm test                  # unit tests: node --test, native TS type-stripping
 npm run test:coverage     # unit tests + 100% gate on the listed pure modules
-FALKORDB_SMOKE=1 npm run test:smoke   # needs `docker run -d -p 6379:6379 falkordb/falkordb`
+FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke   # 4.x: v4.22.5
+FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke   # 6.x: 6.2.1 (Valkey)
 npm run test:e2e          # Playwright; needs a running build + FalkorDB (see README "Testing")
 npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/generated/.grammar-src/Cypher.g4
 ```
@@ -153,7 +154,8 @@ Rules for every change:
 - Responsive breakpoint is 1100px: CSS `mobile:` variant and `useIsMobile` share it.
 - Cypher editor/error features: `lib/cypherErrors.ts` (hint catalog) is paired with
   `lib/cypherErrorDriftCases.ts`; adding a catalog entry requires a drift case, a unit test
-  and a passing `npm run test:smoke`.
+  and a passing `npm run test:smoke`. Drift cases may define separate 4.x and 6.x
+  expectations; use `FALKORDB_LINE=4|6` and do not skip a server-line difference.
 
 ### Security
 

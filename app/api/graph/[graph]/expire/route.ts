@@ -61,13 +61,14 @@ export async function POST(
       }
 
       // Renews an expiry that is still running; it never makes a persistent graph expire.
-      if (expiry === "persistent") {
+      if (expiry === "persistent" || expiry === "not-graph") {
         return NextResponse.json({ message: `${graphId} graph has no expiry to renew` }, { status: 409, headers });
       }
 
       if (!await renewTutorialDemoGraph(client, graphId, validation.data.ttl)) {
         // It lost its expiry, or went away, between the read and the renewal: report what it is now.
-        return await tutorialDemoGraphExpiry(client, graphId) === "persistent"
+        const current = await tutorialDemoGraphExpiry(client, graphId);
+        return current === "persistent" || current === "not-graph"
           ? NextResponse.json({ message: `${graphId} graph has no expiry to renew` }, { status: 409, headers })
           : NextResponse.json({ message: `${graphId} graph not found` }, { status: 404, headers });
       }

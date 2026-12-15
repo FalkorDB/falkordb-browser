@@ -76,7 +76,7 @@ export const COVERAGE_WORKFLOWS = {
 const MATRIX_SMOKE = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
   upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
 }]));
-const MATRIX_PLAYWRIGHT = {
+export const MATRIX_PLAYWRIGHT = {
   ...MATRIX_SMOKE,
   ...Object.fromEntries([4, 6].flatMap((line) => [
     ...[1, 2, 3, 4, 5, 6].map((n) => [`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, {
