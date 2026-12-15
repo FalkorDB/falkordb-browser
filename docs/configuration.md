@@ -196,7 +196,7 @@ docker run -p 3000:3000 --rm \
 
 When FalkorDB runs in a different container, mount the same `falkordb-import`
 volume to `/var/lib/FalkorDB/import` there as well and configure
-`IMPORT_FOLDER /var/lib/FalkorDB/import` on the DB side.
+`IMPORT_FOLDER /var/lib/FalkorDB/import/` on the DB side.
 
 ## CSV import storage
 
