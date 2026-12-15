@@ -2,6 +2,9 @@
 
 How to run FalkorDB Browser in production: public URLs, authentication, sessions, token storage, preconfigured connections and CSV import storage. Most environment variables are listed in [`.env.local.template`](../.env.local.template); a few, such as `API_TOKEN_FALKORDB_URL`, the `PAT_FALKORDB_*` variables and `NODE_EXTRA_CA_CERTS`, are documented only on this page. Kubernetes users set the same values through the [Helm chart](../helm/falkordb-browser/README.md).
 
+FalkorDB Browser supports FalkorDB 4.x and 6.x, including Valkey-backed 6.x images and
+Redis-backed `-redis` images.
+
 ## Authentication secret
 
 > Note: the image ships no default `AUTH_SECRET`. If you do not supply one, a
@@ -193,7 +196,7 @@ docker run -p 3000:3000 --rm \
 
 When FalkorDB runs in a different container, mount the same `falkordb-import`
 volume to `/var/lib/FalkorDB/import` there as well and configure
-`IMPORT_FOLDER /var/lib/FalkorDB/import` on the DB side.
+`IMPORT_FOLDER /var/lib/FalkorDB/import/` on the DB side.
 
 ## CSV import storage
 

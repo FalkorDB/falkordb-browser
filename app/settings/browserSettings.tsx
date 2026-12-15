@@ -414,18 +414,8 @@ export default function BrowserSettings() {
 
     const handleSubmit = useCallback((e?: React.FormEvent<HTMLFormElement>) => {
         e?.preventDefault();
-
-        if (newMaxSavedMessages < 5 || newMaxSavedMessages > 10) {
-            toast({
-                title: "Invalid Input",
-                description: "Please set 'Store latest interactions' between 5 and 10.",
-                variant: "destructive",
-            });
-            return;
-        }
-
-        saveSettings();
-    }, [newMaxSavedMessages, saveSettings, toast]);
+        return saveSettings();
+    }, [saveSettings]);
 
     const navigateBack = useCallback((e: KeyboardEvent) => {
         if (e.key === "Escape") {
@@ -433,8 +423,7 @@ export default function BrowserSettings() {
 
             if (hasChanges) {
                 getQuerySettingsNavigationToast(toast, () => {
-                    handleSubmit();
-                    router.back();
+                    if (handleSubmit()) router.back();
                 }, () => {
                     handleDiscardSettings();
                     router.back();

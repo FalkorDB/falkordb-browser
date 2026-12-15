@@ -20,24 +20,50 @@ interface ExecuteCypherBatchOptions {
  */
 function normalizeTxtBatch(batchText: string): string {
   const withoutBom = batchText.replace(/^\uFEFF/, "");
-  const lines = withoutBom.split(/\r?\n/);
+  const lines = withoutBom.split(/(?<=\n)/);
+  let quote: "'" | "\"" | "`" | null = null;
+  let blockComment = false;
 
   const kept = lines.filter((line) => {
     const trimmed = line.trim();
-    if (!trimmed) return true;
+    if (!quote && !blockComment) {
+      if (trimmed.startsWith("```")) return false;
+      if (trimmed.startsWith("//")) return false;
+      if (trimmed.startsWith("--")) return false;
+      if (trimmed.startsWith("#")) return false;
+      // Keep arbitrary ":..." lines (for fail-loud behavior) and only drop
+      // known transaction wrappers often copied from cypher-shell snippets.
+      if (/^:(begin|commit)\b/i.test(trimmed)) return false;
+    }
 
-    if (trimmed.startsWith("```")) return false;
-    if (trimmed.startsWith("//")) return false;
-    if (trimmed.startsWith("--")) return false;
-    if (trimmed.startsWith("#")) return false;
-    // Keep arbitrary ":..." lines (for fail-loud behavior) and only drop
-    // known transaction wrappers often copied from cypher-shell snippets.
-    if (/^:(begin|commit)\b/i.test(trimmed)) return false;
+    for (let i = 0; i < line.length; i += 1) {
+      const char = line[i];
+      const next = line[i + 1];
+      if (blockComment) {
+        if (char === "*" && next === "/") {
+          blockComment = false;
+          i += 1;
+        }
+      } else if (quote) {
+        if (char === "\\" && quote !== "`") {
+          i += 1;
+        } else if (char === quote) {
+          quote = null;
+        }
+      } else if (char === "/" && next === "/") {
+        break;
+      } else if (char === "/" && next === "*") {
+        blockComment = true;
+        i += 1;
+      } else if (char === "'" || char === "\"" || char === "`") {
+        quote = char;
+      }
+    }
 
     return true;
   });
 
-  return kept.join("\n");
+  return kept.join("");
 }
 
 export async function executeCypherBatch(

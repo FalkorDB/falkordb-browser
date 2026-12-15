@@ -1241,13 +1241,9 @@ export class Graph {
     );
 
     if (emptyCategoryIndex !== -1) {
-      this.removeLabel(
-        selectedElement.labels[emptyCategoryIndex],
-        selectedElement
-      );
+      // Not removeLabel: once it empties the node's labels it recreates the empty
+      // category, which would come back after the new label is added.
       selectedElement.labels.splice(emptyCategoryIndex, 1);
-
-
 
       const emptyCategory = this.labelsMap.get("");
 

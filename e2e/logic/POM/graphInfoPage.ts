@@ -15,20 +15,12 @@ export default class GraphInfoPage extends GraphPage {
     return this.page.getByTestId("edgesCount");
   }
 
-  private get graphInfoPropertyKeysCount(): Locator {
-    return this.page.getByTestId("propertyKeysCount");
-  }
-
   private get graphInfoAllNodesButton(): Locator {
     return this.page.getByTestId("graphInfoAllNodes");
   }
 
   private get graphInfoAllEdgesButton(): Locator {
     return this.page.getByTestId("graphInfoAllEdges");
-  }
-
-  private graphInfoNodeButton(label: string): Locator {
-    return this.page.getByTestId(`graphInfo${label}Node`);
   }
 
   protected graphInfoEdgeButton(relationship: string): Locator {
@@ -84,7 +76,7 @@ export default class GraphInfoPage extends GraphPage {
 
   async getGraphInfoPropertyKeysCount(): Promise<string | null> {
     const content = await interactWhenVisible(
-      this.graphInfoPropertyKeysCount,
+      this.propertyKeysCount,
       (el) => el.textContent(),
       "Graph Info Property Keys Count"
     );
@@ -119,7 +111,7 @@ export default class GraphInfoPage extends GraphPage {
 
   async clickGraphInfoNodeButton(label: string): Promise<void> {
     await interactWhenVisible(
-      this.graphInfoNodeButton(label),
+      this.graphInfoLabel(label),
       (el) => el.click(),
       `Graph Info Node Button ${label}`
     );
@@ -148,11 +140,11 @@ export default class GraphInfoPage extends GraphPage {
   }
 
   async isGraphInfoNodeButtonVisible(label: string): Promise<boolean> {
-    return waitForElementToBeVisible(this.graphInfoNodeButton(label));
+    return waitForElementToBeVisible(this.graphInfoLabel(label));
   }
 
   async isGraphInfoNodeButtonNotVisible(label: string): Promise<boolean> {
-    return waitForElementToNotBeVisible(this.graphInfoNodeButton(label));
+    return waitForElementToNotBeVisible(this.graphInfoLabel(label));
   }
 
   async isGraphInfoEdgeButtonVisible(relationship: string): Promise<boolean> {

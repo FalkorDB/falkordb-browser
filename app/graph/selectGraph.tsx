@@ -114,8 +114,15 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
 
     const { size: manageSize, onResize: onManageResize } = useResizableSize("manageGraphs-size", 750, 493, 400, 300);
 
+    // A refresh can auto-select the only remaining graph while the list is open
+    // (opening it refreshes); that selection was not the user's, so it must not
+    // close the list they just opened.
+    const autoSelectedRef = useRef<string | null>(null);
+
     useEffect(() => {
-        setOpen(false);
+        const autoSelected = autoSelectedRef.current === selectedValue;
+        autoSelectedRef.current = null;
+        if (!autoSelected) setOpen(false);
     }, [selectedValue]);
 
     // GRAPH.LIST carries no creation time, so the chronological orders go by
@@ -185,7 +192,10 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
         if (!unchanged) setOptions(res.opts);
         // Even an unchanged list confirms the graphs after a failed first list.
         markGraphNamesKnown();
-        if (res.autoSelect) setSelectedValue(res.autoSelect);
+        if (res.autoSelect) {
+            autoSelectedRef.current = res.autoSelect;
+            setSelectedValue(res.autoSelect);
+        }
     }, [toast, setIndicator, indicator, setSelectedValue, setOptions, refreshOffloadedGraphs, markGraphNamesKnown]);
 
     const loadMemory = useCallback((opt: string) =>
@@ -208,8 +218,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
             try {
                 const startEpoch = getConnectionEpoch();
                 const cid = getActiveConnectionIdGlobal();
-                const readOnlyParam = isReadOnly ? '?readOnly=true' : '';
-                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/nodes${readOnlyParam}`, toast, setIndicator, { connectionId: cid }) as { nodes?: number };
+                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/nodes`, toast, setIndicator, { connectionId: cid }) as { nodes?: number };
                 if (getConnectionEpoch() !== startEpoch) return "N/A";
 
                 if (result.nodes == null || !Number.isFinite(Number(result.nodes))) return "N/A";
@@ -218,15 +227,14 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
             } catch {
                 return "N/A";
             }
-        }, [toast, setIndicator, isReadOnly]);
+        }, [toast, setIndicator]);
 
     const loadEdgesCount = useCallback((opt: string) =>
         async () => {
             try {
                 const startEpoch = getConnectionEpoch();
                 const cid = getActiveConnectionIdGlobal();
-                const readOnlyParam = isReadOnly ? '?readOnly=true' : '';
-                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/edges${readOnlyParam}`, toast, setIndicator, { connectionId: cid }) as { edges?: number };
+                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/edges`, toast, setIndicator, { connectionId: cid }) as { edges?: number };
                 if (getConnectionEpoch() !== startEpoch) return "N/A";
 
                 if (result.edges == null || !Number.isFinite(Number(result.edges))) return "N/A";
@@ -235,7 +243,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
             } catch {
                 return "N/A";
             }
-        }, [toast, setIndicator, isReadOnly]);
+        }, [toast, setIndicator]);
 
     // Metrics are read per graph, and reading an offloaded graph loads it back
     // into memory — so report them as N/A instead of undoing the offload.

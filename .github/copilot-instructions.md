@@ -19,7 +19,7 @@ Stack: TypeScript (strict), React 19, Next.js 16, Tailwind 4, Radix UI, `falkord
 
 | Path | What lives there |
 | --- | --- |
-| `app/` | Routes and UI. `app/providers.tsx` is the large global state provider; `app/api/**` are route handlers; `app/graph`, `app/settings`, `app/login`, `app/monitor`, `app/udf` are pages; `app/components` shared UI; `app/lib` server-side CSV storage helpers |
+| `app/` | Routes and UI. `app/providers.tsx` is the large global state provider; `app/api/**` are route handlers; `app/graph`, `app/settings`, `app/login`, `app/udf` are pages; `app/components` shared UI; `app/lib` server-side CSV storage helpers |
 | `lib/` | Framework-free logic (Cypher errors/suggestions/diagnostics, URL/tab state, connection storage, token storage, rate limiting, …) and `lib/falkordb-cypher/` (grammar tooling; `generated/` is ANTLR output — never hand-edit) |
 | `components/ui/` | shadcn-style primitives (excluded from lint) |
 | `proxy.ts`, `auth.ts` | Next.js proxy (CSP, rate limiting) and auth entry |
@@ -37,7 +37,8 @@ npm run lint              # ESLint (no errors; do not add warnings)
 npx tsc --noEmit          # type-check; `npm run build` (webpack) also type-checks
 npm test                  # unit tests: node --test, native TS type-stripping
 npm run test:coverage     # unit tests + 100% gate on the listed pure modules
-FALKORDB_SMOKE=1 npm run test:smoke   # needs `docker run -d -p 6379:6379 falkordb/falkordb`
+FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke   # 4.x: v4.22.5
+FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke   # 6.x: 6.2.1 (Valkey)
 npm run test:e2e          # Playwright; needs a running build + FalkorDB (see README "Testing")
 npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/generated/.grammar-src/Cypher.g4
 ```
@@ -53,12 +54,18 @@ across unit, smoke, e2e, desktop and mobile tests, merged by Codecov. Branch pro
 requires **85%** for the whole codebase (`coverage/project`) **and** for the lines a PR
 changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage-gate.mjs`.
 That is the floor; your own bar is **95%** for the lines you change.
+The gate supports legacy and FalkorDB 4.x/6.x matrix jobs, requires each coverage
+upload (including Docker), and reads the current target branch's trigger requirements
+when run. It tolerates unrelated base advances but fails closed if workflow definitions
+change during evaluation. A later base advance does not automatically refresh an existing PR status.
 
 Rules for every change:
 
-1. **Every behavior change ships with tests** that fail without it. Target 100% of the
-   lines you touch; never let the patch drop below 95%. Do not game coverage (no assertion-free
-   tests, no `/* c8 ignore */`/`istanbul ignore` to dodge real logic).
+1. **Every behavior change ships with meaningful tests** that fail without it. Aim for
+   100% of touched lines; Codecov patch coverage must reach at least 95% (the enforced
+   floor is 85%). Check the finalized `coverage/patch` result when available, and explain
+   uncovered lines or unavailable coverage rather than claiming the target was met.
+   Do not game coverage (no assertion-free tests or coverage-ignore directives to dodge real logic).
 2. **Put logic where it is testable.** Extract decisions out of `.tsx` components and
    `providers.tsx` into framework-free modules in `lib/` (or `app/**/<name>.ts`) and unit-test
    them with `node:test` + `node:assert/strict`. Components themselves are covered by Playwright.
@@ -67,7 +74,7 @@ Rules for every change:
    ones, **before the test globs** (Node stops reading options at the first glob, so a trailing
    one is silently treated as a test pattern), once it reaches 100% lines/branches/functions.
    Check that the file shows up in the coverage table.
-4. **Unit tests** live next to the source as `<name>.test.ts`; relative imports of TS files
+4. **Unit tests** in `app/`, `lib/`, and `components/` live next to the source as `<name>.test.ts`; relative imports of TS files
    include the `.ts` extension (`import { x } from "./graphTabs.ts"`) because `node --test`
    runs the TS directly. Use `describe/it` or `test`, `mock` from `node:test`; no extra test
    framework. Files must not import anything that needs the bundler (`@/` aliases, CSS, `next/*`)
@@ -147,7 +154,8 @@ Rules for every change:
 - Responsive breakpoint is 1100px: CSS `mobile:` variant and `useIsMobile` share it.
 - Cypher editor/error features: `lib/cypherErrors.ts` (hint catalog) is paired with
   `lib/cypherErrorDriftCases.ts`; adding a catalog entry requires a drift case, a unit test
-  and a passing `npm run test:smoke`.
+  and a passing `npm run test:smoke`. Drift cases may define separate 4.x and 6.x
+  expectations; use `FALKORDB_LINE=4|6` and do not skip a server-line difference.
 
 ### Security
 
@@ -215,8 +223,14 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
 5. **In the last round, watch CI to the end.** After the final push, wait for every check to
    finish (`gh pr checks <PR> --watch`) and confirm they all pass, then re-check the threads one
    more time: a late review or a red check starts another round.
-6. Human review requests are addressed the same way.
-7. The PR template checklist is complete (tests, docs, design docs, superpowers review).
+6. **The PR template checklist is ticked** for every item above: tests, docs, design docs, code
+   quality, AI threads after 3 rounds, superpowers review, CI. Tick each one as soon as it is
+   true, and keep the checklist current after every round.
+7. **Human review never blocks the agent.** Items 1–6 are the agent's work: finish all of them
+   without waiting for a human, then report the PR as ready for human review. Human review is
+   a separate, last step owned by the maintainers, and its checklist item is the only one the
+   agent leaves unticked. When a human does comment, handle those threads like AI threads (fix
+   or answer, then resolve), and redo items 1–6 for the new commits.
 
 List review threads (act on those with `isResolved: false`) with:
 `gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{databaseId author{login} body path}}}}}}}' -f o=FalkorDB -f r=falkordb-browser -F n=<PR>`
