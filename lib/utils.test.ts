@@ -485,6 +485,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     const query = "CALL /* target */ db /* namespace */ . /* procedure */ labels() YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label LIMIT 1000";
     assert.deepEqual(getQueryWithLimit(query, 300), [query, 1000]);
 
+    for (const newline of ["\n", "\r\n"]) {
+      const lineCommentQuery = `CALL // target${newline} db // namespace${newline} . // procedure${newline} labels // invocation${newline} () YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label`;
+      assert.deepEqual(getQueryWithLimit(lineCommentQuery, 300), [`${lineCommentQuery} LIMIT 300`, 300]);
+    }
+
     const subquery = "CALL /* subquery */ { MATCH (n) RETURN n } RETURN n UNION MATCH (m) RETURN m";
     const [result] = getQueryWithLimit(subquery, 300);
     assert.equal(result.startsWith("CALL { CALL /* subquery */"), false);
