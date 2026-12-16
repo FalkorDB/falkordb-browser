@@ -158,6 +158,35 @@ test("store removes the partial file and never exposes a failed upload", async (
     assert.equal(fs.existsSync(`${finalPath}.part`), false);
 });
 
+test("store preserves the upload error when partial-file cleanup also fails", async (t) => {
+    const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "csv-local-cleanup-failure-test-"));
+    const originalRoot = process.env.CSV_LOCAL_TEMP_DIR;
+    try {
+        process.env.CSV_LOCAL_TEMP_DIR = isolatedRoot;
+        const cleanupAttempts: string[] = [];
+        t.mock.method(fs.promises, "unlink", async (filePath: fs.PathLike) => {
+            cleanupAttempts.push(filePath.toString());
+            throw new Error("cleanup failed");
+        });
+        const upload = Readable.from((async function* () {
+            yield "partial\n";
+            throw new Error("upload interrupted");
+        })());
+
+        await assert.rejects(
+            () => new LocalCsvStorage().store(OWNER_A, KEY_1, upload),
+            /upload interrupted/
+        );
+        assert.deepEqual(cleanupAttempts, [
+            path.join(getCsvTempBaseDir(), OWNER_A, `${KEY_1}.csv.part`),
+        ]);
+    } finally {
+        if (originalRoot === undefined) delete process.env.CSV_LOCAL_TEMP_DIR;
+        else process.env.CSV_LOCAL_TEMP_DIR = originalRoot;
+        fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    }
+});
+
 test("delete removes only the owner's file", async () => {
     const storage = new LocalCsvStorage();
     await storage.store(OWNER_A, KEY_1, streamOf("x"));
