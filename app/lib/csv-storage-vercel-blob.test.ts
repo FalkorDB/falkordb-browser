@@ -340,6 +340,7 @@ test("direct uploads restrict unrecognized content types to supported CSV format
     });
 
     assert.ok(target);
+    assert.equal(target.type, "blob-client-token");
     const encoded = target.token.slice("vercel_blob_client_teststore_".length);
     const decoded = Buffer.from(encoded, "base64").toString("utf8");
     const payload = JSON.parse(Buffer.from(decoded.split(".")[1], "base64").toString("utf8"));
