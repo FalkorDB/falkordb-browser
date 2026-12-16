@@ -10,6 +10,7 @@ import type { LanguageConfig } from "./EditorComponent";
 import { Graph, GraphInfo } from "../api/graph/model";
 import { DEFAULT_GRAPH_TABS, GraphTab, SchemaViewMeta } from "@/lib/useGraphTabs";
 import { DEFAULT_GRAPH_SORT_ORDER, type GraphSortOrder } from "@/lib/graphSortOrder";
+import { DEFAULT_NODE_EXPANSION_LIMIT } from "@/lib/graphExpansion";
 import type { QueryHistoryProfileUpdate } from "../graph/queryHistoryProfile";
 
 export type ChatApiKey = {
@@ -29,6 +30,10 @@ type BrowserSettingsContextType = {
       limitSettings: {
         newLimit: number;
         setNewLimit: Dispatch<SetStateAction<number>>;
+      };
+      expansionLimitSettings: {
+        newExpansionLimit: number;
+        setNewExpansionLimit: Dispatch<SetStateAction<number>>;
       };
       newTimeout: number;
       setNewTimeout: Dispatch<SetStateAction<number>>;
@@ -87,6 +92,10 @@ type BrowserSettingsContextType = {
         setLimit: Dispatch<SetStateAction<number>>;
         lastLimit: number;
         setLastLimit: Dispatch<SetStateAction<number>>;
+      };
+      expansionLimitSettings: {
+        expansionLimit: number;
+        setExpansionLimit: Dispatch<SetStateAction<number>>;
       };
       timeout: number;
       setTimeout: Dispatch<SetStateAction<number>>;
@@ -407,6 +416,10 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
           newLimit: 0,
           setNewLimit: () => { },
         },
+        expansionLimitSettings: {
+          newExpansionLimit: DEFAULT_NODE_EXPANSION_LIMIT,
+          setNewExpansionLimit: () => { },
+        },
         newTimeout: 0,
         setNewTimeout: () => { },
         newRunDefaultQuery: false,
@@ -464,6 +477,10 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
           setLimit: () => { },
           lastLimit: 0,
           setLastLimit: () => { },
+        },
+        expansionLimitSettings: {
+          expansionLimit: DEFAULT_NODE_EXPANSION_LIMIT,
+          setExpansionLimit: () => { },
         },
         timeout: 0,
         setTimeout: () => { },

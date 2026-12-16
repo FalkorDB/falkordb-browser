@@ -72,6 +72,42 @@ test.describe("Query Settings", () => {
     await expectLimitAndTimeout(settings, "1", "1 seconds");
   });
 
+  test(`@admin Validate Node Expansion Limit defaults, persists independently, and recovers invalid saved data`, async () => {
+    const settings = await browser.createNewPage(
+      QuerySettingsPage,
+      urls.settingsUrl
+    );
+    const page = await browser.getPage();
+    await page.evaluate(() => localStorage.removeItem("expansionLimit"));
+    await settings.refreshPage();
+    await settings.expandQueryExecutionSection();
+    await expect(settings.expansionLimitInput).toHaveValue("300");
+
+    const queryLimit = await settings.limitInput.inputValue();
+    await settings.fillExpansionLimit(42);
+    await expect(settings.limitInput).toHaveValue(queryLimit);
+    await settings.clickSaveQuerySettingsBtn();
+    await settings.refreshPage();
+    await settings.expandQueryExecutionSection();
+    await expect(settings.expansionLimitInput).toHaveValue("42");
+    await expect(settings.limitInput).toHaveValue(queryLimit);
+
+    await settings.fillExpansionLimit(0);
+    await expect(settings.expansionLimitInput).toHaveValue("∞");
+    await settings.clickSaveQuerySettingsBtn();
+    await expect.poll(() =>
+      page.evaluate(() => localStorage.getItem("expansionLimit"))
+    ).toBe("0");
+
+    await page.evaluate(() => localStorage.setItem("expansionLimit", "invalid"));
+    await settings.refreshPage();
+    await settings.expandQueryExecutionSection();
+    await expect(settings.expansionLimitInput).toHaveValue("300");
+    await expect.poll(() =>
+      page.evaluate(() => localStorage.getItem("expansionLimit"))
+    ).toBe("300");
+  });
+
   test(`@admin Validate that running a query with timeout returns an error`, async () => {
     const graphName = getRandomString("settingsQuery");
     await apiCall.addGraph(graphName);

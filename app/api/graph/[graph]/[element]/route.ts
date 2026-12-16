@@ -7,6 +7,13 @@ import {
   validateBody,
 } from "../../../validate-body";
 import { getCorsHeaders, resolveReadOnly, resolveGraphReadOnly, corsPreflight } from "../../../utils";
+import {
+  buildNodeExpansionQuery,
+  getNodeExpansionCompleteness,
+  limitNodeExpansionResult,
+  parseNodeExpansionLimit,
+  parseServerResultSetLimit,
+} from "@/lib/graphExpansion";
 
 export const OPTIONS = corsPreflight;
 
@@ -28,18 +35,43 @@ export async function GET(
     const isReadOnly = resolveGraphReadOnly(request, user.role, graphId);
 
     try {
+      const limit = parseNodeExpansionLimit(request.nextUrl.searchParams.get("expansionLimit"));
       const graph = client.selectGraph(graphId);
-
-      // Get node's neighbors
-      const query = `MATCH (n)-[e]-(m)
-                          WHERE ID(n) = $id
-                          RETURN *`;
+      const query = buildNodeExpansionQuery(limit);
+      const readServerLimit = async (): Promise<number | null> => {
+        try {
+          const serverLimit = parseServerResultSetLimit(await client.configGet("RESULTSET_SIZE"));
+          if (serverLimit === null) {
+            console.error("Could not read a valid RESULTSET_SIZE while expanding a node.");
+          }
+          return serverLimit;
+        } catch (error) {
+          console.error("Could not read RESULTSET_SIZE while expanding a node:", error);
+          return null;
+        }
+      };
+      const serverLimitBefore = await readServerLimit();
 
       const result = isReadOnly
-          ? await graph.roQuery(query, { params: { id: elementId } })
-          : await graph.query(query, { params: { id: elementId } });
+        ? await graph.roQuery(query, { params: { id: elementId } })
+        : await graph.query(query, { params: { id: elementId } });
 
-      return NextResponse.json({ result }, { status: 200, headers: getCorsHeaders(request) });
+      if (!Array.isArray(result.data)) {
+        throw new TypeError("Node expansion query returned invalid result data.");
+      }
+      const serverLimitAfter = await readServerLimit();
+      const completeness = getNodeExpansionCompleteness(
+        result.data.length,
+        limit,
+        serverLimitBefore,
+        serverLimitAfter
+      );
+      const { result: boundedResult } = limitNodeExpansionResult(result, limit);
+
+      return NextResponse.json(
+        { result: boundedResult, completeness },
+        { status: 200, headers: getCorsHeaders(request) }
+      );
     } catch (error) {
       console.error(error);
       return NextResponse.json(
