@@ -4,6 +4,22 @@ import { interactWhenVisible, waitForElementToNotBeVisible, waitForURL } from "@
 import urls from '../../config/urls.json'
 
 export default class HeaderComponent extends BasePage {
+    public get deploymentStatus(): Locator {
+        return this.page.getByRole("status", { name: /Deployment type:/ });
+    }
+
+    public deploymentButton(address: string): Locator {
+        return this.page.getByRole("button", { name: address, exact: true });
+    }
+
+    public get deploymentDetails(): Locator {
+        return this.page.getByRole("dialog");
+    }
+
+    public get copyDeploymentButton(): Locator {
+        return this.page.getByRole("button", { name: "Copy deployment info" });
+    }
+
     private get falkorDBLogo(): Locator {
         return this.page.getByLabel("FalkorDB");
     }
@@ -109,9 +125,17 @@ export default class HeaderComponent extends BasePage {
             if (this.page.url().includes('/login')) return;
         }
         await this.waitForPageIdle();
-        await interactWhenVisible(this.LogoutButton, (el) => el.click(), "Click Logout Button");
-        await interactWhenVisible(this.LogoutConfirmButton, (el) => el.click(), "Confirm Logout");
+        await this.openLogoutDialog();
+        await this.confirmLogout();
         await waitForURL(this.page, urls.loginUrl);
+    }
+
+    async openLogoutDialog(): Promise<void> {
+        await interactWhenVisible(this.LogoutButton, (el) => el.click(), "Click Logout Button");
+    }
+
+    async confirmLogout(): Promise<void> {
+        await interactWhenVisible(this.LogoutConfirmButton, (el) => el.click(), "Confirm Logout");
     }
 
     /**
@@ -123,6 +147,9 @@ export default class HeaderComponent extends BasePage {
      */
     async disconnectConnection(): Promise<void> {
         const context = this.page.context();
+        // Leave the app first: every /api/auth/session response re-sets the
+        // session cookie, so one still in flight would undo clearCookies().
+        await this.page.goto('about:blank');
         await context.clearCookies();
         await this.page.goto(urls.loginUrl);
         await this.page.waitForLoadState('networkidle');

@@ -20,12 +20,15 @@ export type DriftCase = {
   id: string;
   /** A query that reliably provokes the error on a real FalkorDB. */
   query: string;
+  /** Alternate query when the 6.x parser rejects the common query earlier. */
+  query6?: string;
   /** A distinctive fragment of the live message, used as a wording sentinel. */
-  expectedMessage: RegExp;
+  expectedMessage: RegExp | { 4: RegExp; 6?: RegExp };
 };
 
 // Every query below was verified against a live FalkorDB (GRAPH.QUERY) — the comment
-// after each shows the exact message produced at verification time.
+// beside each shows the exact message produced at verification time (v4.22.5 and 6.2.1,
+// labeled per server line where they differ; 6.x may append ", errCtx: <query>, pos <n>").
 export const DRIFT_CASES: DriftCase[] = [
   // --- existing catalog entries that are query-triggerable -------------------
   {
@@ -88,7 +91,12 @@ export const DRIFT_CASES: DriftCase[] = [
   {
     id: "procedure-not-registered",
     query: "CALL db.nope()",
-    expectedMessage: /is not registered/i, // Procedure `db.nope` is not registered
+    // 4.x: Procedure `db.nope` is not registered
+    // 6.x: Unknown function 'db.nope'
+    expectedMessage: {
+      4: /is not registered/i,
+      6: /Unknown function 'db\.nope'/i,
+    },
   },
 
   // --- newly added catalog entries ------------------------------------------
@@ -142,8 +150,11 @@ export const DRIFT_CASES: DriftCase[] = [
   {
     id: "missing-with-after-optional-match",
     query: "OPTIONAL MATCH (n) MATCH (m) RETURN m",
-    // A WITH clause is required to introduce a MATCH clause after an OPTIONAL MATCH.
-    expectedMessage: /A WITH clause is required to introduce a MATCH clause after an OPTIONAL MATCH/i,
+    // 4.x: A WITH clause is required to introduce a MATCH clause after an OPTIONAL MATCH.
+    // 6.x: the query succeeds.
+    expectedMessage: {
+      4: /A WITH clause is required to introduce a MATCH clause after an OPTIONAL MATCH/i,
+    },
   },
   {
     id: "missing-with-after-update",
@@ -154,8 +165,12 @@ export const DRIFT_CASES: DriftCase[] = [
   {
     id: "delete-invalid-target",
     query: "MATCH (n) DELETE n.name",
-    // DELETE can only be called on nodes, paths and relationships
-    expectedMessage: /DELETE can only be called on nodes, paths and relationships/i,
+    // 4.x: DELETE can only be called on nodes, paths and relationships
+    // 6.x: Delete type mismatch, expecting either Node or Relationship.
+    expectedMessage: {
+      4: /DELETE can only be called on nodes, paths and relationships/i,
+      6: /Delete type mismatch, expecting either Node or Relationship/i,
+    },
   },
   {
     id: "set-non-alias-lhs",
@@ -166,8 +181,12 @@ export const DRIFT_CASES: DriftCase[] = [
   {
     id: "foreach-non-updating",
     query: "MATCH (n) FOREACH (x IN [1] | RETURN x)",
-    // Error: Only updating clauses may reside in FOREACH
-    expectedMessage: /Only updating clauses may reside in FOREACH/i,
+    // 4.x: Error: Only updating clauses may reside in FOREACH
+    // 6.x: Invalid input 'RETURN': expected ')', errCtx: MATCH (n) FOREACH (x IN [1] | RETURN x), pos 29
+    expectedMessage: {
+      4: /Only updating clauses may reside in FOREACH/i,
+      6: /Invalid input 'RETURN': expected '\)'/i,
+    },
   },
   {
     id: "invalid-property-value",
@@ -178,13 +197,23 @@ export const DRIFT_CASES: DriftCase[] = [
   {
     id: "call-import-simple-refs",
     query: "WITH 1 AS x CALL { WITH x + 1 RETURN 1 AS y } RETURN y",
-    // WITH imports in CALL {} must consist of only simple references to outside variables
-    expectedMessage: /WITH imports in CALL \{\} must consist of only simple references/i,
+    // 6.x rejects the unaliased `x + 1` first ("WITH clause projections must be aliased").
+    query6: "WITH 1 AS x CALL { WITH x + 1 AS z RETURN z AS y } RETURN y",
+    // 4.x and 6.x: WITH imports in CALL {} must consist of only simple references to outside variables
+    expectedMessage: {
+      4: /WITH imports in CALL \{\} must consist of only simple references/i,
+      6: /WITH imports in CALL \{\} must consist of only simple references/i,
+    },
   },
   {
     id: "missing-parameters",
     query: "RETURN $p",
-    expectedMessage: /Missing parameters/i, // Missing parameters
+    // 4.x: Missing parameters
+    // 6.x: Parameter p not found
+    expectedMessage: {
+      4: /Missing parameters/i,
+      6: /Parameter p not found/i,
+    },
   },
   {
     id: "integer-overflow",
@@ -201,22 +230,34 @@ export const DRIFT_CASES: DriftCase[] = [
   {
     id: "csv-uri-not-string",
     query: "LOAD CSV FROM 1 AS row RETURN row",
-    // URI to CSV must be a string
-    expectedMessage: /^URI to CSV must be a string$/i,
+    // 4.x: URI to CSV must be a string
+    // 6.x: File path must be a string
+    expectedMessage: {
+      4: /^URI to CSV must be a string$/i,
+      6: /^File path must be a string$/i,
+    },
   },
   {
     id: "csv-unsupported-uri",
     query: "LOAD CSV FROM 'ftp://example.com/a.csv' AS row RETURN row",
-    // Unsupported URI
-    expectedMessage: /^Unsupported URI$/i,
+    // 4.x: Unsupported URI
+    // 6.x: File path must start with 'file://' prefix
+    expectedMessage: {
+      4: /^Unsupported URI$/i,
+      6: /^File path must start with 'file:\/\/' prefix$/i,
+    },
   },
   {
     id: "csv-open-failed",
     // A relative file:// path stays inside the server's import folder, so this
     // reaches the open attempt without touching the network.
     query: "LOAD CSV FROM 'file://falkordb-browser-no-such-file.csv' AS row RETURN row",
-    // Error opening CSV URI: file://falkordb-browser-no-such-file.csv
-    expectedMessage: /^Error opening CSV URI:/i,
+    // 4.x: Error opening CSV URI: file://falkordb-browser-no-such-file.csv
+    // 6.x: Failed to canonicalize import folder path '/var/lib/FalkorDB/import/': No such file or directory (os error 2)
+    expectedMessage: {
+      4: /^Error opening CSV URI:/i,
+      6: /^Failed to canonicalize (?:import folder|file path) .*No such file or directory/i,
+    },
   },
 ];
 

@@ -6,6 +6,7 @@ import type { FalkorDBCanvas } from "@falkordb/canvas";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
 import GraphPage from "../logic/POM/graphPage";
+import CreateElementComponent from "../logic/POM/createElementComponent";
 import DataPanel from "../logic/POM/dataPanelComponent";
 import urls from '../config/urls.json';
 import { BATCH_CREATE_PERSONS, CREATE_TEN_CONNECTED_NODES } from "../config/constants";
@@ -613,7 +614,7 @@ test.describe('Canvas Tests', () => {
         const graphName = getRandomString('graph');
         await apicalls.addGraph(graphName);
         try {
-            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            const graph = await browser.createNewPage(CreateElementComponent, urls.graphUrl);
             await browser.setPageToFullScreen();
             await graph.selectGraphByName(graphName);
             await graph.insertQuery(CREATE_QUERY);
@@ -622,10 +623,7 @@ test.describe('Canvas Tests', () => {
 
             // Add Edge needs exactly two selected nodes and Delete any selection, so
             // select two nodes to bring the whole group up.
-            const [first, second] = await graph.getNodesScreenPositions();
-            await graph.elementClick(first.screenX, first.screenY);
-            const secondNow = (await graph.getNodesScreenPositions()).find(node => node.id === second.id);
-            await graph.elementClick(secondNow.screenX, secondNow.screenY, true);
+            await graph.selectTwoNodes();
 
             const { row, search, actions } = await graph.canvasToolbarActionLayout();
             const ids = actions.map(action => action.id);
@@ -1057,11 +1055,14 @@ test.describe('Canvas Tests', () => {
             const before = await graph.getNodesScreenPositions();
             await graph.elementDoubleClick(before[0].screenX, before[0].screenY);
 
-            // Alice moves while the layout settles, so re-read her position.
             const expanded = await graph.getNodesScreenPositions();
             expect(expanded.length).toBe(2);
-            const alice = expanded.find(n => n.id === before[0].id)!;
 
+            // Expansion can place Alice behind the toolbar; fit both nodes before clicking.
+            await graph.clickCenterControl();
+            await graph.waitForScaleToStabilize();
+            const fitted = await graph.readNodesScreenPositions();
+            const alice = fitted.find(n => n.id === before[0].id)!;
             await graph.elementDoubleClick(alice.screenX, alice.screenY);
             expect((await graph.getNodesScreenPositions()).length).toBe(1);
         } finally {

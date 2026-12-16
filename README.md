@@ -40,7 +40,8 @@ behind a mobile shell.
 ## Highlights
 
 - **Cypher editor.** Syntax highlighting, autocomplete, inline diagnostics with
-  "Did you mean…?" quick fixes, and a searchable query history.
+  "Did you mean…?" quick fixes, and a searchable query history. Syntax markers account
+  for Unicode and server position differences on FalkorDB 4.x and 6.x.
 - **Interactive graph canvas.** Explore results in 2D or 3D, search elements, filter by label
   and relationship type, and style nodes per label (color, size, caption).
 - **Tables and query plans.** Switch to a table view, and read `EXPLAIN` and `PROFILE` output
@@ -52,8 +53,14 @@ behind a mobile shell.
   OpenAI, Groq, xAI, Ollama or LM Studio models.
 - **Administration.** Users and roles, database configuration, personal access tokens, and an
   OpenAPI reference served at `/docs`.
+  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password.
+  Existing TLS files are temporarily reused, but newly uploaded files take precedence; a client certificate and key must be uploaded together.
 
 See the [feature overview](readme-browser.md) for every page, panel and workflow.
+
+FalkorDB Browser supports FalkorDB 4.x (C engine) and 6.x (Rust engine), on Redis or
+Valkey-backed server distributions. CI validates pinned 4.x and 6.x releases; `latest`
+continues to be the local quick-start image and the drift-canary target.
 
 ## Quick start
 
@@ -168,9 +175,13 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
 ### Testing
 
 * **Unit tests** (Node's built-in test runner, no extra tooling): `npm test`
-  Runs the `*.test.ts` suites under `app/` and `lib/`. Gated in CI by the **Build**
+  Runs the `*.test.ts` suites under `app/`, `lib/`, and `components/`, plus the coverage-tooling tests under `.github/scripts/`. Gated in CI by the **Build**
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
+* **Docker security scans** build the image with a fresh Alpine package upgrade, even
+  when other build layers are cached. For local builds that need current security fixes,
+  use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
+  build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
   `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/graphExpansion.ts`,
@@ -188,7 +199,28 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   tests or report fail, are skipped or are cancelled fails the gate, since its coverage is
   incomplete; failures in jobs that produce no coverage (installers,
   the security scan) do not, and a Codecov upload error never fails a test job
-  (`.github/scripts/coverage-gate.mjs`). Dependabot runs only get Dependabot secrets, so
+  (`.github/scripts/coverage-gate.mjs`). The gate supports the legacy jobs and the
+  FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
+  coverage when Playwright runs. If the trusted base has moved smoke coverage to a
+  path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
+  smoke coverage; before that migration, Build must still produce its smoke coverage.
+  When the gate runs, it reads requirements from the current target branch
+  rather than the PR's potentially stale base SHA. Before each success it checks
+  for PR retargeting and changes to the coverage workflow definitions; unrelated
+  base advances do not invalidate the result. A later base advance does not
+  itself refresh an existing PR status: rerun the gate and relevant coverage
+  workflows after base requirements change.
+  For PRs changing a workflow and more than 300 files, the gate conservatively
+  applies that workflow's base filters to the changed files returned by GitHub;
+  unchanged filtered workflows retain GitHub's trigger decision, while unfiltered
+  workflows are required regardless of file count. At GitHub's 3,000-file
+  API limit, differing base and head definitions are treated as changed because
+  the workflow's file record may be missing; a changed or deleted workflow is
+  required even if the returned paths are filtered out. GitHub may have skipped a
+  run based on its first 300 files, requiring the PR to be split or the run restored.
+  GitHub's PR-files API returns at most 3,000 files, so it cannot check files beyond
+  that limit.
+  Dependabot runs only get Dependabot secrets, so
   `CODECOV_TOKEN` must also be set as a Dependabot secret for their coverage to upload.
   Manual (`workflow_dispatch`) runs do not upload: the gate does not count them, and their
   uploads, named like the PR's or push's, would stand in for one that was lost.
@@ -209,23 +241,24 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   missing recordings or recorder errors fail collection, even when server coverage exists.
   Original script responses are captured in case Chromium loses a source during
   navigation; a source missing from both the recording and its response fails collection.
-  Server-only test jobs do not require or launch a browser. The gate waits for all six
-  shard uploads plus the TLS, cluster and stateless uploads, and the Docker upload
-  when the workflow declares it, not just an `e2e` flag from one job.
+  Server-only test jobs do not require or launch a browser. For each server line (4.x and
+  6.x) the updated gate waits for the smoke upload, all six shard uploads and the TLS,
+  cluster, stateless and Docker uploads,
+  not just an `e2e` or `smoke` flag from one job.
   It waits up to 15 minutes for required uploads to appear
-  and finish processing before reporting missing names. Docker is required only
-  when the measured commit's workflow declares Docker coverage; reruns of older
-  workflows retain their original requirements.
+  and finish processing before reporting missing names. Docker coverage is
+  required for the PR and push Playwright runs the gate checks; manual runs do
+  not upload coverage.
 
   Docker smoke tests still check the normal production image first. They also run against
   a separate image built with `--build-arg COVERAGE=1`; its browser and server coverage
-  is uploaded as `e2e-docker`. The report uses that container's exact `.next` artifacts
+  is uploaded separately for each server line. The report uses that container's exact `.next` artifacts
   and `COVERAGE_SERVER_ROOT=/app` to translate server paths into the reporting checkout.
   Server mappings use the V8 source-map cache or the container's copied external map;
   a missing referenced server map fails reporting rather than silently dropping hits.
   The default Docker build remains optimized and does not expose browser source maps.
-  Stacked PR branches can validate the same jobs with
-  `gh workflow run playwright.yml --ref <branch>` before their base reaches `staging`.
+  The Playwright workflow runs for every pull request, including documentation-only
+  changes and PRs targeting a stacked branch.
 * **Smoke tests vs a real FalkorDB**: `npm run test:smoke` — runs every `lib/**/*.smoke.ts`
   suite against the actual server error wording. This covers the "Did you mean…?"
   suggestions and the **error-hint drift guard**: each entry in the hint catalog
@@ -235,19 +268,90 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   `FALKORDB_SMOKE=1`, and **fail** (rather than skipping) if that is set but no server is
   reachable. Run locally with:
   ```bash
-  docker run -d -p 6379:6379 falkordb/falkordb
-  FALKORDB_SMOKE=1 npm run test:smoke   # optional: FALKORDB_URL=redis://host:port
+  docker run -d --rm --name falkordb-4x -p 6379:6379 falkordb/falkordb:v4.22.5
+  FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke
+  docker rm -f falkordb-4x
+
+  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.2.1
+  FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke
+  docker rm -f falkordb-6x
   ```
-  In CI the **Build** workflow runs these against a pinned FalkorDB release (deterministic for
-  PRs), while the scheduled **Cypher error drift canary** workflow runs the same tests against
-  `:latest` to surface drift early without blocking pull requests.
+  The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
+  testing. A 6.x tag has no `v` prefix; a 4.x tag does.
+  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases.
+  Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
+  Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
+  drift canary** tests floating releases and a pinned 4.x image.
 * **Lint**: `npm run lint`
 * **End-to-end tests** (Playwright): `npm run test:e2e`
+  The TLS reauthentication test requires a dedicated application server whose output is
+  captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
+  with `--workers=1`; it checks the server-side cause of rejected TLS credentials.
+  It also requires a disposable strict-mTLS FalkorDB on port 6381 using the CA and client
+  certificates in `tls/`. This port is also used by the ACL-persistence fixture below, so
+  run the fixtures separately. Use a disposable checkout without an existing `tls/`
+  directory or `redis-mtls.conf`, and check ports 6381 and 3000 are free before starting.
+  To create the certificates and server as CI does:
+  ```bash
+  mkdir -p tls
+  docker run --rm -d --name falkordb-tls-certs -e TLS=1 \
+    -v "$PWD/tls:/var/lib/falkordb/tls" falkordb/falkordb:v4.18.10
+  # Wait for "Ready to accept connections tls" in `docker logs falkordb-tls-certs`.
+  docker stop falkordb-tls-certs
+  sudo chown -R "$(id -u):$(id -g)" tls
+  cat > redis-mtls.conf <<'EOF'
+  protected-mode no
+  tls-port 6379
+  port 0
+  tls-cert-file /var/lib/falkordb/tls/redis.crt
+  tls-key-file /var/lib/falkordb/tls/redis.key
+  tls-ca-cert-file /var/lib/falkordb/tls/ca.crt
+  tls-auth-clients yes
+  EOF
+  docker run -d --rm --name falkordb-mtls -p 127.0.0.1:6381:6379 \
+    -v "$PWD/redis-mtls.conf:/var/lib/falkordb/data/redis.conf" \
+    -v "$PWD/tls:/var/lib/falkordb/tls" \
+    -e REDIS_ARGS=/var/lib/falkordb/data/redis.conf falkordb/falkordb:v4.18.10
+  ```
+  Wait for the server to accept TLS connections, build the app with `npm run build`, then
+  start a dedicated app with its own throwaway authentication and encryption secrets (the app
+  requires `NEXTAUTH_SECRET` and a 64-hex-character `ENCRYPTION_KEY`, and a disposable
+  checkout has no `.env.local`) and run the reauthentication test:
+  ```bash
+  NEXTAUTH_SECRET="$(openssl rand -hex 32)" ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+    SKIP_SERVER_IDENTITY_CHECK=true ./node_modules/.bin/next start > nextjs.log 2>&1 &
+  app_pid=$!
+  # Wait for the app on localhost:3000 before running Playwright.
+  E2E_AUTH_SERVER_LOG="$PWD/nextjs.log" SKIP_SERVER_IDENTITY_CHECK=true \
+    npx playwright test --workers=1 --project="[TLS - Chromium]" --project="[TLS - Firefox]" \
+    -g "reuses saved client TLS material after a password change"
+  kill "$app_pid"
+  docker stop falkordb-mtls
+  ```
+  Disable the server identity check only for this disposable test fixture. The TLS keys
+  are private; do not commit them.
   The Firefox settings project depends on the Chromium settings project because both
   mutate server-wide configuration. Selecting Firefox also runs Chromium first; do not
   bypass this dependency when both projects share a server.
   The connection manager's server-switching test also needs a second FalkorDB on port 6380
   (CI runs one as the `falkordb-pat` service): `docker run -d -p 6380:6379 falkordb/falkordb`.
+  The self-password ACL-persistence test also needs a disposable ACL-file FalkorDB on port 6381.
+  Copy the seed ACL file to a writable location (the test changes the default user's password;
+  never point this fixture at the main test database):
+  ```bash
+  mkdir -p /tmp/falkordb-reauth-acl
+  cp e2e/fixtures/acl-users.acl /tmp/falkordb-reauth-acl/users.acl
+  chmod 777 /tmp/falkordb-reauth-acl
+  cat > /tmp/falkordb-reauth-acl/redis.conf <<'EOF'
+  protected-mode no
+  aclfile /var/lib/falkordb/data/users.acl
+  EOF
+  docker run -d --rm --name falkordb-reauth-acl -p 6381:6379 \
+    -v /tmp/falkordb-reauth-acl:/var/lib/falkordb/data \
+    -e "REDIS_ARGS=/var/lib/falkordb/data/redis.conf" \
+    falkordb/falkordb:v4.18.10
+  ```
+  Remove the disposable container after the test with `docker rm -f falkordb-reauth-acl`.
 
 ## Community and support
 

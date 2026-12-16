@@ -14,6 +14,9 @@ import {
   waitForTutorialDemoLoad,
   TutorialDemoLoadPendingError,
   tutorialDemoOwnershipKey,
+  TUTORIAL_DEMO_GRAPH_TTL_SECONDS,
+  parseTutorialDemoGraphTtl,
+  refreshTutorialDemoGraphTtl,
 } from "./tutorialDemoGraphs.ts";
 
 const USER_GRAPHS = ["social-demo", "social-demo-test", "tutorial-social", "tutorial-social-demo", "my-graph"];
@@ -236,5 +239,56 @@ describe("tutorial demo graph ownership (#2202)", () => {
     assert.equal(isTutorialDemoOwnershipExpired(record, 100 + TUTORIAL_DEMO_OWNER_TTL_MS), true);
     assert.equal(isTutorialDemoOwnershipExpired({ scope, ownerId, names: [] }, 10 * TUTORIAL_DEMO_OWNER_TTL_MS), false);
     assert.equal(isTutorialDemoOwnershipExpired(record, 0), false);
+  });
+});
+
+describe("tutorial demo graph expiry (#2387)", () => {
+  it("accepts only whole-second lifetimes between a minute and a day", () => {
+    assert.equal(parseTutorialDemoGraphTtl(TUTORIAL_DEMO_GRAPH_TTL_SECONDS), TUTORIAL_DEMO_GRAPH_TTL_SECONDS);
+    assert.equal(parseTutorialDemoGraphTtl(60), 60);
+    assert.equal(parseTutorialDemoGraphTtl(86_400), 86_400);
+    for (const value of [59, 86_401, 90.5, "600", null, undefined, NaN, Infinity, {}]) {
+      assert.equal(parseTutorialDemoGraphTtl(value), null);
+    }
+  });
+
+  it("renews only demo graph names, pinned to the connection, and reports the ones it could not renew", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const responses: Record<string, number> = {
+      "/api/graph/tutorial-social-demo-a/expire": 200,
+      "/api/graph/tutorial-social-test-a/expire": 404,
+    };
+    const request = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response("{}", { status: responses[url] ?? 500 });
+    }) as unknown as typeof fetch;
+    const failed = await refreshTutorialDemoGraphTtl(
+      ["tutorial-social-demo-a", "tutorial-social-test-a", "my-graph", "tutorial-social-demo-a"],
+      "conn-1",
+      request,
+    );
+    assert.deepEqual(failed, ["tutorial-social-test-a"]);
+    assert.deepEqual(calls.map(call => call.url).sort(), [
+      "/api/graph/tutorial-social-demo-a/expire",
+      "/api/graph/tutorial-social-test-a/expire",
+    ]);
+    for (const { init } of calls) {
+      assert.equal(init.method, "POST");
+      assert.deepEqual(init.headers, { "Content-Type": "application/json", "X-Connection-Id": "conn-1" });
+      assert.deepEqual(JSON.parse(String(init.body)), { ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS });
+    }
+  });
+
+  it("sends no connection header without a connection id and treats network errors as failures", async () => {
+    let headers: HeadersInit | undefined;
+    const ok = (async (_url: string, init: RequestInit) => {
+      headers = init.headers;
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    assert.deepEqual(await refreshTutorialDemoGraphTtl(["tutorial-social-demo-a"], null, ok), []);
+    assert.deepEqual(headers, { "Content-Type": "application/json" });
+    const offline = (async () => { throw new TypeError("network"); }) as unknown as typeof fetch;
+    assert.deepEqual(await refreshTutorialDemoGraphTtl(["tutorial-social-demo-a"], null, offline), ["tutorial-social-demo-a"]);
+    assert.deepEqual(await refreshTutorialDemoGraphTtl([], null, offline), []);
   });
 });

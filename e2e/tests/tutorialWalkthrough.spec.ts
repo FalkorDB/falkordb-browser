@@ -73,6 +73,18 @@ async function mockTutorialConnectionSwitches(page: Page) {
     };
 }
 
+// Attempts every graph, accepts only the deleted or already-missing responses, and fails the test softly so a
+// cleanup problem never replaces the error that made the test fail.
+async function removeTutorialGraphs(apiCall: ApiCalls, names: Iterable<string>) {
+    const graphs = [...names];
+    const results = await Promise.allSettled(graphs.map(name => apiCall.removeGraph(name, "admin")));
+    const failures = results.flatMap((result, index) => {
+        if (result.status === "rejected") return [`${graphs[index]}: ${String(result.reason)}`];
+        return /deleted|empty key/.test(result.value.message) ? [] : [`${graphs[index]}: ${result.value.message}`];
+    });
+    expect.soft(failures, "tutorial graphs that could not be removed").toEqual([]);
+}
+
 /*
  * Full tutorial walkthrough test.
  *
@@ -172,6 +184,36 @@ test.describe("Tutorial", () => {
         await expect(page.getByTestId("toast-description").filter({ hasText: "The tutorial requires permission to create demo graphs." })).toBeVisible();
         expect(await ownershipKeys()).toEqual([]);
         expect(demoRequests).toEqual([]);
+    });
+
+    test("@admin tutorial query example can be copied and reports clipboard errors", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "true");
+            Object.defineProperty(navigator, "clipboard", {
+                configurable: true,
+                value: {
+                    writeText: async (text: string) => {
+                        if (sessionStorage.getItem("rejectTutorialCopy")) throw new Error("Clipboard unavailable");
+                        sessionStorage.setItem("copiedTutorialCode", text);
+                    },
+                },
+            });
+        });
+        await page.goto(urls.graphUrl);
+        await expect(tutorial.stepHeading).toHaveText("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(2);
+        await expect(tutorial.stepHeading).toHaveText("Query Editor");
+        await tutorial.codeCopyButton.click();
+        await expect(tutorial.toast).toContainText("Code copied to clipboard!");
+        expect(await page.evaluate(() => sessionStorage.getItem("copiedTutorialCode")))
+            .toBe("MATCH p=()-[r:KNOWS]-() WHERE r.since > 2018 RETURN p");
+
+        await page.evaluate(() => sessionStorage.setItem("rejectTutorialCopy", "true"));
+        await tutorial.codeCopyButton.click();
+        await expect(tutorial.errorToast).toContainText("Failed to copy code");
+        await tutorial.skip();
     });
 
     test("@admin re-opening the tutorial does not duplicate the demo data", async () => {
@@ -381,6 +423,7 @@ test.describe("Tutorial", () => {
 
     test("@admin returning during an unfinished recovery runs a fresh owner sweep", async () => {
         test.setTimeout(60_000);
+        await apiCall.runQuery(userGraph, "CREATE (:Mine)");
         await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
         const connections = await mockTutorialConnectionSwitches(page);
@@ -434,6 +477,25 @@ test.describe("Tutorial", () => {
             release();
             await Promise.all(routes);
         }
+    });
+
+    test("@admin tutorial canvas forwards wheel zoom without advancing", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(2);
+        await tutorial.waitForStep("Query Editor");
+        await tutorial.waitForTargetOverlay();
+        await tutorial.clickTutorialTarget('[data-testid="editorRun"]');
+        await tutorial.waitForStep("Graph Visualization");
+        await tutorial.waitForCanvasAnimationToEnd();
+        const before = (await tutorial.getCanvasScaling()).scaleX;
+        await tutorial.scrollTutorialCanvas(-200);
+        await expect.poll(async () => (await tutorial.getCanvasScaling()).scaleX).toBeGreaterThan(before);
+        await expect.poll(() => tutorial.getStepTitle()).toBe("Graph Visualization");
+        await tutorial.skip();
     });
 
     test("@admin a new tutorial heartbeat does not renew failed samples without Web Locks", async () => {
@@ -501,6 +563,66 @@ test.describe("Tutorial", () => {
                 expect(message).toMatch(/deleted|empty key/);
             }
         }
+    });
+
+    test("@admin the demo graphs expire on the server unless the open tutorial keeps renewing them (#2387)", async () => {
+        test.setTimeout(60_000);
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "true");
+            // Only the 60s ownership heartbeat may be accelerated (see the heartbeat test above).
+            localStorage.setItem("refreshInterval", "30");
+            const nativeInterval = window.setInterval.bind(window);
+            window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) =>
+                nativeInterval(handler, timeout === 60_000 ? 200 : timeout, ...args)) as typeof window.setInterval;
+        });
+        const createdTtls = new Map<string, unknown>();
+        const renewed: { name: string; body: unknown }[] = [];
+        page.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (!pathname.startsWith("/api/graph/tutorial-social-")) return;
+            const name = decodeURIComponent(pathname.split("/")[3]);
+            if (pathname.endsWith("/expire")) {
+                renewed.push({ name, body: request.postDataJSON() });
+            } else if (request.method() === "POST" && getQueryRequestParam(request, "query")?.includes("CREATE")) {
+                createdTtls.set(name, request.postDataJSON().ttl);
+            }
+        });
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+        await expect.poll(() => [...createdTtls.values()], { timeout: 30000 }).toEqual([1800, 1800]);
+        // Two renewal rounds for both graphs, so it is periodic and not a one-off after setup.
+        await expect.poll(() => renewed.length, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
+        expect(new Set(renewed.map(({ name }) => name))).toEqual(new Set(createdTtls.keys()));
+        for (const { body } of renewed) expect(body).toEqual({ ttl: 1800 });
+    });
+
+    test("@admin graph styling track selects its demo graph", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+
+        await tutorial.selectTrack(4);
+        await tutorial.waitForStep("Graph Tabs");
+        const demoGraph = await tutorial.getSelectedGraphName();
+        expect(demoGraph).not.toBe("Select Graph");
+        await expect(tutorial.layoutControl).toContainText("Radial");
+
+        await tutorial.selectTrack(1);
+        await tutorial.waitForStep("Graph Info Panel");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
+        await expect(tutorial.layoutControl).toHaveCount(0);
+
+        await tutorial.selectTrack(0);
+        await tutorial.waitForStep("Select a Graph");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.selectTrack(1);
+        await tutorial.waitForStep("Graph Info Panel");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe(demoGraph);
+        await tutorial.skip();
     });
 
     test("@admin returning to a recovered connection waits for its new cleanup activation", async () => {
@@ -636,6 +758,26 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@admin a late tutorial target replaces the fallback Next button", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        const restore = await tutorial.temporarilyRemoveGraphSelector();
+        try {
+            await tutorial.selectTrack(0);
+            await tutorial.waitForStep("Select a Graph");
+            await expect(tutorial.nextStepButton).toBeEnabled();
+        } finally {
+            await restore();
+        }
+        await expect(tutorial.nextStepButton).toHaveCount(0);
+        await tutorial.clickTutorialTarget('[data-testid="selectGraph"]');
+        await tutorial.waitForStep("Manage Graphs");
+        await tutorial.skip();
+    });
+
     test("@admin ordinary browsing without ownership does not wait for failed discovery", async () => {
         await apiCall.runQuery(userGraph, "CREATE (:Mine)");
         await browser.createNewPage(TutorialPanel);
@@ -732,7 +874,9 @@ test.describe("Tutorial", () => {
         expect(creations).toEqual([]);
         expect(await page.evaluate(key => localStorage.getItem(key), badKey)).toBe("not-json");
         await page.evaluate(key => localStorage.removeItem(key), badKey);
-        await page.reload();
+        // Not a reload: with one user graph on the shared DB the app selects it and
+        // writes ?graph= into the URL, and a share link holds the tutorial back.
+        await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
         await page.getByTestId("skipTutorial").click();
         await expect(page.getByTestId("tutorialSpotlight")).toHaveCount(0, { timeout: 30000 });
@@ -1147,11 +1291,121 @@ test.describe("Tutorial", () => {
             await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => oldNames.includes(name)), { timeout: 30000 }).toBe(false);
             await tutorial.clickNextButton();
             await tutorial.waitForStep("Select a Graph");
-            // Replay clears the flag; the late Skip cleanup must not mark the tutorial as seen.
+            // Skip saved the flag when clicked; Replay cleared it, and the late cleanup must not set it again.
             expect(await page.evaluate(() => localStorage.getItem("tutorial"))).not.toBe("false");
         } finally {
             release();
             await Promise.all(routes);
+        }
+    });
+
+    test("@admin closing the tab right after Skip keeps the tutorial dismissed and reclaims its graphs", async ({ page }) => {
+        test.setTimeout(120_000);
+        // Seeded once per profile: an init script that rewrites `tutorial` on every
+        // load would hide whether Skip persisted it.
+        await page.context().addInitScript(() => {
+            if (localStorage.getItem("e2eSeeded")) return;
+            localStorage.removeItem("tutorial");
+            localStorage.setItem("whatsNewSeen", "v9999.0.0");
+            localStorage.setItem("e2eSeeded", "true");
+        });
+        const created = new Set<string>();
+        const trackCreates = (target: Page) => target.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (request.method() === "POST" && pathname.startsWith("/api/graph/tutorial-social-")
+                && getQueryRequestParam(request, "query")?.includes("CREATE")) {
+                created.add(decodeURIComponent(pathname.split("/")[3]));
+            }
+        });
+        // Skip's cleanup reads the graph list before its first DELETE, so holding
+        // every list read after the click keeps all DELETEs unsent until the tab is gone.
+        let leaving = false;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const held: Promise<void>[] = [];
+        await page.route("**/api/graph", route => {
+            if (!leaving || route.request().method() !== "GET") return route.fallback();
+            // The page is closed by then, so releasing the request may fail.
+            const pending = gate.then(() => route.continue()).catch(() => undefined);
+            held.push(pending);
+            return pending;
+        });
+        // Which tab sent a DELETE for a tutorial graph: the scenario is only the reported one if the
+        // original tab sent none before it closed, and the reopened tab is what removed the graphs.
+        const deletes = { original: [] as string[], reopened: [] as string[] };
+        const trackDeletes = (target: Page, sent: string[]) => target.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (request.method() === "DELETE" && pathname.startsWith("/api/graph/tutorial-social-")) {
+                sent.push(decodeURIComponent(pathname.split("/")[3]));
+            }
+        });
+        trackCreates(page);
+        trackDeletes(page, deletes.original);
+        const reopened = await page.context().newPage();
+        trackCreates(reopened);
+        trackDeletes(reopened, deletes.reopened);
+        try {
+            await page.goto(urls.graphUrl);
+            await new TutorialPanel(page).waitForStep("Welcome to FalkorDB Browser", 30000);
+            expect(await readOwnedTutorialGraphs(page)).toHaveLength(2);
+            expect(created.size).toBe(2);
+            leaving = true;
+            await page.getByTestId("skipTutorial").click();
+            await expect.poll(() => held.length).toBeGreaterThan(0);
+            expect(deletes.original, "the original tab must not have sent a DELETE before it closed").toEqual([]);
+            await page.close();
+
+            await reopened.goto(urls.graphUrl);
+            await expect(reopened.getByTestId("selectGraph")).toBeVisible({ timeout: 30000 });
+            await expect(reopened.getByTestId("tutorialSpotlight")).toHaveCount(0);
+            expect(await reopened.evaluate(() => localStorage.getItem("tutorial"))).toBe("false");
+            await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => created.has(name)), { timeout: 30000 }).toBe(false);
+            expect(created.size).toBe(2);
+            expect(new Set(deletes.reopened), "the reopened tab reclaimed exactly the abandoned pair").toEqual(created);
+            expect(deletes.original).toEqual([]);
+        } finally {
+            release();
+            await Promise.all(held);
+            // Live graph pages poll graph info and can recreate a deleted graph.
+            await page.close();
+            await reopened.close();
+            await removeTutorialGraphs(apiCall, created);
+        }
+    });
+
+    test("@admin Skip still cleans up and closes when the dismissal cannot be saved", async ({ page }) => {
+        test.setTimeout(90_000);
+        await page.context().addInitScript(() => {
+            if (localStorage.getItem("e2eSeeded")) return;
+            localStorage.removeItem("tutorial");
+            localStorage.setItem("whatsNewSeen", "v9999.0.0");
+            localStorage.setItem("e2eSeeded", "true");
+            const nativeSetItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function setItem(key: string, value: string) {
+                if (key === "tutorial") throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+                return nativeSetItem.call(this, key, value);
+            };
+        });
+        // Tracked from the requests before navigating, so a setup that stalls still leaves exact names to remove.
+        const names = new Set<string>();
+        page.on("request", request => {
+            const { pathname } = new URL(request.url());
+            if (request.method() === "POST" && pathname.startsWith("/api/graph/tutorial-social-")
+                && getQueryRequestParam(request, "query")?.includes("CREATE")) {
+                names.add(decodeURIComponent(pathname.split("/")[3]));
+            }
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            await new TutorialPanel(page).waitForStep("Welcome to FalkorDB Browser", 30000);
+            expect(await readOwnedTutorialGraphs(page)).toHaveLength(2);
+            expect(names.size).toBe(2);
+            await page.getByTestId("skipTutorial").click();
+            await expect(page.getByTestId("tutorialSpotlight")).toHaveCount(0);
+            await expect.poll(async () => (await apiCall.getGraphs()).opts.some(name => names.has(name)), { timeout: 30000 }).toBe(false);
+        } finally {
+            await page.close();
+            await removeTutorialGraphs(apiCall, names);
         }
     });
 
@@ -1719,7 +1973,9 @@ test.describe("Tutorial", () => {
             const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
             await browser.setPageToFullScreen();
             await tutorial.changeLocalStorage("true");
-            await tutorial.refreshPage();
+            // A reload would keep any ?graph= the app wrote for an auto-selected graph,
+            // and a share link holds the tutorial back.
+            await browser.navigateTo(urls.graphUrl);
             await tutorial.waitForStep("Welcome to FalkorDB Browser");
             await tutorial.skip();
 
@@ -2069,6 +2325,34 @@ test.describe("Tutorial", () => {
             localStorage.getItem("tutorial")
         );
         expect(tutorialFlag).toBe("false");
+    });
+
+    test("@admin tutorial track shortcuts restore the required graph view", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+
+        await tutorial.selectTrack(2);
+        await tutorial.waitForStep("Query Editor");
+        await expect(tutorial.graphTab).toHaveAttribute("data-state", "active");
+        await expect.poll(() => tutorial.renderedRelationships()).toEqual(["KNOWS"]);
+
+        await tutorial.selectTrack(3);
+        await tutorial.waitForStep("Graph View");
+        await expect(tutorial.schemaView).toBeVisible();
+
+        await tutorial.selectTrack(4);
+        await tutorial.waitForStep("Graph Tabs");
+        await expect(tutorial.graphTab).toHaveAttribute("data-state", "active");
+        await expect(tutorial.layoutControl).toContainText("Radial");
+        await expect.poll(() => tutorial.renderedRelationships()).toEqual(["MANAGES"]);
+
+        await tutorial.selectTrack(0);
+        await tutorial.waitForStep("Select a Graph");
+        await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.skip();
     });
 
     test("@admin validate that clicking away doesn't dismiss the tutorial", async () => {

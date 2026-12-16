@@ -3,11 +3,12 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
+import { classifyConnectionPin } from "@/lib/active-connection";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -34,12 +35,13 @@ import GraphInfoProvider, { type GraphInfoPendingUpdates, type GraphInfoSync } f
 import { GRAPH_OFFLOAD_VERSION_THRESHOLD, MEMORY_USAGE_VERSION_THRESHOLD } from "./utils";
 import ProviderLayout from "./components/ProviderLayout";
 import { DemoLoadOutcome } from "./components/Tutorial";
+import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES, parseMaxSavedMessages } from "@/lib/maxSavedMessages";
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
 import { DEFAULT_NODE_EXPANSION_LIMIT, parseStoredNodeExpansionLimit } from "@/lib/graphExpansion";
 import { reconcilePendingQueryHistoryProfileUpdates, updateQueryHistoryProfile, type QueryHistoryProfileUpdate } from "./graph/queryHistoryProfile";
-import { TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
+import { TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY, TUTORIAL_DEMO_GRAPH_TTL_SECONDS, TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, refreshTutorialDemoGraphTtl, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
 
 /**
  * A live snapshot of everything the graph view is showing.
@@ -809,7 +811,16 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
-    saveSettings: async () => {
+    saveSettings: () => {
+      if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
+        toast({
+          title: "Invalid Input",
+          description: `Please set 'Store latest interactions' between ${MIN_SAVED_MESSAGES} and ${MAX_SAVED_MESSAGES}.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+
       // Save settings to local storage
       localStorage.setItem("runDefaultQuery", newRunDefaultQuery.toString());
       localStorage.setItem("timeout", newTimeout.toString());
@@ -868,6 +879,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         title: "Settings saved",
         description: "Your settings have been saved.",
       });
+      return true;
     },
     resetSettings: () => {
       setNewRunDefaultQuery(runDefaultQuery);
@@ -1423,20 +1435,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const gInd = pin?.isCurrent ? ((i: "online" | "offline") => { if (!superseded()) setIndicator(i); }) : setIndicator;
 
     if (type === "(property key)") {
-      const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
-      const query = "CALL db.propertyKeys() YIELD propertyKey as info";
-      const sse = await getSSEGraphResult(
-        `/api/graph/${prepareArg(name)}?query=${prepareArg(query)}${readOnlyParam}`,
-        gToast,
-        gInd,
-        { connectionId: cid, method: "POST" },
-      ) as { data?: Array<{ info?: unknown }> };
-
-      if (superseded() || !sse || !Array.isArray(sse.data)) return [];
-
-      return sse.data
-        .map((entry) => (typeof entry?.info === "string" ? entry.info : undefined))
-        .filter((value): value is string => typeof value === "string");
+      const keys = await getPropertyKeys(name, gToast, gInd, { connectionId: cid });
+      return superseded() ? [] : keys;
     }
 
     const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
@@ -1654,7 +1654,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         const errorMessage = (err as Error).message || "";
         // Edited while it ran: its markers and fix would land on the new text.
         if (editorQueryRef.current === q) {
-          setDiagnostics(computeEditorDiagnostics(newQuery.text, errorMessage));
+          setDiagnostics(computeEditorDiagnostics(newQuery.text, errorMessage, query));
           setLastFailure({ query: newQuery.text, errorMessage });
         }
 
@@ -2256,11 +2256,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // the server declined the switch, so the prefix still describes the other
     // connection.
     const pinAndSync = async (id: string) => {
-      const sameConnection = getActiveConnectionIdGlobal() === null
-        && sessionConnectionIdRef.current === id;
+      const pin = classifyConnectionPin(getActiveConnectionIdGlobal(), sessionConnectionIdRef.current, id);
       // null → B bumps no epoch, so a tab query or graph list read under the
       // session's connection could otherwise commit into B's state once the prefix moves.
-      if (!sameConnection) {
+      if (pin === "changed") {
         bumpContextGen();
         supersedeGraphLists();
       }
@@ -2268,7 +2267,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
       // Capture the JWT identity before updateSession can adopt a different id.
-      sameConnectionBootstrapRef.current = sameConnection ? { id, epoch: pinnedEpoch } : null;
+      // Repeated discovery must not erase a bootstrap waiting for its React commit.
+      if (pin !== "already-pinned") {
+        sameConnectionBootstrapRef.current = pin === "same-session-bootstrap" ? { id, epoch: pinnedEpoch } : null;
+      }
       try {
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {
@@ -2449,7 +2451,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const loadedGraphsSortOrder = normalizeGraphSortOrder(localStorage.getItem("graphsSortOrder"));
       setGraphsSortOrder(loadedGraphsSortOrder);
       setNewGraphsSortOrder(loadedGraphsSortOrder);
-      setMaxSavedMessages(parseInt(localStorage.getItem("maxSavedMessages") || "5", 10));
+      setMaxSavedMessages(parseMaxSavedMessages(localStorage.getItem("maxSavedMessages")));
       setShowPropertyKeyPrefix(localStorage.getItem("showPropertyKeyPrefix") === "true");
       setCypherOnly(localStorage.getItem("cypherOnly") === "true");
       setColumnWidth(parseInt(localStorage.getItem("columnWidth") || "25", 10));
@@ -3131,7 +3133,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     if (window.sessionStorage.getItem(noticeKey)) return;
     toast({
       title: "Tutorial samples retained",
-      description: "Some earlier tutorial creations could not be confirmed. Their names were retained for manual verification and will not be deleted automatically.",
+      description: "Some earlier tutorial creations could not be confirmed. Their names were retained for manual verification and will not be deleted by the app.",
     });
     window.sessionStorage.setItem(noticeKey, "true");
   }, [toast]);
@@ -3259,6 +3261,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         if (cancelled) return;
         // The session sync may still be running; keep renewing once the connection is readable.
         let connection: TutorialConnection | null = null;
+        let renewals = 0;
         const renew = () => {
           if (tutorialSampleActivationRef.current !== tutorialActivationRef.current) return;
           const current = readTutorialConnection(false);
@@ -3267,6 +3270,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
           if (current.scope !== connection.scope || current.cid !== connection.cid) return;
           const ownership = readTutorialDemoOwnership(connection.scope, ownerId);
           if (ownership.names.length > 0) writeTutorialDemoOwnership(connection.scope, ownerId, ownership.names);
+          // Best effort and not tied to ownership: a missed renewal only lets abandoned graphs expire sooner.
+          if (ownership.names.length > 0 && renewals++ % TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY === 0) {
+            void refreshTutorialDemoGraphTtl(ownership.names, connection.cid);
+          }
         };
         renew();
         heartbeat = window.setInterval(() => {
@@ -3463,8 +3470,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       // The demo queries are internal setup, so silence the SSE parse detail and
       // report the failure once below.
       const loads = await Promise.allSettled([
-        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[0])}?query=${prepareArg(socialQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true }),
-        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[1])}?query=${prepareArg(socialTestQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true })
+        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[0])}?query=${prepareArg(socialQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS }),
+        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[1])}?query=${prepareArg(socialTestQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS })
       ]);
 
       const failedLoad = loads.find((load): load is PromiseRejectedResult => load.status === "rejected");
@@ -3593,7 +3600,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         toast({
           title: "Tutorial cleanup failed",
           description: hasPendingOwnership
-            ? "Some confirmed tutorial samples may remain and cleanup will be retried on your next visit. Unconfirmed samples were retained for manual verification and will not be deleted automatically."
+            ? "Some confirmed tutorial samples may remain and cleanup will be retried on your next visit. Unconfirmed samples were retained for manual verification and will not be deleted by the app."
             : "Some tutorial samples may remain. Cleanup will be retried on your next visit.",
         });
       }
@@ -3608,7 +3615,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         toast({
           title: "Tutorial cleanup failed",
           description: hasPendingOwnership
-            ? "Could not verify your graph list. It will be refreshed before restoring a selection. Unconfirmed samples were retained for manual verification and will not be deleted automatically."
+            ? "Could not verify your graph list. It will be refreshed before restoring a selection. Unconfirmed samples were retained for manual verification and will not be deleted by the app."
             : "Could not verify your graph list. It will be refreshed before restoring a selection.",
         });
       }
