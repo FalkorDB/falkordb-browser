@@ -94,7 +94,24 @@ describe("parseOptimizeResponse", () => {
     assert.equal(parseOptimizeResponse('["not", "an", "object"]', "RETURN 1"), null);
     assert.equal(parseOptimizeResponse('{"explanation":"x"}', "RETURN 1"), null);
     assert.equal(parseOptimizeResponse('{"explanation":" ","suggestions":[]}', "RETURN 1"), null);
-    assert.equal(parseOptimizeResponse("x".repeat(32_001), "RETURN 1"), null);
+  });
+
+  it("accepts valid responses at the size limit and rejects them above it", () => {
+    const responseOfLength = (length: number) => {
+      const prefix = '{"explanation":"ok","suggestions":[],"padding":"';
+      const suffix = '"}';
+      return `${prefix}${"x".repeat(length - prefix.length - suffix.length)}${suffix}`;
+    };
+    const atLimit = responseOfLength(32_000);
+    const overLimit = responseOfLength(32_001);
+
+    assert.equal(atLimit.length, 32_000);
+    assert.equal(overLimit.length, 32_001);
+    assert.deepEqual(parseOptimizeResponse(atLimit, "RETURN 1"), {
+      explanation: "ok",
+      suggestions: [],
+    });
+    assert.equal(parseOptimizeResponse(overLimit, "RETURN 1"), null);
   });
 });
 
