@@ -207,6 +207,61 @@ test("@admin optimize asks for per-request guidance without a remembered-consent
   }
 });
 
+test("@admin optimize recovers from malformed and unavailable responses", async ({ page }) => {
+  const graphName = getRandomString("aiOptimizeRecovery");
+  const query = "RETURN 1 AS result";
+  const requests: Record<string, unknown>[] = [];
+  await page.addInitScript(initializeLocalStorage());
+  await page.addInitScript(() => {
+    localStorage.setItem("chatModelSource", "local");
+    localStorage.setItem("localLlmProvider", "ollama");
+    localStorage.setItem("model", "ollama::llama3.2");
+  });
+  await page.route("https://graphrag.falkordb.com/scripts/widget-chat.js*", route => route.abort());
+  await page.route("**/api/chat/optimize", async route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      await route.fulfill({ json: { explanation: 42 } });
+    } else if (requests.length === 2) {
+      await route.abort("failed");
+    } else {
+      await route.fulfill({ json: {
+        explanation: "The query is ready.", suggestions: [], executionPlan: ["Results"],
+      } });
+    }
+  });
+  expect((await page.request.post(`${urls.api.graphUrl}${graphName}`, {
+    headers: { Origin: new URL(baseUrl).origin },
+  })).ok()).toBe(true);
+  try {
+    await page.goto(`${urls.graphUrl}?graph=${encodeURIComponent(graphName)}&query=${encodeURIComponent(query)}`);
+    const ai = new AiAssistComponent(page);
+    await expect(ai.editorContainer).toHaveAttribute("data-value", query, { timeout: 30_000 });
+
+    for (const message of [
+      "The AI returned an invalid optimization response. Please try again.",
+      "Couldn't reach the optimizer. Please try again.",
+    ]) {
+      await ai.openOptimize();
+      await ai.optimizeAnalyzeButton.click();
+      await expect(ai.errorToast.filter({ hasText: message })).toBeVisible();
+      await expect(ai.optimizeDialog).toHaveCount(0);
+      await expect(ai.editorContainer).toHaveAttribute("data-value", query);
+    }
+
+    await ai.openOptimize();
+    await ai.optimizeAnalyzeButton.click();
+    await expect(ai.optimizeExplanation).toHaveText("The query is ready.");
+    await expect(ai.editorContainer).toHaveAttribute("data-value", query);
+    expect(requests.map(request => request.query)).toEqual([query, query, query]);
+  } finally {
+    await page.close();
+    expect((await page.request.delete(`${urls.api.graphUrl}${graphName}`, {
+      headers: { Origin: new URL(baseUrl).origin },
+    })).ok()).toBe(true);
+  }
+});
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   for (const feature of ["chat", "fix", "optimize"] as const) {
     test(`@admin ${feature} copies and inserts without execution at ${viewport.width}px`, async ({ page }) => {

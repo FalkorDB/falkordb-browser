@@ -389,6 +389,34 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);        
     });
 
+    test("@admin double-clicking an older history entry reruns that query", async () => {
+        const graphName = getRandomString("queryhistory-doubleclick");
+        const olderQuery = "CREATE (:HistoryOlder)";
+        const newerQuery = "CREATE (:HistoryNewer)";
+
+        await withGraphCleanup(apicalls, [graphName], async () => {
+            await apicalls.addGraph(graphName);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            await graph.runQueries([olderQuery, newerQuery]);
+
+            const count = async (label: string) => Number((await apicalls.runQuery(
+                graphName, `MATCH (n:${label}) RETURN count(n) AS c`
+            )).data[0].c);
+            await expect.poll(() => count("HistoryOlder")).toBe(1);
+            await expect.poll(() => count("HistoryNewer")).toBe(1);
+
+            await graph.clickQueryHistoryButton();
+            await expect(graph.selectQueryHistoryButton(olderQuery)).toBeVisible();
+            await expect(graph.selectQueryHistoryButton(newerQuery)).toBeVisible();
+            await graph.doubleClickHistoryQuery(olderQuery);
+            await expect(graph.historyPanel).toBeHidden();
+            await expect.poll(() => count("HistoryOlder")).toBe(2);
+            expect(await count("HistoryNewer")).toBe(1);
+        });
+    });
+
     test(`@admin verify query selection from history displays the correct query`, async () => {
         const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
         await browser.setPageToFullScreen();

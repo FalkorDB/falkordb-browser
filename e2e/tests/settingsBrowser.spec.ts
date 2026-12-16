@@ -1115,6 +1115,26 @@ test.describe('@browser Browser Settings tests', () => {
         expect(await settingsBrowserPage.isChatApiKeyPresent(secondEditedApiKey)).toBe(false);
     });
 
+    test('@readwrite cancelling API key deletion keeps the saved key', async () => {
+        const settingsBrowserPage = await browser.createNewPage(SettingsBrowserPage, urls.settingsUrl);
+        const page = await browser.getPage();
+        await page.route("**/api/chat/models**", route => route.fulfill({ json: { models: [] } }));
+        const apiKey = `sk-e2e-cancel-delete-${getRandomString("key")}`;
+
+        try {
+            await settingsBrowserPage.expandChatSection();
+            await settingsBrowserPage.selectApiKeyModelSource();
+            await settingsBrowserPage.waitForChatApiKeyInputEnabled();
+            await settingsBrowserPage.addChatApiKey(apiKey);
+            await settingsBrowserPage.cancelDeleteChatApiKey(apiKey);
+            expect(await settingsBrowserPage.isChatApiKeyPresent(apiKey)).toBe(true);
+        } finally {
+            if (await settingsBrowserPage.isChatApiKeyPresent(apiKey)) {
+                await settingsBrowserPage.deleteChatApiKey(apiKey);
+            }
+        }
+    });
+
     test('@readwrite Chat API key visibility stays hidden when editing and cancelling or saving', async () => {
         const settingsBrowserPage = await browser.createNewPage(SettingsBrowserPage, urls.settingsUrl);
         const apiKey = `sk-e2e-${getRandomString("key")}`;

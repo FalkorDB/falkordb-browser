@@ -155,6 +155,10 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.selectQueryHistory(queryNumber), (el) => el.click(), `query history button`);
     }
 
+    async doubleClickHistoryQuery(query: string): Promise<void> {
+        await this.selectQueryHistoryButton(query).dblclick();
+    }
+
     /** Runs each query in turn from the main editor, leaving the history panel closed. */
     async runQueries(queries: string[]): Promise<void> {
         for (const query of queries) {

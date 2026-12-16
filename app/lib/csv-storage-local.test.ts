@@ -200,6 +200,27 @@ test("cleanupExpired keeps temp files newer than the cutoff", async () => {
     assert.ok(fs.existsSync(path.join(getCsvTempBaseDir(), OWNER_B, `${key}.csv`)));
 });
 
+test("cleanupExpired leaves CSV files in directories that are not valid owners", async () => {
+    const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "csv-local-invalid-owner-test-"));
+    const originalRoot = process.env.CSV_LOCAL_TEMP_DIR;
+    try {
+        process.env.CSV_LOCAL_TEMP_DIR = isolatedRoot;
+        const ownerPath = path.join(getCsvTempBaseDir(), "not-an-owner");
+        const filePath = path.join(ownerPath, `${KEY_1}.csv`);
+        fs.mkdirSync(ownerPath, { recursive: true });
+        fs.writeFileSync(filePath, "keep outside the owner namespace\n");
+        const old = Date.now() / 1000 - 3600;
+        fs.utimesSync(filePath, old, old);
+
+        assert.equal(await new LocalCsvStorage().cleanupExpired(Date.now()), 0);
+        assert.equal(fs.readFileSync(filePath, "utf-8"), "keep outside the owner namespace\n");
+    } finally {
+        if (originalRoot === undefined) delete process.env.CSV_LOCAL_TEMP_DIR;
+        else process.env.CSV_LOCAL_TEMP_DIR = originalRoot;
+        fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    }
+});
+
 test("cleanupExpired treats an uninitialized storage directory as empty", async () => {
     const originalRoot = process.env.CSV_LOCAL_TEMP_DIR;
     try {

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import urls from "../config/urls.json";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import MobileGraphPage from "../logic/POM/mobileGraphPage";
+import QueryHistory from "../logic/POM/queryHistoryComponent";
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString } from "../infra/utils";
 
@@ -127,6 +128,36 @@ test.describe("@admin Mobile layout", () => {
         await graph.selectorMore.click();
         await expect(graph.uploadTrigger).toBeVisible();
         await expect(graph.queryHistoryTrigger).toBeVisible();
+    });
+
+    test("A history long press starts a touch selection for bulk deletion", async () => {
+        const graph = await browser.createNewPage(MobileGraphPage, urls.graphUrl);
+        const history = new QueryHistory(await browser.getPage());
+        const tag = getRandomString("mobile-history");
+        const [first, kept, last] = [`RETURN '${tag}-first'`, `RETURN '${tag}-kept'`, `RETURN '${tag}-last'`];
+
+        await graph.selectGraphByName(graphName);
+        await graph.closeGraphInfoSheet();
+        await expect.poll(() => graph.isSheetOpen(graph.graphInfoSheet)).toBe(false);
+        await history.runQueries([first, kept, last]);
+        await graph.selectorMore.click();
+        await graph.queryHistoryTrigger.click();
+        await expect(history.selectQueryHistoryButton(first)).toBeVisible();
+
+        await graph.holdUntilSelected(history.selectQueryHistoryButton(first), history.historySelectedCount);
+        await expect(history.historySelectedCount).toHaveText("1");
+        await history.selectQueryHistoryText(kept).tap();
+        await expect(history.historySelectedCount).toHaveText("2");
+        await history.selectQueryHistoryText(last).tap();
+        await expect(history.historySelectedCount).toHaveText("3");
+        await history.selectQueryHistoryText(kept).tap();
+        await expect(history.historySelectedCount).toHaveText("2");
+        await history.clickHistoryDelete();
+
+        await expect(history.selectQueryHistory(first)).toHaveCount(0);
+        await expect(history.selectQueryHistory(last)).toHaveCount(0);
+        await expect(history.selectQueryHistory(kept)).toBeVisible();
+        await expect(history.historySelectedCount).toHaveText("");
     });
 
     // A phone cannot hover, so every icon-only button would be unlabelled if the

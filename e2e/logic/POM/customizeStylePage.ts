@@ -293,6 +293,14 @@ export default class CustomizeStylePage extends GraphInfoPage {
     );
   }
 
+  async selectRgbColor(color: string): Promise<void> {
+    await interactWhenVisible(
+      this.rgbColorInput,
+      (el) => el.fill(color),
+      "RGB Color Input"
+    );
+  }
+
   async setRgbColorHexInput(hexColor: string): Promise<void> {
     await interactWhenVisible(
       this.rgbColorHexInput,
