@@ -44,6 +44,7 @@ const {
   fetchOptions,
   formatSyntaxError,
   getConnectionEpoch,
+  getDefaultQuery,
   getGraphListGeneration,
   getMemoryUsage,
   getMetaStats,
@@ -207,6 +208,19 @@ describe("formatSyntaxError", () => {
     assert.match(start, /<span class="font-bold text-xl underline mx-1">A<\/span>BC/);
     assert.match(end, /AB<span class="font-bold text-xl underline mx-1">C<\/span>/);
     assert.match(empty, /<span class="font-bold text-xl underline mx-1"> <\/span>/);
+  });
+});
+
+describe("getDefaultQuery", () => {
+  it("uses the graph query fallback when no saved query is available", () => {
+    const defaultQuery = "MATCH (n) OPTIONAL MATCH (n)-[e]-(m) RETURN * LIMIT 100";
+
+    assert.equal(getDefaultQuery(), defaultQuery);
+    assert.equal(getDefaultQuery(""), defaultQuery);
+  });
+
+  it("preserves a saved graph query", () => {
+    assert.equal(getDefaultQuery("MATCH (n:Person) RETURN n"), "MATCH (n:Person) RETURN n");
   });
 });
 
