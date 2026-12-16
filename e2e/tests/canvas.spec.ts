@@ -1008,6 +1008,37 @@ test.describe('Canvas Tests', () => {
             expect(after).toHaveLength(expectedNeighbors + 1);
         }
 
+        for (const [hub, completeness, title, description, expectedNodes] of [
+            ["below", "possibly-truncated", "Expansion may be incomplete", "additional neighbors may be hidden", 2],
+            ["at", "unknown", "Expansion completeness unknown", "database result cap could not be verified", 3],
+        ] as const) {
+            const matchesExpansion = (url: URL) =>
+                url.pathname.startsWith(`/api/graph/${encodeURIComponent(graphName)}/`)
+                && url.searchParams.has("expansionLimit");
+            await page.route(matchesExpansion, async (route) => {
+                const response = await route.fetch();
+                const body = await response.json();
+                await route.fulfill({ response, json: { ...body, completeness } });
+            });
+            await graph.insertQuery(`MATCH (hub:Hub {name:'${hub}'}) RETURN hub LIMIT 1`);
+            await graph.clickRunQuery(false);
+            await page.waitForFunction(() => {
+                const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+                return data?.nodes?.length === 1;
+            });
+            await graph.clickCenterControl();
+            const [node] = await graph.readNodesScreenPositions();
+            await graph.elementDoubleClick(node.screenX, node.screenY);
+            const warning = graph.toast.filter({ hasText: title });
+            await expect(warning).toContainText(description);
+            await page.waitForFunction((count) => {
+                const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+                return data?.nodes?.length === count;
+            }, expectedNodes);
+            await warning.locator("[toast-close]").click();
+            await page.unroute(matchesExpansion);
+        }
+
         await page.evaluate(() => localStorage.setItem("expansionLimit", "0"));
         const selectedGraphUrl = page.url();
         await browser.navigateTo(selectedGraphUrl);
