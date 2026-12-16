@@ -21,7 +21,8 @@ whose final `RETURN` has none. A limit of 0 (shown as ∞) adds no `LIMIT`; trai
   of results to the canvas. The database's `RESULTSET_SIZE` cap remains independent and can
   still limit an unlimited expansion. The browser warns when the extra row proves truncation,
   when the response reaches the server cap (more results may be hidden), or when the cap is
-  zero, unavailable, or changes across the query. Matching cap readings before and after the
+  zero, unavailable, changes across the query, or cannot be tied to the query node in a
+  cluster. Matching cap readings before and after the
   query reduce the chance of a concurrent configuration change causing a false completeness
   status, but cannot detect a change that is reverted between those reads. Checking the server
   cap avoids a full-neighbor count query, which would traverse every relationship and undermine

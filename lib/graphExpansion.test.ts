@@ -65,6 +65,14 @@ describe("node expansion limits", () => {
     assert.equal(parseServerResultSetLimit(["RESULTSET_SIZE", 0]), 0);
   });
 
+  it("does not trust a keyless cap read from a cluster or unknown server mode", () => {
+    const config = ["RESULTSET_SIZE", "2"];
+    assert.equal(parseServerResultSetLimit(config, "redis_mode:cluster\r\n"), null);
+    assert.equal(parseServerResultSetLimit(config, ""), null);
+    assert.equal(parseServerResultSetLimit(config, "redis_mode:standalone\r\n"), 2);
+    assert.equal(parseServerResultSetLimit(config, "server_mode:standalone\r\n"), 2);
+  });
+
   it("treats unavailable or malformed server result caps as unknown", () => {
     for (const config of [null, [], ["OTHER", "2"], ["RESULTSET_SIZE", "-1"], ["RESULTSET_SIZE", "1.5"], ["RESULTSET_SIZE", "9007199254740992"]]) {
       assert.equal(parseServerResultSetLimit(config), null);

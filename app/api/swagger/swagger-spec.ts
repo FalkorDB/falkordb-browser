@@ -1523,7 +1523,7 @@ const swaggerSpec = {
                     completeness: {
                       type: "string",
                       enum: ["complete", "truncated", "possibly-truncated", "unknown"],
-                      description: "Whether the returned expansion is known complete under matching RESULTSET_SIZE readings, confirmed truncated, may have hit the server cap, or could not be verified."
+                      description: "Whether the returned expansion is known complete under matching RESULTSET_SIZE readings, confirmed truncated, may have hit the server cap, or could not be verified (including when the query node's cap cannot be identified in a cluster)."
                     }
                   }
                 }

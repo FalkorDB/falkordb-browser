@@ -812,6 +812,14 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
     saveSettings: () => {
+      if (parseStoredNodeExpansionLimit(newExpansionLimit.toString()).invalid) {
+        toast({
+          title: "Invalid Input",
+          description: "Please set Node Expansion Limit to a non-negative safe integer below 9007199254740991.",
+          variant: "destructive",
+        });
+        return false;
+      }
       if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
         toast({
           title: "Invalid Input",

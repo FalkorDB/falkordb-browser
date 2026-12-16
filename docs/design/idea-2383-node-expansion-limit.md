@@ -30,6 +30,9 @@ both `GRAPH.QUERY` and `GRAPH.RO_QUERY`, plus zero. Keep the pure expansion modu
 Risks and deferred — The server silently caps rows, so a cap at or below the requested expansion
 limit can hide additional neighbors. Use conservative completeness metadata and warn rather than
 claiming completeness when the cap is reached, zero, unavailable, or changes across the query.
-Two config reads cannot detect a change that is reverted between them. A full adjacency count is
+Keyless config reads cannot identify the query node in a cluster, so cluster completeness is
+unknown unless the extra row proves truncation. For standalone connections, the cap reads use
+the same connection and a change of connection makes completeness unknown. Two config reads
+cannot detect a change that is reverted between them. A full adjacency count is
 deferred because it traverses all relationships and defeats bounded expansion's performance
 benefit.

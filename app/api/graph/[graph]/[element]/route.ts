@@ -38,13 +38,18 @@ export async function GET(
       const limit = parseNodeExpansionLimit(request.nextUrl.searchParams.get("expansionLimit"));
       const graph = client.selectGraph(graphId);
       const query = buildNodeExpansionQuery(limit);
-      const readServerLimit = async (): Promise<number | null> => {
+      const readServerLimit = async () => {
         try {
-          const serverLimit = parseServerResultSetLimit(await client.configGet("RESULTSET_SIZE"));
+          const connection = await client.connection;
+          const serverInfo = await connection.info("server");
+          const serverLimit = parseServerResultSetLimit(
+            await connection.falkordb.configGet("RESULTSET_SIZE"),
+            serverInfo
+          );
           if (serverLimit === null) {
-            console.error("Could not read a valid RESULTSET_SIZE while expanding a node.");
+            console.warn("Could not verify the query node's RESULTSET_SIZE while expanding a node.");
           }
-          return serverLimit;
+          return { connection, serverLimit };
         } catch (error) {
           console.error("Could not read RESULTSET_SIZE while expanding a node:", error);
           return null;
@@ -63,8 +68,10 @@ export async function GET(
       const completeness = getNodeExpansionCompleteness(
         result.data.length,
         limit,
-        serverLimitBefore,
-        serverLimitAfter
+        serverLimitBefore?.serverLimit ?? null,
+        serverLimitBefore?.connection === serverLimitAfter?.connection
+          ? serverLimitAfter?.serverLimit ?? null
+          : null
       );
       const { result: boundedResult } = limitNodeExpansionResult(result, limit);
 

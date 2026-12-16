@@ -1422,13 +1422,14 @@ export default function BrowserSettings() {
                                     </div>
                                     <div className="flex-1 basis-0 flex flex-col items-center sm:flex-row sm:justify-between gap-2 p-2 bg-muted/10 rounded-lg">
                                         <div className="flex flex-col gap-2 flex-1">
-                                            <h3 className="text-lg font-semibold">Node Expansion Limit</h3>
+                                            <h3 id="expansionLimitLabel" className="text-lg font-semibold">Node Expansion Limit</h3>
                                             <p className="text-sm text-muted-foreground">
                                                 Limits the number of query rows loaded per expansion. Multiple relationships to the same neighbor may use multiple rows. Set to 0 for no application-level limit; database result limits may still apply.
                                             </p>
                                         </div>
                                         <Input
                                             id="expansionLimitInput"
+                                            aria-labelledby="expansionLimitLabel"
                                             className="text-center w-full sm:w-48"
                                             value={newExpansionLimit === 0 ? "∞" : newExpansionLimit}
                                             onChange={(e) => handleInfinityNumberChange(setNewExpansionLimit, e.target.value, 'expansionLimitInput')}

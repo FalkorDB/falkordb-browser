@@ -277,6 +277,7 @@ export default function ForceGraph({
                 };
 
                 await setCanvasGraphData(canvas, newData, isCurrentOwner);
+                if (!isCurrentOwner()) return true;
             }
             if (completeness !== "complete") {
                 const title = completeness === "truncated"

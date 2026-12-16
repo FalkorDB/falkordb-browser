@@ -108,6 +108,20 @@ test.describe("Query Settings", () => {
     ).toBe("300");
   });
 
+  test("@admin Reject unsafe node expansion limits without saving settings", async () => {
+    const settings = await browser.createNewPage(QuerySettingsPage, urls.settingsUrl);
+    const page = await browser.getPage();
+    await settings.expandQueryExecutionSection();
+    await expect(settings.expansionLimitInput).toHaveAccessibleName("Node Expansion Limit");
+    await expect(settings.expansionLimitInput).toHaveValue("300");
+
+    await settings.fillExpansionLimit(Number.MAX_SAFE_INTEGER);
+    await settings.clickSaveQuerySettingsBtn();
+    await expect(page.getByText("Invalid Input", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("expansionLimit"))).not.toBe("9007199254740991");
+    await expect(settings.saveQuerySettingsBtn).toBeVisible();
+  });
+
   test(`@admin Validate that running a query with timeout returns an error`, async () => {
     const graphName = getRandomString("settingsQuery");
     await apiCall.addGraph(graphName);

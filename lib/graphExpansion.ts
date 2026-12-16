@@ -1,3 +1,5 @@
+import { parseInfoField } from "./connectionInfo.ts";
+
 const NEIGHBOR_QUERY = "MATCH (n)-[e]-(m)\nWHERE ID(n) = $id\nRETURN *";
 
 export const DEFAULT_NODE_EXPANSION_LIMIT = 300;
@@ -50,7 +52,11 @@ export function buildNodeExpansionQuery(limit: number): string {
   return limit === 0 ? NEIGHBOR_QUERY : `${NEIGHBOR_QUERY} LIMIT ${limit + 1}`;
 }
 
-export function parseServerResultSetLimit(config: unknown): number | null {
+export function parseServerResultSetLimit(config: unknown, serverInfo?: string): number | null {
+  if (serverInfo !== undefined) {
+    const mode = parseInfoField(serverInfo, "redis_mode") ?? parseInfoField(serverInfo, "server_mode");
+    if (mode !== "standalone") return null;
+  }
   if (!Array.isArray(config)) return null;
   const pair = Array.isArray(config[0]) ? config[0] : config;
   if (pair.length !== 2 || pair[0] !== "RESULTSET_SIZE") return null;
