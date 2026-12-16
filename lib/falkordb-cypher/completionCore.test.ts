@@ -36,6 +36,20 @@ describe("Cypher completion candidates", () => {
     assert.equal(candidates.filter(({ label }) => label === "my.fn()").length, 1);
   });
 
+  it("offers live relationship types while typing a relationship pattern", () => {
+    const query = "MATCH ()-[r:K";
+    const candidates = collectCandidates(query, { line: 1, column: query.length }, schema);
+
+    assert.ok(candidates.some(({ label, kind }) => label === "KNOWS" && kind === "relationshipType"));
+  });
+
+  it("offers live property keys while typing a property lookup", () => {
+    const query = "MATCH (n) RETURN n.na";
+    const candidates = collectCandidates(query, { line: 1, column: query.length }, schema);
+
+    assert.ok(candidates.some(({ label, kind }) => label === "name" && kind === "propertyKey"));
+  });
+
   it("returns grammar-valid keywords without unrelated schema candidates", () => {
     const candidates = collectCandidates("MATCH (n) ", { line: 1, column: 10 }, schema);
 
