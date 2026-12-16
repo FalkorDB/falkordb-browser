@@ -517,6 +517,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     }
   });
 
+  it("wraps UNION queries when CALL appears in a map-projection expression", () => {
+    const query = "MATCH (n) RETURN call {.x} UNION MATCH (m) RETURN m";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
+  });
+
   it("keeps a CYPHER parameter header outside the UNION wrapper", () => {
     const query = "CYPHER text='CALL' RETURN $text AS x UNION RETURN 'other' AS x";
     assert.deepEqual(
