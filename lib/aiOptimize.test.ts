@@ -47,6 +47,8 @@ describe("isQueryOptimization", () => {
     assert.equal(isQueryOptimization({ ...analysis, executionPlan: [42] }), false);
     assert.equal(isQueryOptimization({ ...analysis, optimizedQuery: "RETURN 1" }), true);
     assert.equal(isQueryOptimization({ ...analysis, optimizedQuery: 42 }), false);
+    assert.equal(isQueryOptimization({ ...analysis, indexWarning: "No index is available." }), true);
+    assert.equal(isQueryOptimization({ ...analysis, indexWarning: 42 }), false);
   });
 });
 
@@ -89,8 +91,10 @@ describe("parseOptimizeResponse", () => {
 
   it("rejects malformed or incomplete responses", () => {
     assert.equal(parseOptimizeResponse("plain text", "RETURN 1"), null);
+    assert.equal(parseOptimizeResponse('["not", "an", "object"]', "RETURN 1"), null);
     assert.equal(parseOptimizeResponse('{"explanation":"x"}', "RETURN 1"), null);
     assert.equal(parseOptimizeResponse('{"explanation":" ","suggestions":[]}', "RETURN 1"), null);
+    assert.equal(parseOptimizeResponse("x".repeat(32_001), "RETURN 1"), null);
   });
 });
 
