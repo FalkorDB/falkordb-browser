@@ -914,7 +914,8 @@ const swaggerSpec = {
             content: {
               "text/event-stream": {
                 schema: { type: "string" },
-                example: 'event: result\ndata: {"data":[{"value":1}]}\n\n'
+                example: 'event: result\ndata: {"data":[{"value":1}]}\n\n',
+                description: "Query errors use an error event with {message,status}. Lock-acquisition failures return JSON before streaming; ownership failures during a query are SSE errors with status 409 or 503."
               },
               "application/json": {
                 schema: {
@@ -927,6 +928,12 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request"
+          },
+          "409": {
+            description: "A tutorial demo graph is being modified by another request, or lock ownership was lost; streamed query errors include this status in the SSE event"
+          },
+          "503": {
+            description: "Tutorial graph lock commands are unavailable; streamed query errors include this status in the SSE event"
           },
           "500": {
             description: "Internal server error"
@@ -977,6 +984,12 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - graph already exists, missing sourceName, the source is a detected non-graph key, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
           },
+          "409": {
+            description: "Another tutorial lifecycle request holds a graph lock, or this request lost lock ownership"
+          },
+          "503": {
+            description: "Tutorial graph lock commands are unavailable"
+          },
           "500": {
             description: "Internal server error"
           }
@@ -1017,6 +1030,12 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request"
+          },
+          "409": {
+            description: "Another tutorial lifecycle request holds a graph lock, or this request lost lock ownership"
+          },
+          "503": {
+            description: "Tutorial graph lock commands are unavailable"
           },
           "500": {
             description: "Internal server error"
@@ -1455,7 +1474,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - malformed body, invalid ttl, the name is not a tutorial demo graph, or the server refused the command (for example an ACL without PEXPIRE)"
+            description: "Bad request - malformed body, invalid ttl, the name is not a tutorial demo graph, or the server refused the PEXPIRE command"
           },
           "403": {
             description: "Read-only users cannot change a graph's expiry"
@@ -1464,7 +1483,33 @@ const swaggerSpec = {
             description: "The graph does not exist (for example it already expired)"
           },
           "409": {
-            description: "The graph has no expiry to renew (it never had one, or the key is not a graph)"
+            description: "The graph has no expiry to renew (409 message: '<graph> graph has no expiry to renew'), another request holds the lock (409 message: 'Another tutorial request is modifying this graph; retry shortly'), or lock ownership was lost (409 message: 'Tutorial graph changed during this operation; retry')",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message"],
+                  properties: { message: { type: "string" } }
+                },
+                examples: {
+                  noExpiry: {
+                    summary: "Graph has no expiry",
+                    value: { message: "tutorial-social-demo-1a2b graph has no expiry to renew" }
+                  },
+                  lockContended: {
+                    summary: "Another request holds the graph lock",
+                    value: { message: "Another tutorial request is modifying this graph; retry shortly" }
+                  },
+                  ownershipLost: {
+                    summary: "Lock ownership was lost",
+                    value: { message: "Tutorial graph changed during this operation; retry" }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            description: "Tutorial graph lock commands are unavailable"
           },
           "500": {
             description: "Internal server error, including a lost connection to the database"

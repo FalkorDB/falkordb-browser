@@ -18,17 +18,12 @@ export async function expireTutorialDemoGraph(client: Pick<ExpiryClient, "connec
 }
 
 // Renews an expiry that is still running and reports whether it did. XX makes that one atomic step, so a
-// key that lost its expiry since it was last read is not given one. Servers before Redis 7.0 have no XX
-// and reject it as a syntax error; they fall back to a plain renewal after the caller's own check.
+// key that lost its expiry since it was last read is not given one. Servers without XX fail closed:
+// an unconditional renewal could make a persistent graph eligible for deletion.
 export async function renewTutorialDemoGraph(client: Pick<ExpiryClient, "connection">, graphId: string, ttlSeconds: number): Promise<boolean> {
   if (!isTutorialDemoGraphName(graphId)) return false;
   const connection = await client.connection;
-  try {
-    return Boolean(await connection.pExpire(graphId, ttlSeconds * 1000, "XX"));
-  } catch (error) {
-    if (!(error instanceof ErrorReply) || !/syntax/i.test(error.message)) throw error;
-    return Boolean(await connection.pExpire(graphId, ttlSeconds * 1000));
-  }
+  return Boolean(await connection.pExpire(graphId, ttlSeconds * 1000, "XX"));
 }
 
 export type TutorialDemoGraphExpiry = "missing" | "persistent" | "expiring" | "not-graph";

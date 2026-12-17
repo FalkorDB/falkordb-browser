@@ -1,11 +1,29 @@
 import { ErrorReply } from "@redis/client";
+import {
+  TutorialDemoGraphLockConflictError,
+  TutorialDemoGraphLockUnavailableError,
+} from "./graph/tutorial-demo-graph-lock.ts";
 
 export class QueryInputError extends Error {}
 
 function queryErrorStatus(error: unknown): number {
   if (error instanceof QueryInputError) return 400;
+  if (error instanceof TutorialDemoGraphLockConflictError) return 409;
+  if (error instanceof TutorialDemoGraphLockUnavailableError) return 503;
   if (error instanceof ErrorReply && !/^(?:OOM|LOADING|MASTERDOWN|CLUSTERDOWN|TRYAGAIN|READONLY|MISCONF|NOREPLICAS)\b/.test(error.message)) return 400;
   return 500;
+}
+
+function queryErrorMessage(error: unknown, status: number): string {
+  if (error instanceof TutorialDemoGraphLockConflictError) {
+    return error.reason === "contended"
+      ? "Another tutorial request is modifying this graph; retry shortly"
+      : "Tutorial graph changed during this operation; retry";
+  }
+  if (error instanceof TutorialDemoGraphLockUnavailableError) {
+    return "Tutorial graph operations are temporarily unavailable";
+  }
+  return status === 400 && error instanceof Error ? error.message : "Internal server error";
 }
 
 export function queryStream(
@@ -39,7 +57,7 @@ export function queryStream(
           console.error("Graph query failed:", error);
           const status = queryErrorStatus(error);
           controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({
-            message: status === 400 && error instanceof Error ? error.message : "Internal server error",
+            message: queryErrorMessage(error, status),
             status,
           })}\n\n`));
         }
