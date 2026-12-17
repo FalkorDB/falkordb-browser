@@ -582,6 +582,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     assert.deepEqual(getQueryWithLimit(escapedProcedureQuery, 300), [`${escapedProcedureQuery} LIMIT 300`, 300]);
   });
 
+  it("recognises escaped backticks in quoted CALL procedure names", () => {
+    const query = "CALL `db``internal`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
+  });
+
   it("recognises Unicode procedure-name segments alongside UNION", () => {
     for (const procedure of ["db.étiquettes", "étiquette.labels", "db.e\u0301tiquettes", "db.name€", "db.undertie‿"]) {
       const query = `CALL ${procedure}() YIELD label RETURN label UNION MATCH (n) RETURN n`;
