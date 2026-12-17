@@ -16,6 +16,7 @@ apiVersion: extensions/v1beta1
 kind: Ingress
 metadata:
   name: {{ $fullName }}
+  namespace: {{ include "falkordb-browser.namespace" . | quote }}
   labels:
     {{- include "falkordb-browser.labels" . | nindent 4 }}
   {{- with .Values.ingress.annotations }}
