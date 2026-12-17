@@ -75,4 +75,11 @@ describe("Cypher completion candidates", () => {
 
     assert.ok(candidates.some(({ label, kind }) => label === "WHERE" && kind === "keyword"));
   });
+
+  it("offers top-level keywords in an empty document", () => {
+    const candidates = collectCandidates("", { line: 1, column: 0 }, schema);
+
+    assert.ok(candidates.some(({ label, kind }) => label === "MATCH" && kind === "keyword"));
+    assert.ok(candidates.every(({ kind }) => kind === "keyword"));
+  });
 });
