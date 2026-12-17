@@ -2788,12 +2788,15 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const ctx = contextGenRef.current;
     const cid = getActiveConnectionIdGlobal();
     const epoch = getConnectionEpoch();
+    const tutorialActivation = tutorialActivationRef.current.id;
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
     const isCurrent = () => getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
-      && optionsSeqRef.current === oseq;
+      && optionsSeqRef.current === oseq
+      && tutorialActivationRef.current.id === tutorialActivation
+      && !tutorialActivationRef.current.open;
     const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;
     const gInd = (i: "online" | "offline") => { if (isCurrent()) setIndicator(i); };
 

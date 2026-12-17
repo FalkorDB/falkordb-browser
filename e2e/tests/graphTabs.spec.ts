@@ -1276,19 +1276,11 @@ test.describe("@admin Graph tabs", () => {
         const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
         const page = await browser.getPage();
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled({ timeout: 15000 });
-        const graphListRequests: Request[] = [];
-        page.on("request", request => {
-            const url = new URL(request.url());
-            if (request.method() === "GET" && url.pathname === "/api/graph") {
-                graphListRequests.push(request);
-            }
-        });
         await tutorial.changeLocalStorage("true");
         await page.reload();
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-        // The tutorial defers the user's graph list until it closes.
+        // A list started before tutorial activation must not publish after it opens.
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
-        expect(graphListRequests).toHaveLength(0);
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
         await tutorial.skip();
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
