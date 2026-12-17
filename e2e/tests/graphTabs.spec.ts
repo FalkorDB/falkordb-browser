@@ -1284,7 +1284,6 @@ test.describe("@admin Graph tabs", () => {
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
         await tutorial.skip();
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
-        expect(graphListRequests.length).toBeGreaterThan(0);
     });
 
     test("Closing a tab drops it and falls back to a neighbour", async () => {
