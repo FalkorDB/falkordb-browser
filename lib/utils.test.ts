@@ -384,6 +384,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     assert.deepEqual(getQueryWithLimit(property, 300), [property, 5]);
   });
 
+  it("adds an outer limit when a later CALL branch remains unbounded", () => {
+    const query = "CALL { RETURN 1 AS x } RETURN x LIMIT 5 UNION CALL { RETURN 2 AS x } RETURN x";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
+  });
+
   it("recognises UNION after wildcard and keyword-named property projections", () => {
     for (const expression of ["*", "DISTINCT *", "n.return", "n . where", "n.as", "$return"]) {
       const query = `MATCH (n) RETURN ${expression} UNION MATCH (n) RETURN ${expression}`;
