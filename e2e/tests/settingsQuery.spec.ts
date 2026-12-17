@@ -92,6 +92,15 @@ test.describe("Query Settings", () => {
     await expect(settings.expansionLimitInput).toHaveValue("42");
     await expect(settings.limitInput).toHaveValue(queryLimit);
 
+    await settings.expansionLimitInput.fill("abc");
+    await expect(settings.expansionLimitInput).toHaveValue("42");
+    await expect.poll(() =>
+      page.evaluate(() => localStorage.getItem("expansionLimit"))
+    ).toBe("42");
+    await settings.refreshPage();
+    await settings.expandQueryExecutionSection();
+    await expect(settings.expansionLimitInput).toHaveValue("42");
+
     await settings.fillExpansionLimit(0);
     await expect(settings.expansionLimitInput).toHaveValue("∞");
     await settings.clickSaveQuerySettingsBtn();
