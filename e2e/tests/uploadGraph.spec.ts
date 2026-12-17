@@ -439,17 +439,41 @@ test.describe("Upload Graph – Load CSV", () => {
   test(`@admin A malformed direct upload target keeps the CSV available for a successful retry`, async () => {
     graphName = getRandomString("csvDirectRetry");
     await apiCall.addGraph(graphName);
-    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    browser = new BrowserWrapper();
+    const graph = await browser.createNewPage(GraphPage);
     const page = await browser.getPage();
+    const csvBody = fs.readFileSync(CSV_FIXTURE);
     const uploaded: Array<{ body: Buffer; method: string | undefined; marker: string | string[] | undefined }> = [];
     const imports: unknown[] = [];
+    const preflights: Array<{ origin: string | undefined; method: string | undefined; headers: string | undefined }> = [];
     let preparations = 0;
+    let preflightPassed = false;
     const storage = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
+        if (request.method === "OPTIONS") {
+          preflights.push({
+            origin: request.headers.origin,
+            method: request.headers["access-control-request-method"],
+            headers: request.headers["access-control-request-headers"],
+          });
+          const preflightHeaders: Record<string, string> = {
+            "Access-Control-Allow-Methods": "PUT",
+            "Vary": "Origin, Access-Control-Request-Headers",
+          };
+          if (request.headers.origin) preflightHeaders["Access-Control-Allow-Origin"] = request.headers.origin;
+          if (request.headers["access-control-request-headers"]) {
+            preflightHeaders["Access-Control-Allow-Headers"] = request.headers["access-control-request-headers"];
+          }
+          response.writeHead(204, preflightHeaders);
+          response.end();
+          return;
+        }
         uploaded.push({ body: Buffer.concat(chunks), method: request.method, marker: request.headers["x-upload-marker"] });
-        response.writeHead(200);
+        const uploadHeaders: Record<string, string> = { "Vary": "Origin" };
+        if (request.headers.origin) uploadHeaders["Access-Control-Allow-Origin"] = request.headers.origin;
+        response.writeHead(200, uploadHeaders);
         response.end();
       });
     });
@@ -460,17 +484,62 @@ test.describe("Upload Graph – Load CSV", () => {
     try {
       const address = storage.address();
       assert.ok(address && typeof address !== "string");
+      const mockStorageOrigin = `http://127.0.0.1:${address.port}`;
+      await page.route((url) => url.origin === "https://cdn.jsdelivr.net"
+        && url.pathname === "/mock-direct-csv", async (route) => {
+        const request = route.request();
+        const requestHeaders = request.headers();
+        const forwardedHeaders: Record<string, string> = {};
+        for (const header of ["origin", "access-control-request-method", "access-control-request-headers", "content-type", "x-upload-marker"]) {
+          const value = requestHeaders[header];
+          if (value) forwardedHeaders[header] = value;
+        }
+        if (request.method() === "PUT" && !preflightPassed) {
+          const origin = requestHeaders.origin;
+          assert.ok(origin, "The browser upload request must include its origin");
+          const requestedHeaders = ["content-type", "x-upload-marker"]
+            .filter(header => requestHeaders[header])
+            .join(",");
+          const preflight = await fetch(`${mockStorageOrigin}/mock-direct-csv`, {
+            method: "OPTIONS",
+            headers: {
+              origin,
+              "access-control-request-method": "PUT",
+              "access-control-request-headers": requestedHeaders,
+            },
+          });
+          assert.equal(preflight.status, 204);
+          assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+          assert.match(preflight.headers.get("access-control-allow-methods") ?? "", /\bPUT\b/i);
+          const allowedHeaders = (preflight.headers.get("access-control-allow-headers") ?? "")
+            .split(",").map(header => header.trim().toLowerCase());
+          for (const header of requestedHeaders.split(",")) {
+            if (header) assert.ok(allowedHeaders.includes(header));
+          }
+          preflightPassed = true;
+        }
+        const response = await route.fetch({
+          url: `${mockStorageOrigin}/mock-direct-csv`,
+          headers: forwardedHeaders,
+          // The routed XHR exposes no file payload to Playwright; bridge the selected fixture bytes.
+          ...(request.method() === "PUT" ? { postData: csvBody } : {}),
+        });
+        if (request.method() === "OPTIONS") preflightPassed = response.ok();
+        await route.fulfill({ response });
+      });
+      await page.goto(urls.graphUrl);
+      await page.waitForLoadState("networkidle");
+      await graph.waitForPageIdle();
+      await expect(page.getByTestId("graphPage")).toBeVisible();
       await page.route("**/api/csv-temp/direct", async (route) => {
         preparations += 1;
         await route.fulfill({ json: preparations === 1
           ? { key: "direct-key", upload: { type: "s3-presigned-put", method: "POST" } }
           : { key: "direct-key", upload: {
-            type: "s3-presigned-put", method: "PUT", url: new URL("/mock-direct-csv", page.url()).href,
+            type: "s3-presigned-put", method: "PUT", url: "https://cdn.jsdelivr.net/mock-direct-csv",
             headers: { "x-upload-marker": "fixture" },
           } } });
       });
-      await page.route("**/mock-direct-csv", (route) =>
-        route.continue({ url: `http://127.0.0.1:${address.port}/mock-direct-csv` }));
       await page.route(`**/api/graph/${graphName}/load-csv`, async (route) => {
         imports.push(route.request().postDataJSON());
         await route.fulfill({ json: { message: "Direct import accepted" } });
@@ -487,12 +556,16 @@ test.describe("Upload Graph – Load CSV", () => {
       expect(uploaded).toEqual([]);
 
       await graph.csvUploadTempConfirm.click();
+      await expect.poll(() => preparations).toBe(2);
+      await expect.poll(() => preflights.length).toBe(1);
+      expect(preflights).toHaveLength(1);
+      expect(preflights[0]).toMatchObject({ origin: new URL(page.url()).origin, method: "PUT" });
+      expect(preflights[0].headers?.toLowerCase()).toContain("x-upload-marker");
       await expect(graph.loadCsvRunConfirm).toBeVisible();
-      expect(uploaded).toEqual([{ body: fs.readFileSync(CSV_FIXTURE), method: "PUT", marker: "fixture" }]);
+      expect(uploaded).toEqual([{ body: csvBody, method: "PUT", marker: "fixture" }]);
       await graph.setLoadCsvBody(CSV_LOAD_BODY);
       await graph.clickLoadCsvRun();
       await expect(graph.toast).toContainText("Direct import accepted");
-      expect(preparations).toBe(2);
       expect(imports).toEqual([{ key: "direct-key", withHeaders: true, body: CSV_LOAD_BODY }]);
     } finally {
       await new Promise<void>((resolve, reject) => storage.close((error) => error ? reject(error) : resolve()));

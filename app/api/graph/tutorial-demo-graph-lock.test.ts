@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  acquireTutorialDemoGraphLocks,
+  TutorialDemoGraphLockConflictError,
+  TutorialDemoGraphLockUnavailableError,
+  type TutorialDemoGraphLockClient,
+} from "./tutorial-demo-graph-lock.ts";
+
+type CommandHandler = (args: string[]) => unknown;
+
+function fakeClient(handle: CommandHandler) {
+  const commands: string[][] = [];
+  const client: TutorialDemoGraphLockClient = {
+    connection: Promise.resolve({
+      async sendCommand(args) {
+        commands.push([...args]);
+        return handle(args);
+      },
+    }),
+  };
+  return { client, commands };
+}
+
+const demoOne = "tutorial-social-demo-a1";
+const demoTwo = "tutorial-social-test-b2";
+const lockOne = `falkordb-browser:tutorial-demo-graph-lock:${demoOne}`;
+const lockTwo = `falkordb-browser:tutorial-demo-graph-lock:${demoTwo}`;
+const successfulCommand: CommandHandler = (args) => args[0] === "SET" ? "OK" : 1;
+
+test("acquires a demo graph lock with a token and a 30-second lease", async () => {
+  const { client, commands } = fakeClient(successfulCommand);
+
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoOne]);
+  const [set, renew] = commands;
+
+  assert.equal(set[0], "SET");
+  assert.equal(set[1], lockOne);
+  assert.match(set[2], /^[0-9a-f-]{36}$/);
+  assert.deepEqual(set.slice(3), ["NX", "PX", "30000"]);
+  assert.equal(renew[0], "EVAL");
+  assert.equal(renew[3], lockOne);
+  assert.equal(renew[4], set[2]);
+  await lease.release();
+
+  const release = commands.at(-1);
+  assert.equal(release?.[0], "EVAL");
+  assert.equal(release?.[3], lockOne);
+  assert.equal(release?.[4], set[2]);
+});
+
+test("sorts and deduplicates multiple demo graph locks", async () => {
+  const { client, commands } = fakeClient(successfulCommand);
+
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoTwo, demoOne, demoOne, "my-graph"]);
+
+  assert.deepEqual(
+    commands.filter(([command]) => command === "SET").map(([, key]) => key),
+    [lockOne, lockTwo],
+  );
+  await lease.release();
+
+  const untouched = fakeClient(successfulCommand);
+  const emptyLease = await acquireTutorialDemoGraphLocks(untouched.client, ["my-graph"]);
+  assert.deepEqual(untouched.commands, []);
+  await emptyLease.release();
+  assert.deepEqual(untouched.commands, []);
+});
+
+test("reports contention after five seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { client } = fakeClient(() => null);
+
+  const acquisition = acquireTutorialDemoGraphLocks(client, [demoOne]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+
+  await assert.rejects(acquisition, TutorialDemoGraphLockConflictError);
+});
+
+test("does not release a lock after another token takes ownership", async () => {
+  let owner = "";
+  let replaceOwner = false;
+  const { client, commands } = fakeClient((args) => {
+    if (args[0] === "SET") {
+      owner = args[2];
+      return "OK";
+    }
+    if (args[0] === "EVAL" && args[1].includes("PEXPIRE")) {
+      if (replaceOwner) return 0;
+      return owner === args[4] ? 1 : 0;
+    }
+    if (args[0] === "EVAL" && args[1].includes("DEL")) {
+      if (owner !== args[4]) return 0;
+      owner = "";
+      return 1;
+    }
+    throw new Error(`Unexpected command: ${args[0]}`);
+  });
+
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoOne]);
+  replaceOwner = true;
+  owner = "new-owner";
+
+  await assert.rejects(lease.release(), TutorialDemoGraphLockConflictError);
+  assert.equal(owner, "new-owner");
+  assert.equal(commands.at(-1)?.[4], commands[0][2]);
+});
+
+test("renews the lease every ten seconds and reports lost ownership", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  let owner = "";
+  const { client, commands } = fakeClient((args) => {
+    if (args[0] === "SET") {
+      owner = args[2];
+      return "OK";
+    }
+    if (args[0] === "EVAL" && args[1].includes("PEXPIRE")) {
+      return owner === args[4] ? 1 : 0;
+    }
+    if (args[0] === "EVAL" && args[1].includes("DEL")) {
+      if (owner !== args[4]) return 0;
+      owner = "";
+      return 1;
+    }
+    throw new Error(`Unexpected command: ${args[0]}`);
+  });
+
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoOne]);
+  t.mock.timers.tick(10_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(commands.filter(([, script]) => script?.includes("PEXPIRE")).length, 2);
+
+  owner = "replacement-owner";
+  t.mock.timers.tick(10_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.throws(() => lease.assertOwned(), TutorialDemoGraphLockConflictError);
+  await assert.rejects(lease.release(), TutorialDemoGraphLockConflictError);
+  assert.equal(owner, "replacement-owner");
+});
+
+test("fails acquisition before returning a lease when Lua is unavailable", async () => {
+  const { client, commands } = fakeClient((args) => {
+    if (args[0] === "SET") return "OK";
+    throw new Error("NOPERM EVAL");
+  });
+
+  await assert.rejects(
+    acquireTutorialDemoGraphLocks(client, [demoOne]),
+    TutorialDemoGraphLockUnavailableError,
+  );
+  assert.equal(commands.filter(([command]) => command === "SET").length, 1);
+  assert.equal(commands.filter(([command, script]) => command === "EVAL" && script.includes("PEXPIRE")).length, 1);
+  assert.equal(commands.filter(([command, script]) => command === "EVAL" && script.includes("DEL")).length, 1);
+});
+
+test("releases earlier locks when a later lock command fails", async () => {
+  const released: string[] = [];
+  const { client } = fakeClient((args) => {
+    if (args[0] === "SET") {
+      if (args[1] === lockTwo) throw new Error("connection lost");
+      return "OK";
+    }
+    if (args[0] === "EVAL" && args[1].includes("PEXPIRE")) return 1;
+    if (args[0] === "EVAL" && args[1].includes("DEL")) {
+      released.push(args[3]);
+      return 1;
+    }
+    throw new Error(`Unexpected command: ${args[0]}`);
+  });
+
+  await assert.rejects(
+    acquireTutorialDemoGraphLocks(client, [demoOne, demoTwo]),
+    TutorialDemoGraphLockUnavailableError,
+  );
+  assert.deepEqual(released, [lockOne]);
+});

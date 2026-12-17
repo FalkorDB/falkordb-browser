@@ -12,6 +12,7 @@ const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const queryStreamUrl = new URL("../../query-stream.ts", import.meta.url).href;
 const tutorialTtlUrl = new URL("../tutorial-ttl.ts", import.meta.url).href;
+const tutorialGraphLockUrl = new URL("../tutorial-demo-graph-lock.ts", import.meta.url).href;
 const tutorialDemoGraphsUrl = new URL("../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphPrimaryRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery(graph, query, isReadOnly, options) { return globalThis.__graphPrimaryRouteTest.runQuery(graph, query, isReadOnly, options); }";
@@ -54,6 +55,7 @@ registerHooks({
                 return { url: queryStreamUrl, shortCircuit: true };
             }
             if (specifier === "../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
+            if (specifier === "../tutorial-demo-graph-lock") return { url: tutorialGraphLockUrl, shortCircuit: true };
             if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
@@ -92,6 +94,7 @@ function harness(options: {
     queryResult?: unknown;
     queryError?: Error;
     graphError?: Error;
+    selectGraphError?: Error;
     deleteError?: Error;
     renameResult?: boolean | null;
     renameError?: Error;
@@ -99,6 +102,10 @@ function harness(options: {
     expireError?: Error;
     pttlResult?: number;
     pttlError?: Error;
+    lockCommandError?: Error;
+    lockHeld?: boolean;
+    loseLockOnRenewal?: boolean;
+    queryWait?: () => Promise<void>;
 } = {}) {
     const selectedGraphIds: string[] = [];
     const graphCalls: GraphQueryCall[] = [];
@@ -106,7 +113,9 @@ function harness(options: {
     const renameCalls: RenameCall[] = [];
     const expireCalls: { key: string; milliseconds: number }[] = [];
     const pttlCalls: string[] = [];
+    const lockCommands: string[][] = [];
     const order: string[] = [];
+    let renewalCount = 0;
     const graph: GraphStub = {
         async query(query) {
             graphCalls.push({ graphId: selectedGraphIds.at(-1) ?? "", mode: "query", query });
@@ -132,6 +141,7 @@ function harness(options: {
                 user: { role: options.role ?? "Admin" },
                 client: {
                     selectGraph(graphId: string) {
+                        if (options.selectGraphError) throw options.selectGraphError;
                         selectedGraphIds.push(graphId);
                         return graph;
                     },
@@ -148,6 +158,17 @@ function harness(options: {
                             if (options.expireError) throw options.expireError;
                             return options.expireResult ?? 1;
                         },
+                        async sendCommand(args: string[]) {
+                            lockCommands.push([...args]);
+                            if (options.lockCommandError) throw options.lockCommandError;
+                            if (args[0] === "SET") return options.lockHeld ? null : "OK";
+                            if (args[0] === "EVAL" && args[1].includes("PEXPIRE")) {
+                                renewalCount += 1;
+                                return options.loseLockOnRenewal && renewalCount > 1 ? 0 : 1;
+                            }
+                            if (args[0] === "EVAL" && args[1].includes("DEL")) return 1;
+                            throw new Error(`Unexpected lock command: ${args[0]}`);
+                        },
                         async renameNX(sourceName: string, destinationName: string) {
                             renameCalls.push({ sourceName, destinationName });
                             if (options.renameError) throw options.renameError;
@@ -160,12 +181,13 @@ function harness(options: {
         async runQuery(queryGraph, query, isReadOnly, queryOptions) {
             runQueryCalls.push({ graph: queryGraph, query, isReadOnly, options: queryOptions });
             order.push("query");
+            if (options.queryWait) await options.queryWait();
             if (options.queryError) throw options.queryError;
             return options.queryResult ?? { data: [{ n: 1 }] };
         },
     };
 
-    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, expireCalls, pttlCalls, order, graph };
+    return { selectedGraphIds, graphCalls, runQueryCalls, renameCalls, expireCalls, pttlCalls, lockCommands, order, graph };
 }
 
 function request(path: string, init?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
@@ -392,6 +414,30 @@ test("DELETE reports graph deletion failures as bad requests", async (t) => {
     assert.deepEqual(state.selectedGraphIds, ["graph-one"]);
 });
 
+test("PATCH and DELETE do not rename or delete a demo graph when lock acquisition fails", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const source = "tutorial-social-demo-1a2b";
+    const destination = "tutorial-social-test-1a2b";
+    const patchState = harness({ lockCommandError: new Error("lock unavailable") });
+
+    const patched = await PATCH(
+        patchRequest(destination, { sourceName: source }),
+        routeParams(destination),
+    );
+
+    assert.equal(patched.status, 503);
+    assert.deepEqual(await patched.json(), { message: "Tutorial graph operations are temporarily unavailable" });
+    assert.deepEqual(patchState.renameCalls, []);
+    assert.deepEqual(patchState.pttlCalls, []);
+
+    const deleteState = harness({ lockCommandError: new Error("lock unavailable") });
+    const deleted = await DELETE(request(source, { method: "DELETE" }), routeParams(source));
+
+    assert.equal(deleted?.status, 503);
+    assert.deepEqual(await deleted?.json(), { message: "Tutorial graph operations are temporarily unavailable" });
+    assert.deepEqual(deleteState.graphCalls, []);
+});
+
 test("PATCH validates rename input before attempting a rename", async () => {
     const state = harness();
 
@@ -468,6 +514,74 @@ test("POST sets the expiry of a tutorial demo graph once its create query has ru
     assert.deepEqual(state.order, ["pttl", "query", "pexpire"]);
 });
 
+test("POST returns 409 without running a TTL create when the graph lock is held", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const state = harness({ lockHeld: true });
+    const name = "tutorial-social-demo-1a2b";
+    const responsePromise = POST(
+        postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }),
+        routeParams(name),
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+
+    const response = await responsePromise;
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { message: "Another tutorial request is modifying this graph; retry shortly" });
+    assert.deepEqual(state.pttlCalls, []);
+    assert.deepEqual(state.runQueryCalls, []);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST returns 503 without mutating when a lock command fails", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const state = harness({ lockCommandError: new Error("NOPERM EVAL secret") });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(
+        postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }),
+        routeParams(name),
+    );
+
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { message: "Tutorial graph operations are temporarily unavailable" });
+    assert.deepEqual(state.pttlCalls, []);
+    assert.deepEqual(state.runQueryCalls, []);
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("reports lost ownership as an SSE 409 without applying the TTL", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+    t.mock.method(console, "error", () => {});
+    let finishQuery!: () => void;
+    let queryStarted!: () => void;
+    const queryStart = new Promise<void>(resolve => { queryStarted = resolve; });
+    const queryWait = new Promise<void>(resolve => { finishQuery = resolve; });
+    const state = harness({
+        loseLockOnRenewal: true,
+        queryWait: async () => {
+            queryStarted();
+            await queryWait;
+        },
+    });
+    const name = "tutorial-social-demo-1a2b";
+
+    const response = await POST(
+        postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }),
+        routeParams(name),
+    );
+    await queryStart;
+    t.mock.timers.tick(10_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    finishQuery();
+
+    assert.deepEqual(await eventPayload(response, "error"), {
+        message: "Tutorial graph changed during this operation; retry",
+        status: 409,
+    });
+    assert.deepEqual(state.expireCalls, []);
+});
+
 test("POST never gives an existing graph an expiry, whatever its name", async () => {
     for (const pttlResult of [-1, 1_500_000]) {
         const state = harness({ pttlResult });
@@ -502,6 +616,62 @@ test("POST does not set an expiry unless a ttl is requested", async () => {
 
     assert.deepEqual(state.expireCalls, []);
     assert.deepEqual(state.pttlCalls, []);
+});
+
+test("POST refuses writable tutorial graph queries and creation when the lock service is unavailable", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const name = "tutorial-social-demo-1a2b";
+    const requests = [
+        postRequest(name, { query: "CREATE (:Person)" }),
+        postRequest(name, {}),
+    ];
+
+    for (const request of requests) {
+        const state = harness({ lockCommandError: new Error("NOPERM EVAL secret") });
+        const response = await POST(request, routeParams(name));
+        const body = await response.text();
+
+        assert.equal(response.status, 503);
+        assert.match(body, /Tutorial graph operations are temporarily unavailable/);
+        assert.deepEqual(state.lockCommands.map(([command]) => command), ["SET"]);
+        assert.deepEqual(state.runQueryCalls, []);
+        assert.deepEqual(state.graphCalls, []);
+    }
+});
+
+test("POST releases the tutorial graph lock when graph selection fails during create", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const name = "tutorial-social-demo-1a2b";
+    const state = harness({ selectGraphError: new Error("graph selection failed") });
+
+    const response = await POST(postRequest(name, {}), routeParams(name));
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { message: "graph selection failed" });
+    assert.ok(state.lockCommands.some(([command, script]) => command === "EVAL" && script.includes("DEL")));
+});
+
+test("POST releases the tutorial graph lock when a query request is already aborted", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const name = "tutorial-social-demo-1a2b";
+    const state = harness();
+    const controller = new AbortController();
+    controller.abort();
+
+    const response = await POST(
+        request(name, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ query: "CREATE (:Person)" }),
+            signal: controller.signal,
+        }),
+        routeParams(name),
+    );
+
+    assert.equal(await response.text(), "");
+    assert.deepEqual(state.runQueryCalls, []);
+    assert.deepEqual(state.expireCalls, []);
+    assert.ok(state.lockCommands.some(([command, script]) => command === "EVAL" && script.includes("DEL")));
 });
 
 test("POST rejects a ttl for any graph that is not a tutorial demo graph or any out-of-range ttl", async () => {
@@ -556,6 +726,7 @@ test("POST leaves a read-only user's tutorial query without an expiry", async ()
     assert.equal(state.runQueryCalls[0].isReadOnly, true);
     assert.deepEqual(state.expireCalls, []);
     assert.deepEqual(state.pttlCalls, []);
+    assert.deepEqual(state.lockCommands, []);
 });
 
 test("POST sets no expiry when the create query fails", async (t) => {

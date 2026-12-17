@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SimpleError } from "@redis/client";
+import {
+  TutorialDemoGraphLockConflictError,
+  TutorialDemoGraphLockUnavailableError,
+} from "./graph/tutorial-demo-graph-lock.ts";
 import { QueryInputError, queryStream, queryStreamError } from "./query-stream.ts";
 
 test("query stream emits a result and closes once even after a later abort", async () => {
@@ -95,4 +99,43 @@ test("non-JSON authentication errors fall back to their text or a generic messag
 test("a query without a result emits an empty result object", async () => {
   const response = queryStream(new AbortController().signal, async () => undefined, {});
   assert.equal(await response.text(), "event: result\ndata: {}\n\n");
+});
+
+test("lost tutorial graph locks emit a sanitized SSE 409", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const response = queryStream(
+    new AbortController().signal,
+    async () => { throw new TutorialDemoGraphLockConflictError(); },
+    {},
+  );
+  assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
+    message: "Tutorial graph changed during this operation; retry",
+    status: 409,
+  });
+});
+
+test("contended tutorial graph locks emit a retryable SSE 409", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const response = queryStream(
+    new AbortController().signal,
+    async () => { throw new TutorialDemoGraphLockConflictError("lock is contended", "contended"); },
+    {},
+  );
+  assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
+    message: "Another tutorial request is modifying this graph; retry shortly",
+    status: 409,
+  });
+});
+
+test("tutorial graph lock command failures emit a sanitized SSE 503", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const response = queryStream(
+    new AbortController().signal,
+    async () => { throw new TutorialDemoGraphLockUnavailableError("NOPERM EVAL secret"); },
+    {},
+  );
+  assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
+    message: "Tutorial graph operations are temporarily unavailable",
+    status: 503,
+  });
 });

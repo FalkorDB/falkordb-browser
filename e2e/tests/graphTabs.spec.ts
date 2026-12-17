@@ -382,6 +382,61 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
+    test("a graph list response that crosses tutorial activation is discarded", async () => {
+        test.setTimeout(60_000);
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        let releaseStaleList!: () => void;
+        const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
+        let heldLists = 0;
+        let postSkipLists = 0;
+        let staleListsFulfilled = 0;
+        let replayStarted = false;
+        let skipping = false;
+        const staleGraphName = "stale-cross-tutorial-activation";
+        await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
+            if (route.request().method() !== "GET") return route.continue();
+            if (!replayStarted) {
+                heldLists += 1;
+                await staleListGate;
+                await route.fulfill({ json: { opts: [staleGraphName] } });
+                staleListsFulfilled += 1;
+                return;
+            }
+            if (skipping) postSkipLists += 1;
+            await route.continue();
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+
+            await page.getByTestId("settings").click();
+            await page.getByTestId("settingsTabBrowser").click();
+            replayStarted = true;
+            await page.getByTestId("replayTutorial").click();
+            await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            const heldListCount = heldLists;
+            releaseStaleList();
+            await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+
+            skipping = true;
+            await page.getByTestId("skipTutorial").click();
+            await expect.poll(() => postSkipLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
+            await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
+            await page.getByTestId("selectGraph").click();
+            await page.getByTestId("GraphSearch").fill(staleGraphName);
+            await expect(page.getByTestId(`selectGraph${staleGraphName}Button`)).toBeHidden();
+        } finally {
+            releaseStaleList();
+        }
+    });
+
     test("Signing out during bootstrap does not fetch another graph list", async () => {
         test.setTimeout(60_000);
         await browser.createNewPage(GraphPage);
@@ -1273,13 +1328,11 @@ test.describe("@admin Graph tabs", () => {
 
     test("The tutorial strip stays interactive before the user graph list loads", async () => {
         test.setTimeout(60_000);
-        const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
+        const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await expect(page.getByTestId("graphTabAdd")).toBeEnabled({ timeout: 15000 });
-        await tutorial.changeLocalStorage("true");
-        await page.reload();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-        // The tutorial defers the user's graph list until it closes.
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
         await tutorial.skip();
