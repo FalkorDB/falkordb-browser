@@ -481,14 +481,16 @@ export default function BrowserSettings() {
             cleanValue = cleanValue.replace(replacement, '');
         });
 
-        const value = parseInt(cleanValue, 10);
+        const normalizedValue = cleanValue.trim();
 
-        if (!value) {
+        if (!normalizedValue) {
             createChangeHandler(setter)(0, elementId);
             return;
         }
 
-        if (value < 0 || Number.isNaN(value)) return;
+        if (!/^\d+$/.test(normalizedValue)) return;
+
+        const value = parseInt(normalizedValue, 10);
 
         createChangeHandler(setter)(value, elementId);
     };
