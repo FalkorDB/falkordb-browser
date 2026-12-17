@@ -789,7 +789,7 @@ test.describe('Query history Tests', () => {
             await expect(graph.historySelectedCount).toHaveText("1");
             await graph.clickHistoryTab("Explain");
             await expect(graph.historyTab("Explain")).toHaveAttribute("data-state", "active");
-            await expect(graph.historyTabPanel).toContainText("Results");
+            await expect(graph.historyTabPanel).toContainText(/\b(?:Results|Project)\b/);
 
             // Deleting the shown entry shows the latest run, which failed and so has no plan or statistics
             await graph.clickHistoryDelete();

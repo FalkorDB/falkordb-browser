@@ -456,12 +456,20 @@ test.describe("Error Toast Messages", () => {
     const page = await browser.getPage();
     await page.setViewportSize({ width: 1280, height: 400 });
 
-    await graph.insertQuery(`CREATE INDEX FOR (p:Person) ON (p.${"m".repeat(3000)}.n)`);
+    const rawError = `Long error: ${"detail ".repeat(600)}`;
+    await page.route(`**/api/graph/${graphName}{,?*}`, route => {
+      if (!(getQueryRequestParam(route.request(), "query") ?? "").includes("long-error-fixture")) return route.fallback();
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: `event: error\ndata: ${JSON.stringify({ message: rawError, status: 400 })}\n\n`,
+      });
+    });
+    await graph.insertQuery("RETURN 'long-error-fixture'");
     await graph.clickRunQuery(false);
     expect(await graph.getNotificationErrorToast()).toBe(true);
 
     await graph.clickErrorToastSeeMore();
-    await expect(graph.errorToast.getByTestId("toast-raw-message")).toBeAttached();
+    await expect(graph.errorToast.getByTestId("toast-raw-message")).toHaveText(rawError);
 
     await expect
       .poll(async () => {

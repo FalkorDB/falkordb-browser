@@ -66,7 +66,9 @@ test(
             // A key that is not a graph is left alone even though it has an expiry.
             await connection.set(foreignKey, "x");
             await connection.pExpire(foreignKey, 600_000);
-            assert.equal(await tutorialDemoGraphExpiry(db, foreignKey), "persistent");
+            assert.equal(await tutorialDemoGraphExpiry(db, foreignKey), "not-graph");
+            assert.equal(await connection.get(foreignKey), "x");
+            assert.ok(Number(await connection.pTTL(foreignKey)) > 0);
 
             assert.equal(await expireTutorialDemoGraph(db, missing, 1800), false);
             assert.equal(await expireTutorialDemoGraph(db, userGraph, 1800), false);

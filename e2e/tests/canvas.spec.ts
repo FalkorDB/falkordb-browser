@@ -6,6 +6,7 @@ import type { FalkorDBCanvas } from "@falkordb/canvas";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
 import GraphPage from "../logic/POM/graphPage";
+import CreateElementComponent from "../logic/POM/createElementComponent";
 import DataPanel from "../logic/POM/dataPanelComponent";
 import urls from '../config/urls.json';
 import { BATCH_CREATE_PERSONS, CREATE_TEN_CONNECTED_NODES } from "../config/constants";
@@ -613,7 +614,7 @@ test.describe('Canvas Tests', () => {
         const graphName = getRandomString('graph');
         await apicalls.addGraph(graphName);
         try {
-            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            const graph = await browser.createNewPage(CreateElementComponent, urls.graphUrl);
             await browser.setPageToFullScreen();
             await graph.selectGraphByName(graphName);
             await graph.insertQuery(CREATE_QUERY);
@@ -622,10 +623,7 @@ test.describe('Canvas Tests', () => {
 
             // Add Edge needs exactly two selected nodes and Delete any selection, so
             // select two nodes to bring the whole group up.
-            const [first, second] = await graph.getNodesScreenPositions();
-            await graph.elementClick(first.screenX, first.screenY);
-            const secondNow = (await graph.getNodesScreenPositions()).find(node => node.id === second.id);
-            await graph.elementClick(secondNow.screenX, secondNow.screenY, true);
+            await graph.selectTwoNodes();
 
             const { row, search, actions } = await graph.canvasToolbarActionLayout();
             const ids = actions.map(action => action.id);

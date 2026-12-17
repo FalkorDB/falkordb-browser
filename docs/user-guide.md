@@ -11,6 +11,12 @@ sign out manually. Reloading before that sign-out loses the pending prefill.
 Signing out clears live graph results and tab snapshots; saved tabs remain
 available when you sign back in to the same connection.
 
+## Graph information and completion
+
+The Graph Info panel lists the selected graph's property keys. The main and
+query-history editors use those keys for property completion and retrieve
+available procedures from the connected server.
+
 ## Automatic query limiting
 
 When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query
@@ -44,7 +50,8 @@ The full server message is always shown — recognized errors display it directl
 toast shows a friendlier summary instead, you can expand **"See more"** to read the raw text and
 use **"Copy"** for one-click copy into a bug report. Where helpful, a hint includes a
 **"Learn more →"** link to the matching FalkorDB docs page, and the query-timeout hint deep-links
-straight to the **timeout field in Settings**. Hints are currently English-only; localization is a
+straight to the **timeout field in Settings**. Recognized syntax errors show their specific hint
+and link alongside the highlighted error position. Hints are currently English-only; localization is a
 deliberate follow-up (it pairs with introducing stable structured error codes).
 The logic lives in `lib/cypherSuggestions.ts`, `lib/cypherDiagnostics.ts`, and `lib/aiFix.ts`,
 with the static hint catalog (and its optional docs/deep-links) in `lib/cypherErrors.ts` and the
@@ -162,7 +169,8 @@ the 60-second fallback.
 - If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs and
   cleanup falls back to the ownership records above. A sample that still has its
   expiry cannot be renamed to a normal graph name (the rename would keep the
-  expiry); duplicate it to keep a copy.
+  expiry); duplicate it to keep a copy. An expiring non-graph key with a tutorial
+  name is rejected by graph rename and expiry renewal.
 - Unconfirmed creations are retained for manual verification, with a notice at
   most once per connection per browser session. The app never deletes them
   automatically, even after a timeout or reload; only their server-side expiry
@@ -194,3 +202,9 @@ Custom expiration dates use the selected local calendar day, ending at
 23:59:59.999 in the browser's timezone, including daylight-saving transitions.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
+
+## Support widget
+
+On desktop, the floating support widget does not cover controls: token revocation
+controls leave room for it, and the chat panel sits above it so its send button stays
+reachable.
