@@ -68,4 +68,11 @@ describe("Cypher completion candidates", () => {
     assert.ok(patternCandidates.some(({ label, kind }) => label === "WHERE" && kind === "keyword"));
     assert.ok(patternCandidates.every(({ kind }) => kind === "keyword"));
   });
+
+  it("uses the previous token's context when the caret is before a same-line token", () => {
+    const text = "MATCH (n)  RETURN n";
+    const candidates = collectCandidates(text, { line: 1, column: 10 }, schema);
+
+    assert.ok(candidates.some(({ label, kind }) => label === "WHERE" && kind === "keyword"));
+  });
 });
