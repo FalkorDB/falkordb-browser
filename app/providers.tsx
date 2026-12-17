@@ -2781,6 +2781,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     if (options?.clear) setGraphNames(undefined);
     // Recovery readiness is a dependency, so the fetch effect retries once it settles.
     if (!tutorialRecoveryReady) return;
+    if (!tutorialDecided) return;
     if (indicator === "offline" || tutorialOpen) return;
 
     const oseq = (optionsSeqRef.current += 1);
@@ -2826,7 +2827,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     setGraphNamesLoaded(true);
     // Auto-select is graph-scoped: only apply if the graph context is unchanged.
     if (res?.autoSelect && contextGenRef.current === ctx && isCurrent()) handleSetGraphName(res.autoSelect);
-  }, [toast, setIndicator, indicator, tutorialOpen, tutorialRecoveryReady, handleSetGraphName, refreshOffloadedGraphs]);
+  }, [toast, setIndicator, indicator, tutorialOpen, tutorialDecided, tutorialRecoveryReady, handleSetGraphName, refreshOffloadedGraphs]);
 
   // A stored tab may name a graph that has since been dropped. Rather than
   // querying it (which would make FalkorDB re-create it), clear the selection

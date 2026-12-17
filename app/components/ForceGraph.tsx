@@ -13,7 +13,7 @@ import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
-import { limitNodeExpansionResult } from "@/lib/graphExpansion";
+import { getNodeExpansionWarning, limitNodeExpansionResult } from "@/lib/graphExpansion";
 import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
 import use3DWarning from "./use3DWarning";
 import { Graph } from "../api/graph/model";
@@ -279,22 +279,8 @@ export default function ForceGraph({
                 await setCanvasGraphData(canvas, newData, isCurrentOwner);
                 if (!isCurrentOwner()) return true;
             }
-            if (completeness !== "complete") {
-                const title = completeness === "truncated"
-                    ? "Expansion limited"
-                    : completeness === "possibly-truncated"
-                        ? "Expansion may be incomplete"
-                        : "Expansion completeness unknown";
-                const description = completeness === "truncated"
-                    ? `Expansion was limited to ${expansionLimit} results. Additional matching results were not added to the canvas.`
-                    : completeness === "possibly-truncated"
-                        ? "The database returned its RESULTSET_SIZE cap; additional neighbors may be hidden."
-                        : "The database result cap could not be verified, so additional neighbors may be hidden.";
-                toast({
-                    title,
-                    description,
-                });
-            }
+            const warning = getNodeExpansionWarning(completeness, expansionLimit);
+            if (warning) toast(warning);
             return true;
         }
         return false;

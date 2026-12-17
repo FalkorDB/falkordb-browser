@@ -267,6 +267,12 @@ export default class MobileGraphPage extends GraphPage {
       .toBe(true);
   }
 
+  async closeChatSheetIfOpen(): Promise<void> {
+    if (!await this.isSheetOpen(this.chatSheet)) return;
+    await this.chatToggle.click();
+    await expect.poll(() => this.isSheetOpen(this.chatSheet)).toBe(false);
+  }
+
   /**
    * The graph picker lives inside the info panel, which on mobile is a sheet
    * rather than a docked panel, so it has to be opened before the inherited

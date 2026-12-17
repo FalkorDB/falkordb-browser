@@ -10,6 +10,29 @@ export type NodeExpansionCompleteness =
   | "possibly-truncated"
   | "unknown";
 
+export function getNodeExpansionWarning(
+  completeness: NodeExpansionCompleteness,
+  expansionLimit: number
+): { title: string; description: string } | undefined {
+  if (completeness === "complete") return undefined;
+  if (completeness === "truncated") {
+    return {
+      title: "Expansion limited",
+      description: `Expansion was limited to ${expansionLimit} results. Additional matching results were not added to the canvas.`,
+    };
+  }
+  if (completeness === "possibly-truncated") {
+    return {
+      title: "Expansion may be incomplete",
+      description: "The database returned its RESULTSET_SIZE cap; additional neighbors may be hidden.",
+    };
+  }
+  return {
+    title: "Expansion completeness unknown",
+    description: "The database result cap could not be verified, so additional neighbors may be hidden.",
+  };
+}
+
 function isValidLimit(limit: number): boolean {
   return Number.isSafeInteger(limit) && limit >= 0 && limit < Number.MAX_SAFE_INTEGER;
 }

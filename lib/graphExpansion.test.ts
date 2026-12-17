@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildNodeExpansionQuery,
   getNodeExpansionCompleteness,
+  getNodeExpansionWarning,
   limitNodeExpansionResult,
   parseNodeExpansionLimit,
   parseStoredNodeExpansionLimit,
@@ -98,6 +99,22 @@ describe("node expansion limits", () => {
     assert.equal(getNodeExpansionCompleteness(1, 2, null), "unknown");
     assert.equal(getNodeExpansionCompleteness(0, 2, 0), "unknown");
     assert.equal(getNodeExpansionCompleteness(1, 2, 10, null), "unknown");
+  });
+
+  it("provides a warning for every incomplete expansion result", () => {
+    assert.equal(getNodeExpansionWarning("complete", 2), undefined);
+    assert.deepEqual(getNodeExpansionWarning("truncated", 2), {
+      title: "Expansion limited",
+      description: "Expansion was limited to 2 results. Additional matching results were not added to the canvas.",
+    });
+    assert.deepEqual(getNodeExpansionWarning("possibly-truncated", 2), {
+      title: "Expansion may be incomplete",
+      description: "The database returned its RESULTSET_SIZE cap; additional neighbors may be hidden.",
+    });
+    assert.deepEqual(getNodeExpansionWarning("unknown", 2), {
+      title: "Expansion completeness unknown",
+      description: "The database result cap could not be verified, so additional neighbors may be hidden.",
+    });
   });
 
   it("recognizes complete results below a known positive server cap", () => {
