@@ -184,7 +184,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
-  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/clipboard.ts`, …).
+  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/graphExpansion.ts`,
+  `lib/clipboard.ts`, …).
 * **Codebase coverage** (the Codecov badges): measured over **every source file** — `app/`,
   `lib/`, `components/`, `auth.ts`, `proxy.ts` and the desktop and mobile shells, without
   tests, type declarations or the generated grammar — by every kind of test: unit, smoke,

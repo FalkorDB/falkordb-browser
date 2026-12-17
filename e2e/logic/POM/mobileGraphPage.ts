@@ -43,6 +43,10 @@ export default class MobileGraphPage extends GraphPage {
     return this.page.getByTestId("chatToggleButton");
   }
 
+  public get chatCloseButton(): Locator {
+    return this.page.getByTestId("chatCloseButton");
+  }
+
   public get canvasToolsToggle(): Locator {
     return this.page.getByTestId("canvasToolsToggle");
   }
@@ -265,6 +269,12 @@ export default class MobileGraphPage extends GraphPage {
     await expect
       .poll(() => this.isSheetOpen(this.graphInfoSheet))
       .toBe(true);
+  }
+
+  async closeChatSheetIfOpen(): Promise<void> {
+    if (!await this.isSheetOpen(this.chatSheet)) return;
+    await this.chatCloseButton.click();
+    await expect.poll(() => this.isSheetOpen(this.chatSheet)).toBe(false);
   }
 
   /**

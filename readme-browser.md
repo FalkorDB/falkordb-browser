@@ -11,6 +11,10 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
   - Visualize query results containing nodes/edges as an interactive graph.
   - Pan/zoom and interact with nodes and relationships.
   - Toggle visibility by **labels** and **relationship types**.
+- **Node expansion**
+  - Double-click a node to add its neighbors to the canvas.
+  - Configure expansion row limits independently from ordinary query limits; the canvas
+    warns when results may be incomplete because of the browser or database result cap.
 - **Element search (in-canvas search)**
   - Search nodes/edges by:
     - node properties (string prefix match),

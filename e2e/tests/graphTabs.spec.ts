@@ -1279,7 +1279,7 @@ test.describe("@admin Graph tabs", () => {
         await tutorial.changeLocalStorage("true");
         await page.reload();
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-        // The tutorial defers the user's graph list until it closes.
+        // A list started before tutorial activation must not publish after it opens.
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
         await tutorial.skip();
