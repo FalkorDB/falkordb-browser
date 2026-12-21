@@ -1,7 +1,7 @@
 'use client';
 
 import { Dispatch, SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { cn, convertToCanvasData, getActiveConnectionIdGlobal, getConnectionEpoch, getMemoryUsage, getMetaStats, getSSEGraphResult, isAbortError, isTwoNodes, Link, MemoryValue, Node, parsePanelSizePercent, prepareArg, securedFetch, Value } from "@/lib/utils";
+import { cn, convertToCanvasData, getActiveConnectionIdGlobal, getConnectionEpoch, getMemoryUsage, getMetaStats, getPropertyKeys, isAbortError, isTwoNodes, Link, MemoryValue, Node, parsePanelSizePercent, prepareArg, securedFetch, Value } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import dynamicImport from "next/dynamic";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -291,20 +291,7 @@ export default function Page() {
         if (!graphName) return [];
 
         if (type === "(property key)") {
-            const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
-            const query = "CALL db.propertyKeys() YIELD propertyKey as info";
-            const sse = await getSSEGraphResult(
-                `/api/graph/${prepareArg(graphName)}?query=${prepareArg(query)}${readOnlyParam}`,
-                toast,
-                setIndicator,
-                { signal: options?.signal, connectionId: options?.connectionId, method: "POST" },
-            ) as { data?: Array<{ info?: unknown }> };
-
-            if (!sse || !Array.isArray(sse.data)) return [];
-
-            return sse.data
-                .map((entry) => (typeof entry?.info === "string" ? entry.info : undefined))
-                .filter((value): value is string => typeof value === "string");
+            return getPropertyKeys(graphName, toast, setIndicator, options);
         }
 
         const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
@@ -995,11 +982,10 @@ export default function Page() {
                 {
                     // Outside the panel groups: every panel clips its overflow, so a chat dragged wider
                     // than the canvas column would be cut off under the Graph Info panel. The overlay
-                    // spans the graph region, below the sub-header, and caps the chat to it. Its bottom
-                    // and right padding keep the chat where it sat in the canvas: the Page padding plus
-                    // the bottom gradient strip.
+                    // spans the graph region, below the sub-header, and caps the chat to it. Bottom
+                    // padding keeps its controls above the floating support widget.
                     chatOpen && graphName &&
-                    <div className="pointer-events-none absolute inset-0 z-30 flex items-end justify-end pt-3 pl-3 pb-9 pr-6">
+                    <div className="pointer-events-none absolute inset-0 z-30 flex items-end justify-end pt-3 pl-3 pb-24 pr-6">
                         <ResizableBox
                             className="pointer-events-auto max-h-full max-w-full"
                             width={chatSize.width}

@@ -374,6 +374,29 @@ test.describe("@Tokens Personal Access Tokens Tests", () => {
   });
 
   test.describe("Token Revocation - Admin User", () => {
+    test("@admin Revoke controls remain reachable beside the support widget", async () => {
+      const settingsTokensPage = await browser.createNewPage(SettingsTokensPage);
+      const page = await browser.getPage();
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.route("https://graphrag.falkordb.com/scripts/widget-chat.js*", route => route.abort());
+      const tokens = Array.from({ length: 8 }, (_, index) => ({
+        token_id: `token-${index}`,
+        name: `support-widget-test-token-${index}-long-enough-to-wrap`,
+        username: "default",
+        role: "Admin",
+        created_at: "2026-01-01T00:00:00.000Z",
+        last_used: null,
+        expires_at: null,
+      }));
+      await page.route("**/api/auth/tokens", route => route.fulfill({ json: { tokens, role: "Admin" } }));
+      await browser.navigateTo(urls.settingsUrl);
+      await settingsTokensPage.navigateToTokensTab();
+      await settingsTokensPage.simulateSupportWidgetOverlay();
+
+      await settingsTokensPage.clickRevokeButtonByName(tokens[7].name);
+      await expect(settingsTokensPage.revokeDialog).toBeVisible();
+    });
+
     test("@admin Revoke single token", async () => {
       // Generate token via API for better performance
       const tokenName = getRandomString("admin-revoke-token");

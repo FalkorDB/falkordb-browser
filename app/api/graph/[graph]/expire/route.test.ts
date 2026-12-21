@@ -67,10 +67,12 @@ function harness(options: {
     expireError?: Error;
     pttlResult?: number;
     pttlResults?: number[];
-    foreignKey?: boolean;
+    foreignKey?: string;
+    foreignOnQuery?: number;
 } = {}) {
     const expireCalls: { key: string; milliseconds: number; mode?: string }[] = [];
     const pttlReplies = [...(options.pttlResults ?? [])];
+    let queries = 0;
     globalThis.__graphExpireRouteTest = {
         async getClient() {
             if (options.sessionError) throw options.sessionError;
@@ -81,7 +83,8 @@ function harness(options: {
                     selectGraph() {
                         return {
                             async roQuery() {
-                                if (options.foreignKey) throw new ErrorReply("WRONGTYPE Operation against a key holding the wrong kind of value");
+                                queries += 1;
+                                if (options.foreignKey && (!options.foreignOnQuery || queries === options.foreignOnQuery)) throw new ErrorReply(options.foreignKey);
                                 return { data: [] };
                             },
                         };
@@ -138,12 +141,19 @@ test("POST maps a renewal that lost its expiry in between to what the graph is n
 });
 
 test("POST leaves a key that is not a graph alone even when it has an expiry", async () => {
-    const state = harness({ foreignKey: true });
+    for (const foreignKey of ["WRONGTYPE Operation against a key holding the wrong kind of value", "Existing key has wrong Redis type"]) {
+        const state = harness({ foreignKey });
+        const response = await POST(postRequest({ ttl: 600 }), routeParams());
+        assert.equal(response.status, 409);
+        assert.deepEqual(state.expireCalls, []);
+    }
+});
 
+test("POST refuses renewal when a key becomes a non-graph during renewal", async () => {
+    const state = harness({ foreignKey: "Existing key has wrong Redis type", foreignOnQuery: 2, expireResult: 0 });
     const response = await POST(postRequest({ ttl: 600 }), routeParams());
-
     assert.equal(response.status, 409);
-    assert.deepEqual(state.expireCalls, []);
+    assert.equal(state.expireCalls.length, 1);
 });
 
 test("POST renews a graph that has no time left on its expiry", async () => {

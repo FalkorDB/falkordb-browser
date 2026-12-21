@@ -182,11 +182,17 @@ export async function PATCH(
 
       const { sourceName } = validation.data;
 
-      if (!isTutorialDemoGraphName(graphId) && await tutorialDemoGraphExpiry(client, sourceName) === "expiring") {
-        return NextResponse.json(
-          { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" },
-          { status: 400, headers: getCorsHeaders(request) }
-        );
+      if (isTutorialDemoGraphName(sourceName)) {
+        const expiry = await tutorialDemoGraphExpiry(client, sourceName);
+        if (expiry === "not-graph") {
+          return NextResponse.json({ message: "Source key is not a graph" }, { status: 400, headers: getCorsHeaders(request) });
+        }
+        if (expiry === "expiring" && !isTutorialDemoGraphName(graphId)) {
+          return NextResponse.json(
+            { message: "Tutorial sample graphs expire and cannot be renamed; duplicate the graph to keep a copy" },
+            { status: 400, headers: getCorsHeaders(request) }
+          );
+        }
       }
 
       const data = await (
