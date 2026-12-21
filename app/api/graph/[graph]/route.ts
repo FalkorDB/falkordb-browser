@@ -5,32 +5,12 @@ import { renameGraph, validateBody } from "../../validate-body";
 import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../utils";
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
 import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../tutorial-ttl";
-import {
-  acquireTutorialDemoGraphLocks,
-  TutorialDemoGraphLockConflictError,
-  TutorialDemoGraphLockUnavailableError,
-  type TutorialDemoGraphLockLease,
-} from "../tutorial-demo-graph-lock";
+import { acquireCoordinatedTutorialDemoGraphLocks } from "../tutorial-demo-graph-coordinator";
+import { tutorialDemoGraphLockErrorResponse } from "../tutorial-demo-graph-lock-response";
+import type { TutorialDemoGraphLockLease } from "../tutorial-demo-graph-lock";
 import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
-
-function lockErrorResponse(error: unknown, headers: HeadersInit): NextResponse | null {
-  if (error instanceof TutorialDemoGraphLockConflictError) {
-    const message = error.reason === "contended"
-      ? "Another tutorial request is modifying this graph; retry shortly"
-      : "Tutorial graph changed during this operation; retry";
-    return NextResponse.json({ message }, { status: 409, headers });
-  }
-  if (error instanceof TutorialDemoGraphLockUnavailableError) {
-    console.error("Tutorial graph lock commands failed:", error);
-    return NextResponse.json(
-      { message: "Tutorial graph operations are temporarily unavailable" },
-      { status: 503, headers },
-    );
-  }
-  return null;
-}
 
 async function streamQuery(
   request: NextRequest,
@@ -55,6 +35,7 @@ async function streamQuery(
           console.error("Could not tell whether the tutorial graph exists, so it gets no expiry", error);
           return false;
         });
+      lease?.assertOwned();
       const result = await runQuery(graph, query, isReadOnly, { TIMEOUT: timeout });
       lease?.assertOwned();
       if (createsGraph) {
@@ -84,13 +65,13 @@ export async function DELETE(
       return session;
     }
 
-    const { client } = session;
+    const { client, user } = session;
 
     const { graph: graphId } = await params;
 
     try {
       if (graphId) {
-        const lease = await acquireTutorialDemoGraphLocks(client, [graphId]);
+        const lease = await acquireCoordinatedTutorialDemoGraphLocks(client, user, [graphId]);
         try {
           lease.assertOwned();
           const graph = client.selectGraph(graphId);
@@ -104,7 +85,7 @@ export async function DELETE(
         }
       }
     } catch (error) {
-      const lockResponse = lockErrorResponse(error, getCorsHeaders(request));
+      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
       if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
@@ -167,7 +148,7 @@ export async function POST(
       }
 
       const lease = !isReadOnly && isTutorialDemoGraphName(graphId)
-        ? await acquireTutorialDemoGraphLocks(client, [graphId])
+        ? await acquireCoordinatedTutorialDemoGraphLocks(client, user, [graphId])
         : undefined;
       if (query !== undefined) {
         if (lease && request.signal.aborted) {
@@ -192,7 +173,7 @@ export async function POST(
         if (lease) await lease.release();
       }
     } catch (error) {
-      const lockResponse = lockErrorResponse(error, getCorsHeaders(request));
+      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
       if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
@@ -220,7 +201,7 @@ export async function PATCH(
       return session;
     }
 
-    const { client } = session;
+    const { client, user } = session;
 
     const { graph: graphId } = await params;
 
@@ -239,7 +220,7 @@ export async function PATCH(
 
       const { sourceName } = validation.data;
 
-      const lease = await acquireTutorialDemoGraphLocks(client, [sourceName, graphId]);
+      const lease = await acquireCoordinatedTutorialDemoGraphLocks(client, user, [sourceName, graphId]);
       try {
         lease.assertOwned();
         if (isTutorialDemoGraphName(sourceName)) {
@@ -267,7 +248,7 @@ export async function PATCH(
         await lease.release();
       }
     } catch (error) {
-      const lockResponse = lockErrorResponse(error, getCorsHeaders(request));
+      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
       if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(

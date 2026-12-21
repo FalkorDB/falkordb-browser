@@ -38,6 +38,22 @@ test("executeCypherBatch runs no query and returns 0 for a blank batch", async (
   assert.equal(querySpy.mock.callCount(), 0);
 });
 
+test("executeCypherBatch stops before the next statement when its ownership check fails", async () => {
+  const { graph, querySpy } = makeGraph();
+  let checks = 0;
+  const lostOwnership = new Error("lock ownership lost");
+  await assert.rejects(
+    executeCypherBatch(graph, "RETURN 1; RETURN 2;", {
+      beforeStatement() {
+        checks += 1;
+        if (checks === 2) throw lostOwnership;
+      },
+    }),
+    error => error === lostOwnership,
+  );
+  assert.equal(querySpy.mock.callCount(), 1);
+});
+
 test("executeCypherBatch annotates failures with the statement number and stops", async () => {
   let calls = 0;
   const { graph, querySpy } = makeGraph(async () => {

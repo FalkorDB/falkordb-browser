@@ -59,7 +59,7 @@ function configure(t: TestContext) {
     session: {
       user: { id: owner, role: "Admin" },
       client: { selectGraph: name => {
-        assert.equal(name, "example");
+        assert.ok(name === "example" || name === "tutorial-social-demo-1a2b");
         return { query: async query => { queries.push(query); } };
       } },
     },
@@ -138,6 +138,23 @@ test("executes a Cypher batch in order and removes its file", async t => {
   assert.deepEqual(await response.json(), { message: "Executed 2 Cypher statement(s)." });
   assert.deepEqual(queries, ["RETURN 1", "RETURN 2"]);
   await assert.rejects(fs.access(file), { code: "ENOENT" });
+});
+
+test("refuses a tutorial graph batch when the coordinator configuration is invalid", async t => {
+  const { queries } = configure(t);
+  const { id } = await createUpload(t, ".cypher", "CREATE (:Person);");
+  const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+  process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
+  try {
+    const response = await POST(request(JSON.stringify({ fileId: id })), {
+      params: Promise.resolve({ graph: "tutorial-social-demo-1a2b" }),
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(queries, []);
+  } finally {
+    if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+    else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
+  }
 });
 
 test("rejects LOAD CSV in a batch before executing any statements", async t => {

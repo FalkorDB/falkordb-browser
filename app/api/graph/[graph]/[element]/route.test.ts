@@ -23,6 +23,8 @@ registerHooks({
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "@/lib/cypher") return nextResolve(new URL("../../../../../lib/cypher.ts", import.meta.url).href, context);
             if (specifier === "@/lib/graphValues") return nextResolve(new URL("../../../../../lib/graphValues.ts", import.meta.url).href, context);
+            if (specifier.endsWith("/tutorial-demo-graph-coordinator")) return nextResolve(new URL("../../tutorial-demo-graph-coordinator.ts", import.meta.url).href, context);
+            if (specifier.endsWith("/tutorial-demo-graph-lock-response")) return nextResolve(new URL("../../tutorial-demo-graph-lock-response.ts", import.meta.url).href, context);
             if (["../../../validate-body", "../../../utils", "../../../../validate-body", "../../../../utils"].includes(specifier)) return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -54,7 +56,7 @@ type QueryCall = { graph: string; mode: "read" | "write"; query: string; params:
 function session(role = "Admin", failure?: Error): QueryCall[] {
     const calls: QueryCall[] = [];
     globalThis.__elementRouteSession = async () => ({
-        user: { role },
+        user: { role, host: "database.example", port: 6379, tls: false },
         client: {
             selectGraph(graph: string) {
                 const execute = async (mode: "read" | "write", query: string, options: { params: Record<string, unknown> }) => {
@@ -100,6 +102,30 @@ test("creates nodes and relationships with quoted identifiers and bound values",
     assert.deepEqual(calls[0].params, { attr_0: "Ada", attr_1: 7 });
     assert.equal(calls[1].query, "MATCH (a), (b) WHERE ID(a) = $nodeA AND ID(b) = $nodeB CREATE (a)-[e:`knows` {`active`: $attr_0}]->(b) RETURN e");
     assert.deepEqual(calls[1].params, { nodeA: 2, nodeB: 3, attr_0: true });
+});
+
+test("refuses tutorial graph mutations when coordinator configuration is invalid", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
+    try {
+        const calls = session();
+        const demo = { params: Promise.resolve({ graph: "tutorial-social-demo-1a2b", element: "42" }) };
+        const demoAttribute = { params: Promise.resolve({ graph: "tutorial-social-demo-1a2b", element: "42", key: "name" }) };
+        const responses = [
+            await route.POST(request("POST", { type: true, label: [], attributes: [] }), demo),
+            await route.DELETE(request("DELETE", { type: true }), demo),
+            await label.POST(request("POST", { label: "Person" }), demo),
+            await label.DELETE(request("DELETE", { label: "Person" }), demo),
+            await attribute.POST(request("POST", { type: true, value: "Ada" }), demoAttribute),
+            await attribute.DELETE(request("DELETE", { type: true }), demoAttribute),
+        ];
+        assert.deepEqual(responses.map(response => response.status), [503, 503, 503, 503, 503, 503]);
+        assert.deepEqual(calls, []);
+    } finally {
+        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
+    }
 });
 
 test("deletes nodes and relationships using a bound ID", async () => {

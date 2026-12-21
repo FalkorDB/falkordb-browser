@@ -142,6 +142,20 @@ jobs:
             exit 1
           fi
 
+          echo "Testing tutorial coordinator Secret reference..."
+          helm template test helm/falkordb-browser \
+            --set tutorialDemoGraphCoordinator.existingSecret.name=coordinator-test \
+            --set tutorialDemoGraphCoordinator.existingSecret.key=coordinators \
+            --show-only templates/deployment.yaml | grep -A 4 'name: TUTORIAL_DEMO_GRAPH_COORDINATORS' | grep -q 'name: "coordinator-test"'
+          helm template test helm/falkordb-browser \
+            --set tutorialDemoGraphCoordinator.existingSecret.name=coordinator-test \
+            --set tutorialDemoGraphCoordinator.existingSecret.key=coordinators \
+            --show-only templates/deployment.yaml | grep -A 4 'name: TUTORIAL_DEMO_GRAPH_COORDINATORS' | grep -q 'key: "coordinators"'
+          if helm template test helm/falkordb-browser --show-only templates/deployment.yaml | grep -q 'name: TUTORIAL_DEMO_GRAPH_COORDINATORS'; then
+            echo "Tutorial coordinator must not be configured by default"
+            exit 1
+          fi
+
           echo "Testing conflicting encryption key settings rejection..."
           if helm template test helm/falkordb-browser \
             --set encryption.existingSecret.name=existing-encryption-secret \

@@ -22,6 +22,11 @@ This release hardens query and token handling. Check these before upgrading:
   non-persistent `API_TOKEN_STORAGE_PATH` (e.g. `docker run` without a volume or Helm
   without `persistence.enabled`) makes users log in again after every restart. Sessions created before connection IDs existed
   must log in once.
+- **Tutorial graph locks require permissions or a configured coordinator.**
+  Existing Read-Write users cannot run tutorial graph operations until an
+  administrator configures the lock account or appropriate ACL permissions.
+  Renewal also requires `PEXPIRE XX`; without it, active samples can expire
+  after 30 minutes. See [Tutorial graph locking](configuration.md#tutorial-graph-locking).
 
 ## FalkorDB 4.x to 6.x
 

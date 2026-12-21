@@ -53,6 +53,25 @@ describe("AI assistance OpenAPI documentation", () => {
   });
 });
 
+describe("Tutorial graph write OpenAPI documentation", () => {
+  it("documents lock errors for batch uploads and element creation", () => {
+    const upload = swaggerSpec.paths["/api/graph/{graph}/upload"].post;
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    assert.deepEqual(upload.requestBody.content["application/json"].schema.required, ["fileId"]);
+    assert.deepEqual(element.requestBody.content["application/json"].schema.required, ["type", "label", "attributes"]);
+    for (const operation of [upload, element]) {
+      assert.match(operation.responses["409"].description, /lock/i);
+      assert.match(operation.responses["503"].description, /lock/i);
+    }
+  });
+
+  it("documents streamed CSV lock errors in the response body", () => {
+    const response = swaggerSpec.paths["/api/graph/{graph}/load-csv"].post.responses["200"];
+    assert.match(response.description, /409 or 503/);
+    assert.equal(response.content["application/json"].schema.properties.error.properties.status.type, "integer");
+  });
+});
+
 describe("User password update OpenAPI documentation", () => {
   it("documents when a user must sign in again after changing their own password", () => {
     const requestBody = swaggerSpec.paths["/api/user/{user}"].patch.requestBody.content["application/json"].schema;

@@ -8,6 +8,8 @@ import {
   validateBody,
 } from "../../../../validate-body";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../../utils";
+import { withTutorialDemoGraphLocks } from "../../../tutorial-demo-graph-coordinator";
+import { tutorialDemoGraphLockErrorResponse } from "../../../tutorial-demo-graph-lock-response";
 
 export const OPTIONS = corsPreflight;
 
@@ -72,13 +74,16 @@ export async function POST(
         ? `MATCH (n) WHERE ID(n) = $id SET n.${quotedKey} = ${valueExpression}`
         : `MATCH ()-[e]->() WHERE ID(e) = $id SET e.${quotedKey} = ${valueExpression}`;
 
-      await graph.query(query, { params: { id: elementId, value } });
+      await withTutorialDemoGraphLocks(client, user, [graphId],
+        () => graph.query(query, { params: { id: elementId, value } }));
 
       return NextResponse.json(
         { message: "Attribute updated successfully" },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (error) {
+      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
+      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },
@@ -151,13 +156,16 @@ export async function DELETE(
         ? `MATCH (n) WHERE ID(n) = $id SET n.${quotedKey} = NULL`
         : `MATCH ()-[e]->() WHERE ID(e) = $id SET e.${quotedKey} = NULL`;
 
-      await graph.query(query, { params: { id: elementId } });
+      await withTutorialDemoGraphLocks(client, user, [graphId],
+        () => graph.query(query, { params: { id: elementId } }));
 
       return NextResponse.json(
         { message: "Attribute deleted successfully" },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (error) {
+      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
+      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },

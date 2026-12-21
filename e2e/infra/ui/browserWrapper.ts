@@ -36,7 +36,7 @@ async function launchBrowser(projectName: string): Promise<Browser> {
 
 export default class BrowserWrapper {
 
-    constructor(private readonly options: { seedTimeout?: boolean } = {}) {}
+    constructor(private readonly options: { seedTimeout?: boolean; bypassCSP?: boolean } = {}) {}
 
     private browser: Browser | null = null;
 
@@ -65,6 +65,7 @@ export default class BrowserWrapper {
             this.context = trackContext(await this.browser.newContext({
                 ...(isFirefox ? {} : { permissions: ['clipboard-read', 'clipboard-write'] }),
                 ...(storageState ? { storageState } : {}),
+                ...(this.options.bypassCSP ? { bypassCSP: true } : {}),
             }));
         }
         if (!this.page) {

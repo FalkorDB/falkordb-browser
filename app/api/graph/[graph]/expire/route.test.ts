@@ -12,6 +12,8 @@ const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../../validate-body.ts", import.meta.url).href;
 const tutorialTtlUrl = new URL("../../tutorial-ttl.ts", import.meta.url).href;
 const tutorialGraphLockUrl = new URL("../../tutorial-demo-graph-lock.ts", import.meta.url).href;
+const tutorialGraphCoordinatorUrl = new URL("../../tutorial-demo-graph-coordinator.ts", import.meta.url).href;
+const tutorialGraphLockResponseUrl = new URL("../../tutorial-demo-graph-lock-response.ts", import.meta.url).href;
 const tutorialDemoGraphsUrl = new URL("../../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphExpireRouteTest.getClient(request); }";
 
@@ -31,6 +33,8 @@ registerHooks({
             if (specifier === "../../../validate-body") return { url: validateBodyUrl, shortCircuit: true };
             if (specifier === "../../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
             if (specifier === "../../tutorial-demo-graph-lock") return { url: tutorialGraphLockUrl, shortCircuit: true };
+            if (specifier === "../../tutorial-demo-graph-coordinator") return { url: tutorialGraphCoordinatorUrl, shortCircuit: true };
+            if (specifier === "../../tutorial-demo-graph-lock-response") return { url: tutorialGraphLockResponseUrl, shortCircuit: true };
             if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
@@ -83,7 +87,7 @@ function harness(options: {
             if (options.sessionError) throw options.sessionError;
             if (options.authResponse) return options.authResponse;
             return {
-                user: { role: options.role ?? "Admin" },
+                user: { role: options.role ?? "Admin", host: "database.example", port: 6379, tls: false },
                 client: {
                     selectGraph() {
                         return {
@@ -151,6 +155,23 @@ test("POST returns 503 when lock commands fail before inspecting or renewing exp
     assert.deepEqual(await response.json(), { message: "Tutorial graph operations are temporarily unavailable" });
     assert.deepEqual(state.pttlCalls, []);
     assert.deepEqual(state.expireCalls, []);
+});
+
+test("POST fails closed on invalid coordinator configuration before inspecting expiry", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
+    try {
+        const state = harness();
+        const response = await POST(postRequest({ ttl: 600 }), routeParams());
+        assert.equal(response.status, 503);
+        assert.deepEqual(state.lockCommands, []);
+        assert.deepEqual(state.pttlCalls, []);
+        assert.deepEqual(state.expireCalls, []);
+    } finally {
+        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
+    }
 });
 
 test("POST maps a renewal that lost its expiry in between to what the graph is now", async () => {

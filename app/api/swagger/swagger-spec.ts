@@ -1,4 +1,9 @@
 // Complete Swagger specification for FalkorDB Browser API
+const tutorialGraphLockResponses = {
+  "409": { description: "A tutorial graph lock is held by another request or ownership was lost" },
+  "503": { description: "Tutorial graph lock commands are unavailable" },
+};
+
 const swaggerSpec = {
   openapi: "3.0.0",
   info: {
@@ -1220,6 +1225,7 @@ const swaggerSpec = {
           "400": { description: "Invalid JSON, missing, invalid or unsupported query, or query profiling failed. Profiling accepts only read-only Cypher without CALL procedures." },
           "401": { description: "Authentication or an active connection is required" },
           "403": { description: "Profiling is unavailable in read-only mode" },
+          ...tutorialGraphLockResponses,
           "415": { description: "Content-Type must be application/json" },
           "500": { description: "Internal server error" }
         }
@@ -1326,7 +1332,7 @@ const swaggerSpec = {
         },
         responses: {
           "200": {
-            description: "Streamed JSON result. Query errors have an error object with status 422; inaccessible CSV sources report a storage configuration error.",
+            description: "Streamed JSON result. Query errors have an error object with status 422; tutorial graph lock conflicts or unavailable lock commands have status 409 or 503 in the error object. Inaccessible CSV sources report a storage configuration error.",
             content: {
               "application/json": {
                 schema: {
@@ -1349,6 +1355,39 @@ const swaggerSpec = {
           "404": { description: "Temporary upload not found" },
           "422": { description: "CSV storage URL or file validation failed" },
           "500": { description: "Failed to start the import" }
+        }
+      }
+    },
+    "/api/graph/{graph}/upload": {
+      post: {
+        tags: ["Graph"],
+        summary: "Execute a staged Cypher batch",
+        description: "Executes a staged .txt or .cypher file against the graph and removes the staged file afterward.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        parameters: [
+          { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["fileId"],
+                properties: { fileId: { type: "string", description: "ID of a staged upload owned by the current user" } }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "Cypher batch executed" },
+          "400": { description: "Invalid request or unsupported file extension" },
+          "401": { description: "Authentication required" },
+          "403": { description: "Connection is read-only" },
+          "404": { description: "Staged upload not found" },
+          ...tutorialGraphLockResponses,
+          "422": { description: "Cypher batch execution failed" },
+          "500": { description: "Failed to process the upload" }
         }
       }
     },
@@ -1423,6 +1462,7 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - missing sourceName parameter"
           },
+          ...tutorialGraphLockResponses,
           "500": {
             description: "Internal server error"
           }
@@ -1567,6 +1607,54 @@ const swaggerSpec = {
           }
         }
       },
+      post: {
+        tags: ["Graph"],
+        summary: "Create a node or relationship",
+        description: "Create a graph element. The element path parameter is required but is not used for creation.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" },
+          { in: "path", name: "element", required: true, schema: { type: "string" }, description: "Unused for creation" }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["type", "label", "attributes"],
+                properties: {
+                  type: { type: "boolean", description: "true creates a node; false creates a relationship" },
+                  label: { type: "array", items: { type: "string" } },
+                  attributes: {
+                    type: "array",
+                    items: {
+                      type: "array",
+                      minItems: 2,
+                      maxItems: 2,
+                      description: "Attribute name and value",
+                      items: { oneOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }] }
+                    }
+                  },
+                  selectedNodes: {
+                    type: "array",
+                    description: "Two endpoint nodes, required for relationships",
+                    items: { type: "object", required: ["id"], properties: { id: { type: "number" } } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "Graph element created" },
+          "400": { description: "Invalid request or graph query failed" },
+          "401": { description: "Authentication required" },
+          "403": { description: "Connection is read-only" },
+          ...tutorialGraphLockResponses,
+          "500": { description: "Internal server error" }
+        }
+      },
       delete: {
         tags: ["Graph"],
         summary: "Delete node or relationship",
@@ -1630,6 +1718,7 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - missing type parameter"
           },
+          ...tutorialGraphLockResponses,
           "500": {
             description: "Internal server error"
           }
@@ -1682,7 +1771,8 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Label added successfully"
-          }
+          },
+          ...tutorialGraphLockResponses,
         }
       },
       delete: {
@@ -1730,7 +1820,8 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Label removed successfully"
-          }
+          },
+          ...tutorialGraphLockResponses,
         }
       }
     },
@@ -1801,7 +1892,8 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Property set successfully"
-          }
+          },
+          ...tutorialGraphLockResponses,
         }
       },
       delete: {
@@ -1866,7 +1958,8 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Property removed successfully"
-          }
+          },
+          ...tutorialGraphLockResponses,
         }
       }
     },

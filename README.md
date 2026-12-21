@@ -79,6 +79,11 @@ Open [http://localhost:3000](http://localhost:3000) and connect to `localhost:63
 > [Configuration and operations](docs/configuration.md) for public URLs, reverse proxies,
 > TLS and token storage.
 
+Tutorial graph operations use database-backed locks. Existing Read-Write users
+need an administrator-configured lock account or appropriate lock permissions
+to use tutorials; otherwise those operations fail with 503. See
+[tutorial graph locking](docs/configuration.md#tutorial-graph-locking).
+
 ## Installation
 
 | Option | Use it for |
@@ -280,7 +285,9 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases.
   Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
   Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
-  drift canary** tests floating releases and a pinned 4.x image.
+  drift canary** tests floating releases and a pinned 4.x image. The cluster job also
+  runs tutorial coordinator regressions against a separate standalone database with a
+  temporary, lock-scoped account.
 * **Lint**: `npm run lint`
 * **End-to-end tests** (Playwright): `npm run test:e2e`
   The TLS reauthentication test requires a dedicated application server whose output is

@@ -386,7 +386,7 @@ test.describe("@admin Graph tabs", () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
         let releaseStaleList!: () => void;
         const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
         let heldLists = 0;

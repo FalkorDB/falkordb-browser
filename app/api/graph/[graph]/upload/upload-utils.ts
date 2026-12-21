@@ -8,6 +8,7 @@ type CypherUploadExtension = ".txt" | ".cypher";
 
 interface ExecuteCypherBatchOptions {
   sourceExtension?: CypherUploadExtension;
+  beforeStatement?: () => void;
 }
 
 /**
@@ -84,6 +85,7 @@ export async function executeCypherBatch(
   });
 
   for (let index = 0; index < statements.length; index += 1) {
+    options.beforeStatement?.();
     try {
       // Statements must run sequentially: later statements may depend on the
       // effects of earlier ones.

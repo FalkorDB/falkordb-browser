@@ -58,6 +58,7 @@ export function tutorialDemoGraphLockKey(graphName: string): string {
 export async function acquireTutorialDemoGraphLocks(
   client: TutorialDemoGraphLockClient,
   graphNames: readonly string[],
+  now: () => number = () => performance.now(),
 ): Promise<TutorialDemoGraphLockLease> {
   let connection: Awaited<TutorialDemoGraphLockClient["connection"]>;
   try {
@@ -68,7 +69,11 @@ export async function acquireTutorialDemoGraphLocks(
 
   const graphNamesToLock = [...new Set(graphNames.filter(isTutorialDemoGraphName))].sort();
   const locks: Array<{ key: string; token: string }> = [];
-  const deadline = Date.now() + ACQUIRE_TIMEOUT_MS;
+  const deadline = now() + ACQUIRE_TIMEOUT_MS;
+  let lastRenewedAt = 0;
+  let lastRenewedWallAt = 0;
+  const leaseExpired = () => now() - lastRenewedAt >= LEASE_MS
+    || Date.now() - lastRenewedWallAt >= LEASE_MS;
 
   try {
     for (const graphName of graphNamesToLock) {
@@ -84,7 +89,7 @@ export async function acquireTutorialDemoGraphLocks(
         if (result !== null && result !== undefined) {
           throw new TutorialDemoGraphLockUnavailableError("Unexpected response while acquiring a tutorial demo graph lock");
         }
-        const remaining = deadline - Date.now();
+        const remaining = deadline - now();
         if (remaining <= 0) {
           throw new TutorialDemoGraphLockConflictError(
             "Timed out waiting for a tutorial demo graph lock",
@@ -95,7 +100,15 @@ export async function acquireTutorialDemoGraphLocks(
       }
     }
 
+    lastRenewedAt = now();
+    lastRenewedWallAt = Date.now();
     for (const lock of locks) await renewLock(connection, lock);
+    if (leaseExpired()) {
+      throw new TutorialDemoGraphLockConflictError(
+        "Tutorial demo graph lock lease expired before it could be renewed",
+        "lease-expired",
+      );
+    }
   } catch (error) {
     const cleanupError = await releaseLocks(connection, locks);
     if (error instanceof TutorialDemoGraphLockUnavailableError) throw error;
@@ -104,12 +117,22 @@ export async function acquireTutorialDemoGraphLocks(
   }
 
   let failure: Error | undefined;
-  let lastRenewedAt = Date.now();
   let renewalTask: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (failure || renewalTask) return;
+    const renewalStartedAt = now();
+    const renewalStartedWallAt = Date.now();
     renewalTask = renewLocks(connection, locks)
-      .then(() => { lastRenewedAt = Date.now(); })
+      .then(() => {
+        if (leaseExpired()) {
+          throw new TutorialDemoGraphLockConflictError(
+            "Tutorial demo graph lock lease expired before it could be renewed",
+            "lease-expired",
+          );
+        }
+        lastRenewedAt = renewalStartedAt;
+        lastRenewedWallAt = renewalStartedWallAt;
+      })
       .catch(error => {
         failure = error instanceof Error ? error : new TutorialDemoGraphLockUnavailableError();
         clearInterval(timer);
@@ -120,7 +143,7 @@ export async function acquireTutorialDemoGraphLocks(
   return {
     assertOwned() {
       if (failure) throw failure;
-      if (Date.now() - lastRenewedAt >= LEASE_MS) {
+      if (leaseExpired()) {
         throw new TutorialDemoGraphLockConflictError(
           "Tutorial demo graph lock lease expired before it could be renewed",
           "lease-expired",

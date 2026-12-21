@@ -3,32 +3,12 @@ import { NextResponse, NextRequest } from "next/server";
 import { ErrorReply } from "@redis/client";
 import { expireTutorialGraph, validateBody } from "../../../validate-body";
 import { getCorsHeaders, corsPreflight, resolveReadOnly } from "../../../utils";
-import {
-  acquireTutorialDemoGraphLocks,
-  TutorialDemoGraphLockConflictError,
-  TutorialDemoGraphLockUnavailableError,
-} from "../../tutorial-demo-graph-lock";
+import { acquireCoordinatedTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
+import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 import { renewTutorialDemoGraph, tutorialDemoGraphExpiry } from "../../tutorial-ttl";
 import { isTutorialDemoGraphName } from "@/lib/tutorialDemoGraphs";
 
 export const OPTIONS = corsPreflight;
-
-function lockErrorResponse(error: unknown, headers: HeadersInit): NextResponse | null {
-  if (error instanceof TutorialDemoGraphLockConflictError) {
-    const message = error.reason === "contended"
-      ? "Another tutorial request is modifying this graph; retry shortly"
-      : "Tutorial graph changed during this operation; retry";
-    return NextResponse.json({ message }, { status: 409, headers });
-  }
-  if (error instanceof TutorialDemoGraphLockUnavailableError) {
-    console.error("Tutorial graph lock commands failed:", error);
-    return NextResponse.json(
-      { message: "Tutorial graph operations are temporarily unavailable" },
-      { status: 503, headers },
-    );
-  }
-  return null;
-}
 
 /**
  * Sets how long a tutorial demo graph lives from now, so demo graphs left behind by a closed
@@ -76,7 +56,7 @@ export async function POST(
     }
 
     try {
-      const lease = await acquireTutorialDemoGraphLocks(client, [graphId]);
+      const lease = await acquireCoordinatedTutorialDemoGraphLocks(client, user, [graphId]);
       try {
         lease.assertOwned();
         const expiry = await tutorialDemoGraphExpiry(client, graphId);
@@ -104,7 +84,7 @@ export async function POST(
         await lease.release();
       }
     } catch (error) {
-      const lockResponse = lockErrorResponse(error, headers);
+      const lockResponse = tutorialDemoGraphLockErrorResponse(error, headers);
       if (lockResponse) return lockResponse;
       // The server refused the command (for example an ACL without PEXPIRE). Anything else, such as
       // a lost connection, is not the caller's fault and must not leak its details.
@@ -113,7 +93,7 @@ export async function POST(
       return NextResponse.json({ message: error.message }, { status: 400, headers });
     }
   } catch (err) {
-    const lockResponse = lockErrorResponse(err, getCorsHeaders(request));
+    const lockResponse = tutorialDemoGraphLockErrorResponse(err, getCorsHeaders(request));
     if (lockResponse) return lockResponse;
     console.error(err);
     return NextResponse.json(

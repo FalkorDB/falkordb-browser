@@ -9,6 +9,8 @@ import { NextRequest, NextResponse } from "next/server.js";
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../../validate-body.ts", import.meta.url).href;
+const coordinatorUrl = new URL("../../tutorial-demo-graph-coordinator.ts", import.meta.url).href;
+const lockResponseUrl = new URL("../../tutorial-demo-graph-lock-response.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphDuplicateRouteTest.getClient(request); }";
 
 type CopyCall = { sourceName: string; destinationName: string };
@@ -35,6 +37,8 @@ registerHooks({
             if (specifier === "../../../validate-body") {
                 return { url: validateBodyUrl, shortCircuit: true };
             }
+            if (specifier === "../../tutorial-demo-graph-coordinator") return { url: coordinatorUrl, shortCircuit: true };
+            if (specifier === "../../tutorial-demo-graph-lock-response") return { url: lockResponseUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         return nextResolve(specifier, context);
@@ -127,6 +131,26 @@ test("PATCH copies the validated source into the route graph and returns the cop
         sourceName: "source-graph",
         destinationName: "destination-graph",
     }]);
+});
+
+test("PATCH fails closed before copying when a tutorial source or destination cannot be locked", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
+    try {
+        for (const [source, destination] of [
+            ["tutorial-social-demo-1a2b", "destination-graph"],
+            ["source-graph", "tutorial-social-demo-1a2b"],
+        ]) {
+            const state = harness();
+            const response = await PATCH(patchRequest({ sourceName: source }), routeParams(destination));
+            assert.equal(response.status, 503);
+            assert.deepEqual(state.copyCalls, []);
+        }
+    } finally {
+        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
+    }
 });
 
 test("PATCH rejects a missing sourceName before selecting a graph", async () => {

@@ -13,6 +13,8 @@ const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const queryStreamUrl = new URL("../../query-stream.ts", import.meta.url).href;
 const tutorialTtlUrl = new URL("../tutorial-ttl.ts", import.meta.url).href;
 const tutorialGraphLockUrl = new URL("../tutorial-demo-graph-lock.ts", import.meta.url).href;
+const tutorialGraphCoordinatorUrl = new URL("../tutorial-demo-graph-coordinator.ts", import.meta.url).href;
+const tutorialGraphLockResponseUrl = new URL("../tutorial-demo-graph-lock-response.ts", import.meta.url).href;
 const tutorialDemoGraphsUrl = new URL("../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphPrimaryRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery(graph, query, isReadOnly, options) { return globalThis.__graphPrimaryRouteTest.runQuery(graph, query, isReadOnly, options); }";
@@ -56,6 +58,8 @@ registerHooks({
             }
             if (specifier === "../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
             if (specifier === "../tutorial-demo-graph-lock") return { url: tutorialGraphLockUrl, shortCircuit: true };
+            if (specifier === "../tutorial-demo-graph-coordinator") return { url: tutorialGraphCoordinatorUrl, shortCircuit: true };
+            if (specifier === "../tutorial-demo-graph-lock-response") return { url: tutorialGraphLockResponseUrl, shortCircuit: true };
             if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
@@ -102,6 +106,7 @@ function harness(options: {
     expireError?: Error;
     pttlResult?: number;
     pttlError?: Error;
+    pttlWait?: () => Promise<void>;
     lockCommandError?: Error;
     lockHeld?: boolean;
     loseLockOnRenewal?: boolean;
@@ -138,7 +143,7 @@ function harness(options: {
             if (options.sessionError) throw options.sessionError;
             if (options.authResponse) return options.authResponse;
             return {
-                user: { role: options.role ?? "Admin" },
+                user: { role: options.role ?? "Admin", host: "database.example", port: 6379, tls: false },
                 client: {
                     selectGraph(graphId: string) {
                         if (options.selectGraphError) throw options.selectGraphError;
@@ -149,6 +154,7 @@ function harness(options: {
                         async pTTL(key: string) {
                             pttlCalls.push(key);
                             order.push("pttl");
+                            if (options.pttlWait) await options.pttlWait();
                             if (options.pttlError) throw options.pttlError;
                             return options.pttlResult ?? -2;
                         },
@@ -516,6 +522,7 @@ test("POST sets the expiry of a tutorial demo graph once its create query has ru
 
 test("POST returns 409 without running a TTL create when the graph lock is held", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    t.mock.method(performance, "now", () => Date.now());
     const state = harness({ lockHeld: true });
     const name = "tutorial-social-demo-1a2b";
     const responsePromise = POST(
@@ -550,8 +557,26 @@ test("POST returns 503 without mutating when a lock command fails", async (t) =>
     assert.deepEqual(state.expireCalls, []);
 });
 
+test("POST fails closed when coordinator configuration is invalid", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
+    try {
+        const state = harness();
+        const name = "tutorial-social-demo-1a2b";
+        const response = await POST(postRequest(name, {}), routeParams(name));
+        assert.equal(response.status, 503);
+        assert.deepEqual(state.graphCalls, []);
+        assert.deepEqual(state.lockCommands, []);
+    } finally {
+        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
+    }
+});
+
 test("reports lost ownership as an SSE 409 without applying the TTL", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+    t.mock.method(performance, "now", () => Date.now());
     t.mock.method(console, "error", () => {});
     let finishQuery!: () => void;
     let queryStarted!: () => void;
@@ -579,6 +604,36 @@ test("reports lost ownership as an SSE 409 without applying the TTL", async (t) 
         message: "Tutorial graph changed during this operation; retry",
         status: 409,
     });
+    assert.deepEqual(state.expireCalls, []);
+});
+
+test("does not execute a tutorial query after ownership is lost during expiry lookup", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+    t.mock.method(performance, "now", () => Date.now());
+    t.mock.method(console, "error", () => {});
+    let finishLookup!: () => void;
+    let lookupStarted!: () => void;
+    const lookupStart = new Promise<void>(resolve => { lookupStarted = resolve; });
+    const lookupWait = new Promise<void>(resolve => { finishLookup = resolve; });
+    const state = harness({
+        loseLockOnRenewal: true,
+        pttlWait: async () => {
+            lookupStarted();
+            await lookupWait;
+        },
+    });
+    const name = "tutorial-social-demo-1a2b";
+    const response = await POST(postRequest(name, { query: "CREATE (:Person)", ttl: 1800 }), routeParams(name));
+    await lookupStart;
+    t.mock.timers.tick(10_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    finishLookup();
+
+    assert.deepEqual(await eventPayload(response, "error"), {
+        message: "Tutorial graph changed during this operation; retry",
+        status: 409,
+    });
+    assert.deepEqual(state.runQueryCalls, []);
     assert.deepEqual(state.expireCalls, []);
 });
 

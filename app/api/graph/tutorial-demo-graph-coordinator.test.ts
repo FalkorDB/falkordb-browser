@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+    acquireCoordinatedTutorialDemoGraphLocks,
+    buildCoordinatorConnectionOptions,
+    createCoordinatorCommandClient,
+    resolveTutorialDemoGraphCoordinator,
+    withTutorialDemoGraphLocks,
+} from "./tutorial-demo-graph-coordinator.ts";
+import { TutorialDemoGraphLockUnavailableError } from "./tutorial-demo-graph-lock.ts";
+
+const endpoint = { host: "database.example", port: 6379, tls: true, ca: "Y2E=" };
+const coordinator = { ...endpoint, username: "lock-user", password: "lock-password" };
+
+test("selects only the coordinator for the exact endpoint and TLS trust identity", () => {
+    const config = JSON.stringify([coordinator]);
+    assert.deepEqual(resolveTutorialDemoGraphCoordinator(config, endpoint), coordinator);
+    for (const other of [
+        { ...endpoint, host: "other.example" },
+        { ...endpoint, port: 6380 },
+        { ...endpoint, tls: false },
+        { ...endpoint, ca: "b3RoZXI=" },
+        { ...endpoint, ca: undefined },
+    ]) {
+        assert.equal(resolveTutorialDemoGraphCoordinator(config, other), undefined);
+    }
+});
+
+test("does not select a coordinator when none is configured", () => {
+    assert.equal(resolveTutorialDemoGraphCoordinator(undefined, endpoint), undefined);
+    assert.equal(resolveTutorialDemoGraphCoordinator("[]", endpoint), undefined);
+});
+
+test("builds a TLS-verified connection using the coordinator's own credentials", () => {
+    assert.deepEqual(buildCoordinatorConnectionOptions({
+        ...coordinator, cert: "Y2VydA==", key: "a2V5",
+    }), {
+        socket: { host: "database.example", port: 6379, tls: true, rejectUnauthorized: true, ca: ["ca"], cert: "cert", key: "key" },
+        username: "lock-user",
+        password: "lock-password",
+    });
+    assert.deepEqual(buildCoordinatorConnectionOptions({
+        host: "database.example", port: 6379, tls: false, username: "lock-user", password: "lock-password",
+    }), {
+        socket: { host: "database.example", port: 6379 },
+        username: "lock-user",
+        password: "lock-password",
+    });
+});
+
+test("rejects malformed, ambiguous or incomplete coordinator configuration without exposing credentials", () => {
+    const invalid = [
+        "{",
+        "{}",
+        JSON.stringify([coordinator, coordinator]),
+        JSON.stringify([{ ...coordinator, port: 0 }]),
+        JSON.stringify([{ ...coordinator, password: "" }]),
+        JSON.stringify([{ ...coordinator, cert: "Y2VydA==" }]),
+        JSON.stringify([{ ...coordinator, tls: false }]),
+    ];
+    for (const config of invalid) {
+        assert.throws(
+            () => resolveTutorialDemoGraphCoordinator(config, endpoint),
+            (error: unknown) => error instanceof Error && !error.message.includes("lock-password"),
+        );
+    }
+});
+
+test("uses and closes the matched coordinator while leaving the user connection untouched", async () => {
+    const userCommands: string[][] = [];
+    const coordinatorCommands: string[][] = [];
+    let closed = 0;
+    const makeClient = (commands: string[][]) => ({
+        connection: Promise.resolve({
+            async sendCommand(args: string[]) {
+                commands.push(args);
+                return args[0] === "SET" ? "OK" : 1;
+            },
+        }),
+    });
+    const lease = await acquireCoordinatedTutorialDemoGraphLocks(
+        makeClient(userCommands), endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async config => {
+            assert.deepEqual(config, coordinator);
+            return { ...makeClient(coordinatorCommands), async close() { closed++; } };
+        },
+    );
+    try {
+        assert.deepEqual(userCommands, []);
+        assert.equal(coordinatorCommands[0][0], "SET");
+    } finally {
+        await lease.release();
+    }
+    assert.equal(coordinatorCommands.at(-1)?.[0], "EVAL");
+    assert.equal(closed, 1);
+});
+
+test("reads coordinator configuration from the environment by default", async () => {
+    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = JSON.stringify([coordinator]);
+    const client = {
+        connection: Promise.resolve({ async sendCommand(args: string[]) { return args[0] === "SET" ? "OK" : 1; } }),
+        async close() {},
+    };
+    let connected = false;
+    try {
+        const lease = await acquireCoordinatedTutorialDemoGraphLocks(
+            client, endpoint, ["tutorial-social-demo-a1"], undefined,
+            async () => { connected = true; return client; },
+        );
+        try {
+            assert.equal(connected, true);
+        } finally {
+            await lease.release();
+        }
+    } finally {
+        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
+        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
+    }
+});
+
+test("uses the user's connection for an unmatched endpoint without sending coordinator credentials", async () => {
+    const commands: string[][] = [];
+    const user = { connection: Promise.resolve({ async sendCommand(args: string[]) {
+        commands.push(args);
+        return args[0] === "SET" ? "OK" : 1;
+    } }) };
+    const lease = await acquireCoordinatedTutorialDemoGraphLocks(
+        user, { ...endpoint, host: "other.example" }, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async () => { throw new Error("unexpected coordinator connection"); },
+    );
+    try {
+        assert.equal(commands[0][0], "SET");
+    } finally {
+        await lease.release();
+    }
+});
+
+test("closes the coordinator and fails closed if lock acquisition fails", async () => {
+    let closed = 0;
+    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
+        throw new Error("access denied");
+    } }) };
+    await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+        client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async () => ({ ...client, async close() { closed++; } }),
+    ), TutorialDemoGraphLockUnavailableError);
+    assert.equal(closed, 1);
+});
+
+test("does not connect a coordinator for an ordinary graph", async () => {
+    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
+        throw new Error("unexpected lock command");
+    } }) };
+    const lease = await acquireCoordinatedTutorialDemoGraphLocks(
+        client, endpoint, ["ordinary-graph"], "invalid configuration",
+        async () => { throw new Error("unexpected coordinator connection"); },
+    );
+    try {
+        lease.assertOwned();
+    } finally {
+        await lease.release();
+    }
+});
+
+test("does not use a lock connection for an ordinary graph", async () => {
+    const connection = Promise.reject(new Error("lock connection should not be used"));
+    void connection.catch(() => {});
+    const lease = await acquireCoordinatedTutorialDemoGraphLocks(
+        { connection }, endpoint, ["ordinary-graph"],
+    );
+    lease.assertOwned();
+    await lease.release();
+});
+
+test("fails closed when the coordinator connection or configuration is invalid", async () => {
+    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
+        throw new Error("unexpected user command");
+    } }) };
+    const connect = async (): Promise<never> => { throw new Error("connection failed"); };
+    await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+        client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]), connect,
+    ), TutorialDemoGraphLockUnavailableError);
+    await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+        client, endpoint, ["tutorial-social-demo-a1"], "invalid configuration", connect,
+    ), TutorialDemoGraphLockUnavailableError);
+});
+
+test("does not expose coordinator credentials when connecting fails", async () => {
+    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
+        throw new Error("unexpected user command");
+    } }) };
+    await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+        client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async () => { throw new Error(`AUTH failed for ${coordinator.password}`); },
+    ), (error: unknown) => {
+        assert.ok(error instanceof TutorialDemoGraphLockUnavailableError);
+        assert.equal(error.cause, undefined);
+        assert.ok(!error.message.includes(coordinator.password));
+        return true;
+    });
+});
+
+test("refuses a TLS coordinator when the user connection skips server identity verification", async () => {
+    const previous = process.env.SKIP_SERVER_IDENTITY_CHECK;
+    process.env.SKIP_SERVER_IDENTITY_CHECK = "true";
+    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
+        throw new Error("unexpected user command");
+    } }) };
+    try {
+        await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+            client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+            async () => { throw new Error("coordinator must not receive credentials"); },
+        ), (error: unknown) => error instanceof TutorialDemoGraphLockUnavailableError
+            && /server identity verification/.test(error.message));
+    } finally {
+        if (previous === undefined) delete process.env.SKIP_SERVER_IDENTITY_CHECK;
+        else process.env.SKIP_SERVER_IDENTITY_CHECK = previous;
+    }
+});
+
+test("reports coordinator close failures on both acquisition and release paths", async () => {
+    const makeClient = (failCommands: boolean) => ({
+        connection: Promise.resolve({ async sendCommand(args: string[]) {
+            if (failCommands) throw new Error("command failed");
+            return args[0] === "SET" ? "OK" : 1;
+        } }),
+        async close(): Promise<never> { throw new Error("close failed"); },
+    });
+    const user = makeClient(false);
+    await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+        user, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async () => makeClient(true),
+    ), TutorialDemoGraphLockUnavailableError);
+    const lease = await acquireCoordinatedTutorialDemoGraphLocks(
+        user, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async () => makeClient(false),
+    );
+    await assert.rejects(lease.release(), TutorialDemoGraphLockUnavailableError);
+});
+
+test("holds the tutorial lock around a graph operation and releases it after failure", async () => {
+    const commands: string[] = [];
+    const client = { connection: Promise.resolve({ async sendCommand(args: string[]) {
+        commands.push(args[0] === "SET" ? "acquire" : args[1].includes("PEXPIRE") ? "renew" : "release");
+        return args[0] === "SET" ? "OK" : 1;
+    } }) };
+    await assert.rejects(withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"], async () => {
+        commands.push("query");
+        throw new Error("query failed");
+    }), /query failed/);
+    assert.deepEqual(commands, ["acquire", "renew", "query", "release"]);
+});
+
+test("does not use a lock connection for an ordinary graph operation", async () => {
+    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
+        throw new Error("unexpected lock command");
+    } }) };
+    const result = await withTutorialDemoGraphLocks(client, endpoint, ["ordinary-graph"], async () => "result");
+    assert.equal(result, "result");
+});
+
+test("follows cluster redirects only to administrator-allowlisted nodes and closes all connections", async () => {
+    const calls: string[] = [];
+    const config = {
+        ...coordinator,
+        nodes: [{ host: "node.example", port: 6380, ca: "bm9kZS1jYQ==" }],
+    };
+    const client = await createCoordinatorCommandClient(config, async node => {
+        calls.push(`connect:${node.host}:${node.ca}`);
+        return {
+            connection: Promise.resolve({ async sendCommand(args: string[]) {
+                calls.push(`${node.host}:${args[0]}`);
+                if (node.host === "database.example") throw new Error("MOVED 123 node.example:6380");
+                return "OK";
+            } }),
+            async close() { calls.push(`close:${node.host}`); },
+        };
+    });
+    const connection = await client.connection;
+    try {
+        assert.equal(await connection.sendCommand(["SET", "lock", "token"]), "OK");
+    } finally {
+        await client.close();
+    }
+    assert.deepEqual(calls, [
+        "connect:database.example:Y2E=",
+        "database.example:SET",
+        "connect:node.example:bm9kZS1jYQ==",
+        "node.example:SET",
+        "close:database.example",
+        "close:node.example",
+    ]);
+});
+
+test("never connects to an unallowlisted cluster redirect", async () => {
+    const connected: string[] = [];
+    const client = await createCoordinatorCommandClient(coordinator, async node => {
+        connected.push(node.host);
+        return {
+            connection: Promise.resolve({ async sendCommand(): Promise<never> {
+                throw new Error("MOVED 123 attacker.example:6380");
+            } }),
+            async close() {},
+        };
+    });
+    try {
+        await assert.rejects((await client.connection).sendCommand(["SET", "lock", "token"]), /allowlist/);
+        assert.deepEqual(connected, ["database.example"]);
+    } finally {
+        await client.close();
+    }
+});
+
+test("sends ASKING before an ask redirect to an allowlisted node", async () => {
+    const calls: string[] = [];
+    const config = { ...coordinator, nodes: [{ host: "node.example", port: 6380 }] };
+    const client = await createCoordinatorCommandClient(config, async node => ({
+        connection: Promise.resolve({ async sendCommand(args: string[]) {
+            calls.push(`${node.host}:${args[0]}`);
+            if (node.host === "database.example") throw new Error("ASK 123 node.example:6380");
+            return "OK";
+        } }),
+        async close() {},
+    }));
+    try {
+        assert.equal(await (await client.connection).sendCommand(["SET", "lock", "token"]), "OK");
+        assert.deepEqual(calls, ["database.example:SET", "node.example:ASKING", "node.example:SET"]);
+    } finally {
+        await client.close();
+    }
+});
+
+test("never issues the redirected command if ASKING does not succeed", async () => {
+    const calls: string[] = [];
+    const config = { ...coordinator, nodes: [{ host: "node.example", port: 6380 }] };
+    const client = await createCoordinatorCommandClient(config, async node => ({
+        connection: Promise.resolve({ async sendCommand(args: string[]) {
+            calls.push(`${node.host}:${args[0]}`);
+            if (node.host === "database.example") throw new Error("ASK 123 node.example:6380");
+            return 0;
+        } }),
+        async close() {},
+    }));
+    try {
+        await assert.rejects((await client.connection).sendCommand(["SET", "lock", "token"]), /ASKING/);
+        assert.deepEqual(calls, ["database.example:SET", "node.example:ASKING"]);
+    } finally {
+        await client.close();
+    }
+});
+
+test("does not expose credentials in coordinator command or redirected connection errors", async () => {
+    for (const redirect of [false, true]) {
+        const client = await createCoordinatorCommandClient({
+            ...coordinator, nodes: [{ host: "node.example", port: 6380 }],
+        }, async node => {
+            if (node.host === "node.example") throw new Error(`AUTH ${coordinator.password}`);
+            return {
+                connection: Promise.resolve({ async sendCommand(): Promise<never> {
+                    throw new Error(redirect ? "MOVED 123 node.example:6380" : `AUTH ${coordinator.password}`);
+                } }),
+                async close() {},
+            };
+        });
+        try {
+            await assert.rejects((await client.connection).sendCommand(["SET", "lock", "token"]),
+                (error: unknown) => error instanceof Error && !error.message.includes(coordinator.password));
+        } finally {
+            await client.close();
+        }
+    }
+});

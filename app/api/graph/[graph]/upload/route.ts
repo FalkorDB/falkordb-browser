@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../utils";
+import { withTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
+import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 import { executeCypherBatch } from "./upload-utils";
 
 const CYPHER_BATCH_EXTENSIONS = [".txt", ".cypher"] as const;
@@ -88,15 +90,16 @@ export async function POST(
     const batchText = await fs.promises.readFile(storedUpload.filePath, "utf-8");
 
     try {
-      const count = await executeCypherBatch(graph, batchText, {
-        sourceExtension: extension,
-      });
+      const count = await withTutorialDemoGraphLocks(session.client, session.user, [graphId], assertOwned =>
+        executeCypherBatch(graph, batchText, { sourceExtension: extension, beforeStatement: assertOwned }));
 
       return NextResponse.json(
         { message: `Executed ${count} Cypher statement(s).` },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (batchError) {
+      const lockResponse = tutorialDemoGraphLockErrorResponse(batchError, getCorsHeaders(request));
+      if (lockResponse) return lockResponse;
       console.error(batchError);
       return NextResponse.json(
         { message: (batchError as Error).message || "Failed to execute the Cypher batch." },
