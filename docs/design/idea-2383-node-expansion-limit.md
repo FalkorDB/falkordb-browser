@@ -3,9 +3,9 @@
 Goal — Let users independently bound the rows fetched when they expand a node, protecting
 large-graph views without changing ordinary Cypher query limits.
 
-Problem today — `ForceGraph` uses the ordinary browser query limit for its separate expansion
-request. That couples two operations with different effects: a normal query replaces the
-displayed result, while expansion merges more rows into the existing canvas.
+Problem today — node expansion uses a separate query without a browser-side row limit, even
+when the ordinary browser query limit is set. A normal query replaces the displayed result,
+while expansion merges more rows into the existing canvas.
 
 Approaches — Reusing the ordinary query limit is simpler but not independently configurable.
 A fixed expansion cap is also simple but gives users no control. The chosen approach is a
