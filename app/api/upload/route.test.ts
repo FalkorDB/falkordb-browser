@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
-import { getUploadFilePath, getUploadsDirectory, MAX_FILE_SIZE } from "./file-validation.ts";
+import { getUploadFilePath, getUploadsDirectory, MAX_FILE_SIZE, UPLOAD_MAX_AGE_MS } from "./file-validation.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const rootUrl = new URL("../../../", import.meta.url);
@@ -69,6 +69,44 @@ test("valid Cypher upload is written under the authenticated user's directory", 
     const stored = getUploadFilePath(body.id, userId);
     assert.ok(stored);
     assert.equal(await fs.readFile(stored, "utf8"), "CREATE (:Person);");
+});
+
+test("an upload removes staged files older than a day and keeps newer ones", async (t) => {
+    const otherDir = getUploadsDirectory("upload-route-test-other");
+    await fs.mkdir(uploadDir, { recursive: true });
+    await fs.mkdir(otherDir, { recursive: true });
+    const fileAged = async (dir: string, ageMs: number) => {
+        const file = `${dir}/${crypto.randomUUID()}.cypher`;
+        await fs.writeFile(file, "RETURN 1");
+        const time = new Date(Date.now() - ageMs);
+        await fs.utimes(file, time, time);
+        return file;
+    };
+    const expired = [await fileAged(uploadDir, UPLOAD_MAX_AGE_MS + 60_000), await fileAged(otherDir, UPLOAD_MAX_AGE_MS + 60_000)];
+    const vanished = await fileAged(uploadDir, 0);
+    const stat = fs.stat;
+    t.mock.method(fs, "stat", async (file: string) => {
+        if (file === vanished) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+        return stat(file);
+    });
+    const logged = t.mock.method(console, "error", () => undefined);
+    const recent = await fileAged(otherDir, UPLOAD_MAX_AGE_MS - 60_000);
+    try {
+        assert.equal((await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"))).status, 200);
+        for (const file of expired) await assert.rejects(fs.access(file), { code: "ENOENT" });
+        await fs.access(recent);
+        assert.equal(logged.mock.callCount(), 0);
+    } finally {
+        await fs.rm(otherDir, { recursive: true, force: true });
+    }
+});
+
+test("a failed cleanup of expired files does not fail the upload", async (t) => {
+    const failure = new Error("readdir failed");
+    t.mock.method(fs, "readdir", async () => { throw failure; });
+    const logged = t.mock.method(console, "error", () => undefined);
+    assert.equal((await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"))).status, 200);
+    assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["Could not remove expired uploads:", failure]]);
 });
 
 test("read-only and unauthenticated requests are rejected before storing files", async () => {

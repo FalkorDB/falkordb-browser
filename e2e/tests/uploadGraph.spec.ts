@@ -8,6 +8,7 @@ import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
 import GraphPage from "../logic/POM/graphPage";
+import HeaderComponent from "../logic/POM/headerComponent";
 import TableView from "../logic/POM/tableView";
 import urls from "../config/urls.json";
 
@@ -258,6 +259,55 @@ test.describe("Upload Graph – Cypher batch", () => {
     await expect.poll(() => deleteCalls).toBe(1);
     await expect(graph.uploadConfirm).toBeHidden();
   });
+
+  for (const leave of ["leaving the page during a CSV upload", "closing the tab"]) {
+    test(`@admin A contended Cypher batch's staged file is deleted on ${leave}`, async () => {
+      graphName = getRandomString("uploadLeave");
+      await apiCall.addGraph(graphName);
+      // Starting on settings lets Back leave the graph page without a full page load.
+      const header = await browser.createNewPage(HeaderComponent, urls.settingsUrl);
+      const page = await browser.getPage();
+      await header.clickOnGraphsButton();
+      await expect(page).toHaveURL(/\/graph/);
+      const graph = new GraphPage(page);
+      let deleteCalls = 0;
+      let releaseCsv = () => {};
+      const csvHeld = new Promise<void>((resolve) => { releaseCsv = resolve; });
+      await page.route("**/api/upload", (route) => route.fulfill({ json: { id: "left-file" } }));
+      await page.route(`**/api/graph/${graphName}/upload`, (route) =>
+        route.fulfill({
+          status: 409,
+          json: { message: "Another tutorial request is modifying this graph; retry shortly" },
+        }));
+      await page.route("**/api/upload/left-file", async (route) => {
+        deleteCalls += 1;
+        await route.fulfill({ status: 204 });
+      });
+      await page.route("**/api/csv-temp/direct", async (route) => {
+        await csvHeld;
+        await route.abort();
+      });
+      await graph.openUploadDialog(graphName);
+      await graph.setUploadFile(CYPHER_FIXTURE);
+      await graph.submitUpload();
+      await expect(graph.errorToast).toContainText("Another tutorial request is modifying this graph; retry shortly");
+
+      if (leave === "closing the tab") {
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+      } else {
+        await graph.selectUploadTab("csv");
+        await graph.setUploadFile(CSV_FIXTURE);
+        const csvStarted = page.waitForRequest("**/api/csv-temp/direct");
+        await graph.csvUploadTempConfirm.click();
+        await csvStarted;
+        expect(deleteCalls).toBe(0);
+        await page.goBack();
+        await expect(page).toHaveURL(/\/settings/);
+      }
+      await expect.poll(() => deleteCalls).toBe(1);
+      releaseCsv();
+    });
+  }
 
   test(`@admin Validate rejected Cypher processing can be cancelled and reopened without stale files`, async () => {
     graphName = getRandomString("uploadProcessError");

@@ -176,6 +176,24 @@ export async function validateContentFromPath(extension: string, filePath: strin
   }
 }
 
+// A browser that crashes or loses its connection cannot delete a file it staged for a retry.
+export const UPLOAD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Deletes every user's staged files older than UPLOAD_MAX_AGE_MS. Best effort: never throws. */
+export async function removeExpiredUploads(now = Date.now()): Promise<void> {
+  try {
+    const entries = await fs.promises.readdir(getUploadsDir(), { recursive: true, withFileTypes: true });
+    await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+      const filePath = path.join(entry.parentPath, entry.name);
+      // Another request may have finished with the file since it was listed.
+      const stats = await fs.promises.stat(filePath).catch(() => null);
+      if (stats && now - stats.mtimeMs > UPLOAD_MAX_AGE_MS) await fs.promises.rm(filePath, { force: true });
+    }));
+  } catch (error) {
+    console.error("Could not remove expired uploads:", error);
+  }
+}
+
 export function getAllowedFileType(extension: string) {
   return ALLOWED_FILE_TYPES[extension];
 }

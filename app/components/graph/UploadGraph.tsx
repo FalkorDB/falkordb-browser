@@ -190,6 +190,8 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
     // requestSubmit() directly, so two submits can race before it renders —
     // guarding here prevents executing a Cypher batch / LOAD CSV twice.
     const inFlightRef = useRef(false);
+    // Set only while a Cypher request may be using the staged file; a CSV request never does.
+    const cypherInFlightRef = useRef(false);
 
     const udfSuggestions = useMemo(() => buildUdfFunctionSuggestions(udfList), [udfList]);
 
@@ -237,7 +239,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
     );
 
     const discardPendingCypherUpload = useCallback(() => {
-        if (inFlightRef.current) {
+        if (cypherInFlightRef.current) {
             discardPendingCypherAfterRequestRef.current = true;
             return;
         }
@@ -257,7 +259,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
         });
     }, []);
 
-    useEffect(() => () => discardPendingCypherUpload(), [discardPendingCypherUpload]);
+    useEffect(() => {
+        // Closing or reloading the tab does not unmount the component.
+        window.addEventListener("pagehide", discardPendingCypherUpload);
+        return () => {
+            window.removeEventListener("pagehide", discardPendingCypherUpload);
+            discardPendingCypherUpload();
+        };
+    }, [discardPendingCypherUpload]);
 
     const handleCypherFileDrop = (files: File[]) => {
         const pending = pendingCypherUploadRef.current;
@@ -486,6 +495,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
         let id = matchingPending?.id;
         let processingRequestPending = false;
         inFlightRef.current = true;
+        cypherInFlightRef.current = true;
 
         try {
             setIsLoading(true);
@@ -589,6 +599,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             });
         } finally {
             inFlightRef.current = false;
+            cypherInFlightRef.current = false;
             if (discardPendingCypherAfterRequestRef.current) {
                 discardPendingCypherAfterRequestRef.current = false;
                 discardPendingCypherUpload();
