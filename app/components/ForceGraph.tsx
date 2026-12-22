@@ -5,8 +5,8 @@
 
 import { Dispatch, SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
-import type { Data, GraphLink, GraphNode, ViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
-import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
+import type { Data, GraphLink, GraphNode, TwoDViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
+import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
@@ -39,8 +39,8 @@ interface Props {
      */
     setMultiSelect?: (value: boolean) => void
     setRelationships: Dispatch<SetStateAction<Relationship[]>>
-    viewport?: ViewportState
-    setViewport?: Dispatch<SetStateAction<ViewportState>>
+    viewport?: TwoDViewportState
+    setViewport?: Dispatch<SetStateAction<TwoDViewportState>>
     dimmed?: boolean
     /**
      * Turns off double-click expansion. Set it for a graph whose nodes are not
@@ -192,7 +192,7 @@ export default function ForceGraph({
         const canvas = canvasRef.current;
         const session = { ...sessionRef.current, epoch: getConnectionEpoch() };
         const apply = () => {
-            if (ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() })) canvas.setViewport(viewport);
+            if (ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() })) canvas.twoD.setViewport(viewport);
         };
         apply();
         // A viewport that arrives alongside fresh results (a tab rebuilt from its
@@ -223,7 +223,8 @@ export default function ForceGraph({
             const layout = captureCanvasLayout(canvas);
 
             if (layout) {
-                if (isCanvasCameraSettled(canvas)) setViewport(canvas.getViewport());
+                const viewportState = getActiveTwoDViewport(canvas);
+                if (viewportState && isCanvasCameraSettled(canvas)) setViewport(viewportState);
                 setGraphData(layout);
             }
         };
@@ -667,12 +668,6 @@ export default function ForceGraph({
                 // restore re-runs this effect, so its cleanup must not cancel it.
                 clearTimeout(viewportRestoreTimerRef.current);
                 viewportRestoreTimerRef.current = undefined;
-                if (viewport) {
-                    canvas.setViewport(viewport);
-                    viewportRestoreTimerRef.current = setTimeout(() => {
-                        if (ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) canvas.setViewport(viewport);
-                    }, CANVAS_AUTO_ZOOM_DELAY);
-                }
             });
 
             return cleanup;
@@ -705,7 +700,7 @@ export default function ForceGraph({
                 correctionTimer = setTimeout(() => {
                     const c = canvasRef.current;
                     if (!c || !isCurrent()) return;
-                    const vp = c.getViewport();
+                    const vp = getActiveTwoDViewport(c);
                     if (vp && vp.zoom < 1.0) {
                         c.zoom(1.0);
                     }
@@ -728,6 +723,16 @@ export default function ForceGraph({
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
             if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
             await canvas.setDimension(ctxDimension);
+            if (ctxDimension !== "2d" || !viewport) return;
+
+            const restoreViewport = () => {
+                if (superseded || getRequestedDimension() !== "2d"
+                    || !ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) return;
+                canvas.twoD.setViewport(viewport);
+            };
+            restoreViewport();
+            clearTimeout(viewportRestoreTimerRef.current);
+            viewportRestoreTimerRef.current = setTimeout(restoreViewport, CANVAS_AUTO_ZOOM_DELAY);
         };
         void reconcile().catch((error: unknown) => {
             if (superseded) return;
@@ -740,8 +745,12 @@ export default function ForceGraph({
             setCtxDimension('2d');
         });
 
-        return () => { superseded = true; };
-    }, [canvasRef, canvasLoaded, ctxDimension, setCtxDimension, toast, check3D, prepareData, getRequestedDimension, approval, data, graphData, dataRevision]);
+        return () => {
+            superseded = true;
+            clearTimeout(viewportRestoreTimerRef.current);
+            viewportRestoreTimerRef.current = undefined;
+        };
+    }, [canvasRef, canvasLoaded, ctxDimension, setCtxDimension, toast, check3D, prepareData, getRequestedDimension, approval, data, graphData, dataRevision, viewport]);
 
     return (
         <div

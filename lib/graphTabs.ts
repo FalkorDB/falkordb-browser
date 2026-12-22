@@ -1,4 +1,4 @@
-import type { CanvasDimension, HierarchyDirection, LayoutMode, RadialDirection, ViewportState } from "@falkordb/canvas";
+import type { CanvasDimension, HierarchyDirection, LayoutMode, RadialDirection, TwoDViewportState } from "@falkordb/canvas";
 import type { CustomizingRef, Tab } from "./utils";
 
 /**
@@ -8,7 +8,7 @@ import type { CustomizingRef, Tab } from "./utils";
  */
 export type ViewTabMeta = {
     /** Zoom and center, so a rebuilt view lands where the user left it. */
-    viewport?: ViewportState;
+    viewport?: TwoDViewportState;
     /** The picked element, in whatever form the view can resolve it again. */
     selected?: string;
     /** Canvas layout mode, and the direction it is arranged in. */
@@ -174,7 +174,7 @@ export const forStorage = ({ graph, ...tab }: GraphTab): GraphTab => {
     return { ...tab, graph: rest };
 };
 
-const isViewport = (value: unknown): value is ViewportState => {
+const isViewport = (value: unknown): value is TwoDViewportState => {
     if (typeof value !== "object" || value === null) return false;
     const viewport = value as Record<string, unknown>;
     return typeof viewport.centerX === "number"

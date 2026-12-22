@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Route } from "@playwright/test";
-import type { FalkorDBCanvas, ForceGraphConfig } from "@falkordb/canvas";
+import type { CanvasConfig, FalkorDBCanvas } from "@falkordb/canvas";
 import type { SessionConnection } from "@/app/components/provider";
 import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
@@ -12,7 +12,7 @@ import urls from "../config/urls.json";
 // Await the real async React handler, not just delivery of its network response.
 const doubleClickNode = (canvas: Locator, name: string) => canvas.evaluate(async (element, target) => {
   const c = element as FalkorDBCanvas;
-  const config: ForceGraphConfig = Reflect.get(c, "config");
+  const config: CanvasConfig = Reflect.get(c, "config");
   const click = config.eventHandlers?.onNodeClick;
   if (!click) throw new Error("Missing node click handler");
   const node = c.getGraphData().nodes.find(n => n.data.name === target);
@@ -73,7 +73,7 @@ test.describe("Graph operation race conditions", () => {
       // Await the real async React handler, not just delivery of its network response.
       const doubleClickFirstNode = () => canvas.evaluate(async element => {
         const c = element as FalkorDBCanvas;
-        const config: ForceGraphConfig = Reflect.get(c, "config");
+        const config: CanvasConfig = Reflect.get(c, "config");
         const click = config.eventHandlers?.onNodeClick;
         if (!click) throw new Error("Missing node click handler");
         const node = c.getGraphData().nodes[0];
@@ -468,7 +468,7 @@ test.describe("Graph operation race conditions", () => {
       if (preserved === "graph canvas") {
         await canvas.evaluate(async element => {
           const c = element as FalkorDBCanvas;
-          const config: ForceGraphConfig = Reflect.get(c, "config");
+          const config: CanvasConfig = Reflect.get(c, "config");
           const click = config.eventHandlers?.onNodeClick;
           if (!click) throw new Error("Missing node click handler");
           const node = c.getGraphData().nodes.find(n => n.data.id === 1);
