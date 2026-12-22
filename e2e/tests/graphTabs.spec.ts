@@ -389,20 +389,42 @@ test.describe("@admin Graph tabs", () => {
         await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
         let releaseStaleList!: () => void;
         const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
+        let releaseStaleStubs!: () => void;
+        const staleStubsGate = new Promise<void>(resolve => { releaseStaleStubs = resolve; });
         let releaseTutorialLists!: () => void;
         const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
         let heldLists = 0;
+        let heldStaleStubs = 0;
         let heldTutorialLists = 0;
         let postSkipLists = 0;
         let staleListsFulfilled = 0;
+        let staleStubsFulfilled = 0;
+        let staleGraphResponseReleased = false;
+        let staleStubsReleased = false;
+        let offloadProbeCompleted = 0;
         let replayStarted = false;
         let skipping = false;
         const staleGraphName = "stale-cross-tutorial-activation";
+        await page.route("**/api/DBVersion", route => route.fulfill({
+            json: { result: ["graph", 999999], enterprise: true },
+        }));
+        await page.route("**/api/graph/stubs", async route => {
+            if (staleGraphResponseReleased && !staleStubsReleased) {
+                heldStaleStubs += 1;
+                await staleStubsGate;
+                await route.fulfill({ json: { stubs: [] } });
+                staleStubsFulfilled += 1;
+                return;
+            }
+            offloadProbeCompleted += 1;
+            await route.fulfill({ json: { stubs: [] } });
+        });
         await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
             if (route.request().method() !== "GET") return route.continue();
             if (!replayStarted) {
                 heldLists += 1;
                 await staleListGate;
+                staleGraphResponseReleased = true;
                 await route.fulfill({ json: { opts: [staleGraphName] } });
                 staleListsFulfilled += 1;
                 return;
@@ -417,6 +439,7 @@ test.describe("@admin Graph tabs", () => {
         try {
             await page.goto(urls.graphUrl);
             await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect.poll(() => offloadProbeCompleted, { timeout: 15000 }).toBeGreaterThan(0);
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 
             await page.getByTestId("settings").click();
@@ -429,6 +452,11 @@ test.describe("@admin Graph tabs", () => {
             const heldListCount = heldLists;
             releaseStaleList();
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
+            await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
+            const heldStaleStubCount = heldStaleStubs;
+            staleStubsReleased = true;
+            releaseStaleStubs();
+            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
             await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 
@@ -444,6 +472,8 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByTestId(`selectGraph${staleGraphName}Button`)).toBeHidden();
         } finally {
             releaseStaleList();
+            staleStubsReleased = true;
+            releaseStaleStubs();
             releaseTutorialLists();
         }
     });
