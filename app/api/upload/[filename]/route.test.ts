@@ -42,7 +42,7 @@ registerHooks({
     },
 });
 
-const { GET } = await import("./route.ts");
+const { DELETE, GET } = await import("./route.ts");
 const filename = "a3bb189e-8bf9-4c8b-8b4c-3c2f5c5d5e5f.cypher";
 const directory = getUploadsDirectory("download-test-owner");
 const filepath = `${directory}/${filename}`;
@@ -59,6 +59,12 @@ after(async () => {
 
 function download(name: string, headers?: Record<string, string>) {
     return GET(new NextRequest("http://localhost/api/upload/file", { headers }), {
+        params: Promise.resolve({ filename: name }),
+    });
+}
+
+function removeUpload(name: string, headers?: Record<string, string>) {
+    return DELETE(new NextRequest("http://localhost/api/upload/file", { method: "DELETE", headers }), {
         params: Promise.resolve({ filename: name }),
     });
 }
@@ -111,4 +117,33 @@ test("unexpected filesystem failures return a server error", async (t) => {
     const response = await download(filename);
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { message: "Failed to download uploaded file." });
+});
+
+test("deletes only the authenticated owner's staged upload", async () => {
+    const denied = await removeUpload(filename, { "x-denied": "yes" });
+    assert.equal(denied.status, 401);
+
+    const foreign = await removeUpload(filename, { "x-user": "another-user" });
+    assert.equal(foreign.status, 404);
+    assert.equal(await fs.readFile(filepath, "utf8"), "CREATE (:Person);");
+
+    const response = await removeUpload(filename);
+    assert.equal(response.status, 204);
+    await assert.rejects(fs.stat(filepath), { code: "ENOENT" });
+});
+
+test("missing and malformed staged uploads return not found", async () => {
+    for (const name of ["not-a-uuid.csv", "e3bb189e-8bf9-4c8b-8b4c-3c2f5c5d5e5f.csv"]) {
+        const response = await removeUpload(name);
+        assert.equal(response.status, 404);
+        assert.deepEqual(await response.json(), { message: "File not found." });
+    }
+});
+
+test("unexpected cleanup failures return a server error", async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.mock.method(fs, "unlink", async () => { throw new Error("storage unavailable"); });
+    const response = await removeUpload(filename);
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { message: "Failed to delete uploaded file." });
 });

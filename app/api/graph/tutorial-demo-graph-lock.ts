@@ -142,18 +142,10 @@ export async function acquireTutorialDemoGraphLocks(
   let renewalTask: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (failure || renewalTask) return;
-    const renewalStartedAt = now();
-    const renewalStartedWallAt = Date.now();
     renewalTask = renewLocks(command, locks)
       .then(() => {
-        if (leaseExpired()) {
-          throw new TutorialDemoGraphLockConflictError(
-            "Tutorial demo graph lock lease expired before it could be renewed",
-            "lease-expired",
-          );
-        }
-        lastRenewedAt = renewalStartedAt;
-        lastRenewedWallAt = renewalStartedWallAt;
+        lastRenewedAt = now();
+        lastRenewedWallAt = Date.now();
       })
       .catch(error => {
         failure = error instanceof Error ? error : new TutorialDemoGraphLockUnavailableError();

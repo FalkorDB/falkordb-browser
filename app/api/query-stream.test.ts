@@ -38,13 +38,34 @@ test("consumer cancellation does not enqueue to a cancelled controller", async (
   assert.equal(log.mock.callCount(), 0);
 });
 
-test("already aborted queries never start", async () => {
+test("already aborted queries never start and release resources", async () => {
   const controller = new AbortController();
   controller.abort();
   let called = false;
-  const response = queryStream(controller.signal, async () => { called = true; }, {});
+  let released = false;
+  const response = queryStream(
+    controller.signal,
+    async () => { called = true; },
+    {},
+    async () => { released = true; },
+  );
   assert.equal(await response.text(), "");
   assert.equal(called, false);
+  assert.equal(released, true);
+});
+
+test("logs a failed lock release when an aborted query never starts", async (t) => {
+  const error = new Error("release failed");
+  const log = t.mock.method(console, "error", () => {});
+  const controller = new AbortController();
+  controller.abort();
+  const response = queryStream(controller.signal, async () => {}, {}, async () => { throw error; });
+
+  assert.equal(await response.text(), "");
+  assert.deepEqual(log.mock.calls[0]?.arguments, [
+    "Could not release tutorial graph lock before query execution:",
+    error,
+  ]);
 });
 
 test("query rejection emits one error event", async (t) => {

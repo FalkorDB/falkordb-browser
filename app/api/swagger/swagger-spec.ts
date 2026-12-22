@@ -759,6 +759,35 @@ const swaggerSpec = {
         },
       },
     },
+    "/api/upload/{filename}": {
+      parameters: [
+        { in: "path", name: "filename", required: true, schema: { type: "string" }, description: "Owner-scoped staged upload ID" },
+      ],
+      get: {
+        tags: ["Graph"],
+        summary: "Download a staged upload",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        responses: {
+          "200": { description: "Staged file downloaded" },
+          "401": { description: "Authentication failed" },
+          "404": { description: "Staged upload not found" },
+          "413": { description: "File exceeds the download size limit" },
+          "500": { description: "Failed to download the staged upload" },
+        },
+      },
+      delete: {
+        tags: ["Graph"],
+        summary: "Delete an abandoned staged upload",
+        description: "Deletes a staged upload owned by the authenticated user.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        responses: {
+          "204": { description: "Staged upload deleted" },
+          "401": { description: "Authentication failed" },
+          "404": { description: "Staged upload not found" },
+          "500": { description: "Failed to delete the staged upload" },
+        },
+      },
+    },
     "/api/graph": {
       get: {
         tags: ["Graph"],

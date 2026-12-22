@@ -755,6 +755,8 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^uploaded file not found\b/i,
   /^mode and fileId are required\b/i,
   /^you do not have permission\b/i,
+  /^another tutorial request is modifying this graph; retry shortly$/i,
+  /^tutorial graph lock was lost; changes may have been applied\. verify graph state before retrying\.$/i,
   /\bmust be a single cypher statement\b/i,
   /^the csv query is empty\b/i,
   /\bis not a valid identifier\b/i,

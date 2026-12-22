@@ -388,16 +388,14 @@ test.describe("@admin Graph tabs", () => {
         const page = await browser.getPage();
         await page.addInitScript(() => {
             localStorage.setItem("tutorial", "false");
-            const parseResponse = Response.prototype.json;
-            Response.prototype.json = function () {
-                const isStaleProbe = this.headers.get("x-tutorial-stale-stubs") === "1";
-                const parsed: Promise<unknown> = parseResponse.call(this);
-                if (!isStaleProbe) return parsed;
-                return parsed.then(body => {
-                    // This task runs after the provider's JSON-await continuation.
+            const fetchResponse = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchResponse(...args);
+                if (response.headers.get("x-tutorial-stale-stubs") === "1") {
+                    // This task runs after the provider's fetch-await continuation.
                     window.setTimeout(() => window.dispatchEvent(new Event("tutorial-stale-stubs-handled")), 0);
-                    return body;
-                });
+                }
+                return response;
             };
         });
         let releaseStaleList!: () => void;
@@ -413,23 +411,29 @@ test.describe("@admin Graph tabs", () => {
         let staleListsFulfilled = 0;
         let staleStubsFulfilled = 0;
         let staleGraphResponseReleased = false;
-        let staleStubsReleased = false;
+        let staleStubResponseSent = false;
         let offloadProbeCompleted = 0;
         let replayStarted = false;
         let skipping = false;
         const staleGraphName = "stale-cross-tutorial-activation";
+        const staleOffloadGraphName = "stale-offload-cross-tutorial-activation";
         await page.route("**/api/DBVersion", route => route.fulfill({
             json: { result: ["graph", 999999], enterprise: true },
         }));
         await page.route("**/api/graph/stubs", async route => {
-            if (staleGraphResponseReleased && !staleStubsReleased) {
+            if (staleGraphResponseReleased && !staleStubResponseSent) {
+                staleStubResponseSent = true;
                 heldStaleStubs += 1;
                 await staleStubsGate;
                 await route.fulfill({
-                    json: { stubs: [] },
+                    json: { stubs: [staleOffloadGraphName] },
                     headers: { "x-tutorial-stale-stubs": "1" },
                 });
                 staleStubsFulfilled += 1;
+                return;
+            }
+            if (staleStubResponseSent) {
+                await route.fulfill({ status: 503, json: { message: "Probe unavailable" } });
                 return;
             }
             offloadProbeCompleted += 1;
@@ -473,7 +477,6 @@ test.describe("@admin Graph tabs", () => {
             const browserStaleStubsHandled = page.evaluate(() => new Promise<void>(resolve => {
                 window.addEventListener("tutorial-stale-stubs-handled", () => resolve(), { once: true });
             }));
-            staleStubsReleased = true;
             releaseStaleStubs();
             await Promise.all([
                 expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount),
@@ -490,11 +493,10 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
             await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
             await page.getByTestId("selectGraph").click();
-            await page.getByTestId("GraphSearch").fill(staleGraphName);
-            await expect(page.getByTestId(`selectGraph${staleGraphName}Button`)).toBeHidden();
+            await page.getByTestId("GraphSearch").fill(staleOffloadGraphName);
+            await expect(page.getByTestId(`selectGraph${staleOffloadGraphName}Button`)).toBeHidden();
         } finally {
             releaseStaleList();
-            staleStubsReleased = true;
             releaseStaleStubs();
             releaseTutorialLists();
         }

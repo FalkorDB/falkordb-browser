@@ -29,10 +29,22 @@ export function queryStream(
   signal: AbortSignal,
   execute: () => Promise<unknown>,
   headers: HeadersInit,
+  releaseBeforeExecution?: () => Promise<void>,
 ): Response {
   const encoder = new TextEncoder();
   let stopped = false;
+  let executionStarted = false;
+  let cleanupStarted = false;
   let stop!: () => void;
+  const cleanupBeforeExecution = async () => {
+    if (executionStarted || cleanupStarted) return;
+    cleanupStarted = true;
+    try {
+      await releaseBeforeExecution?.();
+    } catch (error) {
+      console.error("Could not release tutorial graph lock before query execution:", error);
+    }
+  };
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       stop = () => {
@@ -43,9 +55,11 @@ export function queryStream(
       };
       if (signal.aborted) {
         stop();
+        await cleanupBeforeExecution();
         return;
       }
       signal.addEventListener("abort", stop, { once: true });
+      executionStarted = true;
       try {
         const result = await execute();
         if (!stopped) {
@@ -67,6 +81,7 @@ export function queryStream(
     cancel() {
       stopped = true;
       signal.removeEventListener("abort", stop);
+      return cleanupBeforeExecution();
     },
   });
   return new Response(stream, { headers });

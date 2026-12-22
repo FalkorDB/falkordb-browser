@@ -71,3 +71,42 @@ export async function GET(
     );
   }
 }
+
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ filename: string }> }
+) {
+  try {
+    const corsHeaders = getCorsHeaders(request);
+    const session = await getClient(request);
+
+    if (session instanceof NextResponse) {
+      return session;
+    }
+
+    const { filename } = await params;
+    const upload = getStoredUpload(filename, session.user.id);
+
+    if (!upload?.filePath) {
+      return NextResponse.json({ message: "File not found." }, { status: 404, headers: corsHeaders });
+    }
+
+    try {
+      await fs.promises.unlink(upload.filePath);
+    } catch (error) {
+      if (hasErrorCode(error, "ENOENT")) {
+        return NextResponse.json({ message: "File not found." }, { status: 404, headers: corsHeaders });
+      }
+
+      throw error;
+    }
+
+    return new NextResponse(null, { status: 204, headers: corsHeaders });
+  } catch (error) {
+    console.error(error);
+    return NextResponse.json(
+      { message: "Failed to delete uploaded file." },
+      { status: 500, headers: getCorsHeaders(request) }
+    );
+  }
+}

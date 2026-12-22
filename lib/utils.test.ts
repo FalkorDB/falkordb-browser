@@ -611,6 +611,17 @@ describe("toUserFriendlyMessage database failures", () => {
   });
 });
 
+it("shows actionable tutorial lock errors verbatim", () => {
+  for (const message of [
+    "Another tutorial request is modifying this graph; retry shortly",
+    "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.",
+  ]) {
+    const result = toUserFriendlyMessage(message, 409);
+    assert.equal(result.description, message);
+    assert.equal(result.rawMessage, undefined);
+  }
+});
+
 describe("toUserFriendlyMessage syntax errors", () => {
   const raw = "errMsg: Invalid input 'nod' line: 1, column: 24, offset: 23 errCtx: MATCH (node) RETURN id(nod) errCtxOffset: 23";
 

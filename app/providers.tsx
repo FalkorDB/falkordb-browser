@@ -1177,6 +1177,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // on `supportsOffload`.
   const refreshOffloadedGraphs = useCallback(async (pinnedConnectionId?: string | null) => {
     if (!supportsOffload) return;
+    const tutorialActivationId = tutorialActivationRef.current.id;
 
     // `activeConnectionId` changes before the JWT catches up, so the request is
     // pinned to it by header the same way /api/DBVersion and /api/ldap are —
@@ -1201,6 +1202,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const seq = (stubsSeqRef.current += 1);
     const isCurrent = () => getActiveConnectionIdGlobal() === connectionId
       && getConnectionEpoch() === epoch
+      && tutorialActivationRef.current.id === tutorialActivationId
       && stubsSeqRef.current === seq;
 
     try {

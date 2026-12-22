@@ -51,7 +51,7 @@ async function streamQuery(
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
       ...getCorsHeaders(request),
-  });
+  }, lease ? () => lease.release() : undefined);
 }
 
 export async function DELETE(
@@ -151,10 +151,6 @@ export async function POST(
         ? await acquireCoordinatedTutorialDemoGraphLocks(client, user, [graphId])
         : undefined;
       if (query !== undefined) {
-        if (lease && request.signal.aborted) {
-          await lease.release();
-          return streamQuery(request, client, graphId, query, timeout, isReadOnly, ttl);
-        }
         return streamQuery(request, client, graphId, query, timeout, isReadOnly, ttl, lease);
       }
 
