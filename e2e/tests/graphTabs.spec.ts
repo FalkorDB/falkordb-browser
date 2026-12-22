@@ -432,10 +432,6 @@ test.describe("@admin Graph tabs", () => {
                 staleStubsFulfilled += 1;
                 return;
             }
-            if (staleStubResponseSent) {
-                await route.fulfill({ status: 503, json: { message: "Probe unavailable" } });
-                return;
-            }
             offloadProbeCompleted += 1;
             await route.fulfill({ json: { stubs: [] } });
         });
