@@ -148,6 +148,31 @@ test("closes the coordinator and fails closed if lock acquisition fails", async 
     assert.equal(closed, 1);
 });
 
+test("aborts and closes the dedicated coordinator when a lock command stalls", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    t.mock.method(performance, "now", () => Date.now());
+    let aborted = 0;
+    let closed = 0;
+    const user = { connection: Promise.resolve({ async sendCommand() { return "unused"; } }) };
+    const result = acquireCoordinatedTutorialDemoGraphLocks(
+        user, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        async () => ({
+            connection: Promise.resolve({ async sendCommand() { return new Promise(() => {}); } }),
+            abort() { aborted++; },
+            async close() { closed++; },
+        }),
+    );
+    let settled = false;
+    void result.then(() => { settled = true; }, () => { settled = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(settled, true);
+    await assert.rejects(result, TutorialDemoGraphLockUnavailableError);
+    assert.equal(aborted, 1);
+    assert.equal(closed, 1);
+});
+
 test("does not connect a coordinator for an ordinary graph", async () => {
     const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
         throw new Error("unexpected lock command");
@@ -329,6 +354,55 @@ test("sends ASKING before an ask redirect to an allowlisted node", async () => {
     } finally {
         await client.close();
     }
+});
+
+test("aborting a redirected command closes coordinator nodes and prevents a late ASKING reply from sending the command", async () => {
+    let resolveAsking!: (result: string) => void;
+    const asking = new Promise<string>(resolve => { resolveAsking = resolve; });
+    const calls: string[] = [];
+    const config = { ...coordinator, nodes: [{ host: "node.example", port: 6380 }] };
+    const client = await createCoordinatorCommandClient(config, async node => ({
+        connection: Promise.resolve({ async sendCommand(args: string[]) {
+            calls.push(`${node.host}:${args[0]}`);
+            if (node.host === "database.example") throw new Error("ASK 123 node.example:6380");
+            return args[0] === "ASKING" ? asking : "OK";
+        } }),
+        abort() { calls.push(`abort:${node.host}`); },
+        async close() {},
+    }));
+    const pending = (await client.connection).sendCommand(["SET", "lock", "token"]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    client.abort?.();
+    resolveAsking("OK");
+    await assert.rejects(pending, TutorialDemoGraphLockUnavailableError);
+    assert.deepEqual(calls, [
+        "database.example:SET", "node.example:ASKING",
+        "abort:database.example", "abort:node.example",
+    ]);
+    await client.close();
+});
+
+test("a redirect received after coordinator abort does not open another connection", async () => {
+    let rejectCommand!: (error: Error) => void;
+    const command = new Promise<never>((_, reject) => { rejectCommand = reject; });
+    const connected: string[] = [];
+    const client = await createCoordinatorCommandClient({
+        ...coordinator, nodes: [{ host: "node.example", port: 6380 }],
+    }, async node => {
+        connected.push(node.host);
+        return {
+            connection: Promise.resolve({ async sendCommand() { return command; } }),
+            abort() {},
+            async close() {},
+        };
+    });
+    const pending = (await client.connection).sendCommand(["SET", "lock", "token"]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    client.abort?.();
+    rejectCommand(new Error("MOVED 123 node.example:6380"));
+    await assert.rejects(pending, TutorialDemoGraphLockUnavailableError);
+    assert.deepEqual(connected, ["database.example"]);
+    await client.close();
 });
 
 test("never issues the redirected command if ASKING does not succeed", async () => {

@@ -38,6 +38,10 @@ export async function createCoordinatorCommandClient(
         ...config, ...node, ca: node.ca ?? config.ca,
     }))];
     const clients = new Map<string, TutorialDemoGraphLockClient & { close(): Promise<void> }>();
+    let aborted = false;
+    const assertActive = () => {
+        if (aborted) throw new TutorialDemoGraphLockUnavailableError("Tutorial graph coordinator connection was aborted");
+    };
     const key = (node: { host: string; port: number }) => JSON.stringify([node.host, node.port]);
     const first = await open(config);
     clients.set(key(config), first);
@@ -48,6 +52,7 @@ export async function createCoordinatorCommandClient(
                 let current = config;
                 let asking = false;
                 for (let redirects = 0; redirects <= 8; redirects += 1) {
+                    assertActive();
                     let client = clients.get(key(current));
                     if (!client) {
                         try {
@@ -55,12 +60,23 @@ export async function createCoordinatorCommandClient(
                         } catch {
                             throw new TutorialDemoGraphLockUnavailableError("Failed to connect to an allowlisted coordinator node");
                         }
+                        if (aborted) {
+                            client.abort?.();
+                            await client.close();
+                            assertActive();
+                        }
                         clients.set(key(current), client);
                     }
+                    assertActive();
                     const connection = await client.connection;
+                    assertActive();
                     try {
-                        if (asking && await connection.sendCommand(["ASKING"]) !== "OK") {
-                            throw new TutorialDemoGraphLockUnavailableError("Unexpected ASKING response from coordinator");
+                        if (asking) {
+                            const result = await connection.sendCommand(["ASKING"]);
+                            assertActive();
+                            if (result !== "OK") {
+                                throw new TutorialDemoGraphLockUnavailableError("Unexpected ASKING response from coordinator");
+                            }
                         }
                         return await connection.sendCommand(args);
                     } catch (error) {
@@ -81,6 +97,18 @@ export async function createCoordinatorCommandClient(
                 throw new TutorialDemoGraphLockUnavailableError("Too many tutorial graph coordinator cluster redirects");
             },
         }),
+        abort() {
+            aborted = true;
+            const errors: unknown[] = [];
+            for (const client of clients.values()) {
+                try {
+                    client.abort?.();
+                } catch (error) {
+                    errors.push(error);
+                }
+            }
+            if (errors.length) throw new AggregateError(errors, "Failed to abort tutorial graph coordinator connections");
+        },
         async close() {
             let failed = false;
             for (const client of clients.values()) {
@@ -149,7 +177,8 @@ export async function acquireCoordinatedTutorialDemoGraphLocks(
                 if (redis.isOpen) redis.destroy();
                 throw error;
             }
-            return { connection: Promise.resolve(redis), async close() { await redis.close(); } };
+            const abort = () => { if (redis.isOpen) redis.destroy(); };
+            return { connection: Promise.resolve(redis), abort, async close() { abort(); } };
         }),
 ): Promise<TutorialDemoGraphLockLease> {
     if (!graphNames.some(isTutorialDemoGraphName)) {

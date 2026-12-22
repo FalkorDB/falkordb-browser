@@ -157,6 +157,36 @@ test("refuses a tutorial graph batch when the coordinator configuration is inval
   }
 });
 
+test("keeps the staged batch for retry when tutorial lock acquisition is contended", async t => {
+  const { fixture, queries } = configure(t);
+  assert.ok(!(fixture.session instanceof NextResponse));
+  const { id, file } = await createUpload(t, ".cypher", "CREATE (:Person);");
+  let clock = 0;
+  let contended = true;
+  t.mock.method(performance, "now", () => {
+    if (contended) clock += 6_000;
+    return clock;
+  });
+  Object.assign(fixture.session.client, {
+    connection: Promise.resolve({
+      async sendCommand(args: string[]) {
+        return args[0] === "SET" ? (contended ? null : "OK") : 1;
+      },
+    }),
+  });
+  const tutorialParams = { params: Promise.resolve({ graph: "tutorial-social-demo-1a2b" }) };
+  const response = await POST(request(JSON.stringify({ fileId: id })), tutorialParams);
+  assert.equal(response.status, 409);
+  assert.deepEqual(queries, []);
+  await fs.access(file);
+
+  contended = false;
+  const retry = await POST(request(JSON.stringify({ fileId: id })), tutorialParams);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(queries, ["CREATE (:Person)"]);
+  await assert.rejects(fs.access(file), { code: "ENOENT" });
+});
+
 test("rejects LOAD CSV in a batch before executing any statements", async t => {
   const { queries } = configure(t);
   const { id, file } = await createUpload(t, ".txt", "RETURN 1;\nLOAD CSV FROM 'https://example.test/a' AS row RETURN row;");

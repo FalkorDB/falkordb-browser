@@ -5,6 +5,7 @@ import fs from "fs";
 import path from "path";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../utils";
 import { withTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
+import { TutorialDemoGraphLockConflictError } from "../../tutorial-demo-graph-lock";
 import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 import { executeCypherBatch } from "./upload-utils";
 
@@ -89,15 +90,21 @@ export async function POST(
     const graph = session.client.selectGraph(graphId);
     const batchText = await fs.promises.readFile(storedUpload.filePath, "utf-8");
 
+    let batchStarted = false;
     try {
-      const count = await withTutorialDemoGraphLocks(session.client, session.user, [graphId], assertOwned =>
-        executeCypherBatch(graph, batchText, { sourceExtension: extension, beforeStatement: assertOwned }));
+      const count = await withTutorialDemoGraphLocks(session.client, session.user, [graphId], assertOwned => {
+        batchStarted = true;
+        return executeCypherBatch(graph, batchText, { sourceExtension: extension, beforeStatement: assertOwned });
+      });
 
       return NextResponse.json(
         { message: `Executed ${count} Cypher statement(s).` },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (batchError) {
+      if (!batchStarted && batchError instanceof TutorialDemoGraphLockConflictError && batchError.reason === "contended") {
+        filePathToDelete = null;
+      }
       const lockResponse = tutorialDemoGraphLockErrorResponse(batchError, getCorsHeaders(request));
       if (lockResponse) return lockResponse;
       console.error(batchError);

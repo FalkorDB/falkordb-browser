@@ -601,7 +601,7 @@ test("reports lost ownership as an SSE 409 without applying the TTL", async (t) 
     finishQuery();
 
     assert.deepEqual(await eventPayload(response, "error"), {
-        message: "Tutorial graph changed during this operation; retry",
+        message: "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.",
         status: 409,
     });
     assert.deepEqual(state.expireCalls, []);
@@ -630,7 +630,7 @@ test("does not execute a tutorial query after ownership is lost during expiry lo
     finishLookup();
 
     assert.deepEqual(await eventPayload(response, "error"), {
-        message: "Tutorial graph changed during this operation; retry",
+        message: "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.",
         status: 409,
     });
     assert.deepEqual(state.runQueryCalls, []);

@@ -109,7 +109,7 @@ test("lost tutorial graph locks emit a sanitized SSE 409", async (t) => {
     {},
   );
   assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
-    message: "Tutorial graph changed during this operation; retry",
+    message: "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.",
     status: 409,
   });
 });

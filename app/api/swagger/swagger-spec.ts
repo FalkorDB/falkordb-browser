@@ -1362,7 +1362,7 @@ const swaggerSpec = {
       post: {
         tags: ["Graph"],
         summary: "Execute a staged Cypher batch",
-        description: "Executes a staged .txt or .cypher file against the graph and removes the staged file afterward.",
+        description: "Executes a staged .txt or .cypher file against the graph and removes the staged file afterward. If tutorial lock contention prevents execution, the staged file is retained for retry.",
         security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
         parameters: [
           { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" }
@@ -1523,7 +1523,7 @@ const swaggerSpec = {
             description: "The graph does not exist (for example it already expired)"
           },
           "409": {
-            description: "The graph has no expiry to renew (409 message: '<graph> graph has no expiry to renew'), another request holds the lock (409 message: 'Another tutorial request is modifying this graph; retry shortly'), or lock ownership was lost (409 message: 'Tutorial graph changed during this operation; retry')",
+            description: "The graph has no expiry to renew (409 message: '<graph> graph has no expiry to renew'), another request holds the lock (409 message: 'Another tutorial request is modifying this graph; retry shortly'), or lock ownership was lost (409 message: 'Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.').",
             content: {
               "application/json": {
                 schema: {
@@ -1542,7 +1542,7 @@ const swaggerSpec = {
                   },
                   ownershipLost: {
                     summary: "Lock ownership was lost",
-                    value: { message: "Tutorial graph changed during this operation; retry" }
+                    value: { message: "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying." }
                   }
                 }
               }
@@ -1633,7 +1633,7 @@ const swaggerSpec = {
                       minItems: 2,
                       maxItems: 2,
                       description: "Attribute name and value",
-                      items: { oneOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }] }
+                      items: { oneOf: [{ type: "string", minLength: 1 }, { type: "number" }, { type: "boolean" }] }
                     }
                   },
                   selectedNodes: {

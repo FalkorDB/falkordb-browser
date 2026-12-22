@@ -22,7 +22,14 @@ return 0
 
 export type TutorialDemoGraphLockClient = {
   connection: Promise<{ sendCommand(args: string[]): Promise<unknown> }>;
+  abort?(): void;
 };
+
+type LockCommand = (
+  args: string[],
+  operation: "acquire" | "renew" | "release",
+  timeout?: number,
+) => Promise<unknown>;
 
 export type TutorialDemoGraphLockLease = {
   assertOwned(): void;
@@ -51,6 +58,12 @@ export class TutorialDemoGraphLockUnavailableError extends Error {
   }
 }
 
+export function tutorialDemoGraphLockConflictMessage(error: TutorialDemoGraphLockConflictError): string {
+  return error.reason === "contended"
+    ? "Another tutorial request is modifying this graph; retry shortly"
+    : "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.";
+}
+
 export function tutorialDemoGraphLockKey(graphName: string): string {
   return `${LOCK_PREFIX}${graphName}`;
 }
@@ -60,16 +73,20 @@ export async function acquireTutorialDemoGraphLocks(
   graphNames: readonly string[],
   now: () => number = () => performance.now(),
 ): Promise<TutorialDemoGraphLockLease> {
+  const deadline = now() + ACQUIRE_TIMEOUT_MS;
   let connection: Awaited<TutorialDemoGraphLockClient["connection"]>;
   try {
-    connection = await client.connection;
+    connection = await waitForLockResponse(
+      () => client.connection, "connect", ACQUIRE_TIMEOUT_MS, () => client.abort?.(),
+    );
   } catch (error) {
     throw new TutorialDemoGraphLockUnavailableError("Failed to connect to the tutorial demo graph lock service", { cause: error });
   }
 
   const graphNamesToLock = [...new Set(graphNames.filter(isTutorialDemoGraphName))].sort();
   const locks: Array<{ key: string; token: string }> = [];
-  const deadline = now() + ACQUIRE_TIMEOUT_MS;
+  const command: LockCommand = (args, operation, timeout = ACQUIRE_TIMEOUT_MS) =>
+    runLockCommand(connection, args, operation, timeout, () => client.abort?.());
   let lastRenewedAt = 0;
   let lastRenewedWallAt = 0;
   const leaseExpired = () => now() - lastRenewedAt >= LEASE_MS
@@ -81,7 +98,10 @@ export async function acquireTutorialDemoGraphLocks(
       const token = randomUUID();
 
       for (;;) {
-        const result = await runLockCommand(connection, ["SET", key, token, "NX", "PX", String(LEASE_MS)], "acquire");
+        const result = await command(
+          ["SET", key, token, "NX", "PX", String(LEASE_MS)], "acquire",
+          Math.max(1, deadline - now()),
+        );
         if (result === "OK") {
           locks.push({ key, token });
           break;
@@ -102,7 +122,7 @@ export async function acquireTutorialDemoGraphLocks(
 
     lastRenewedAt = now();
     lastRenewedWallAt = Date.now();
-    for (const lock of locks) await renewLock(connection, lock);
+    for (const lock of locks) await renewLock(command, lock, Math.max(1, deadline - now()));
     if (leaseExpired()) {
       throw new TutorialDemoGraphLockConflictError(
         "Tutorial demo graph lock lease expired before it could be renewed",
@@ -110,7 +130,7 @@ export async function acquireTutorialDemoGraphLocks(
       );
     }
   } catch (error) {
-    const cleanupError = await releaseLocks(connection, locks);
+    const cleanupError = await releaseLocks(command, locks);
     if (error instanceof TutorialDemoGraphLockUnavailableError) throw error;
     if (cleanupError) throw cleanupError;
     throw error;
@@ -122,7 +142,7 @@ export async function acquireTutorialDemoGraphLocks(
     if (failure || renewalTask) return;
     const renewalStartedAt = now();
     const renewalStartedWallAt = Date.now();
-    renewalTask = renewLocks(connection, locks)
+    renewalTask = renewLocks(command, locks)
       .then(() => {
         if (leaseExpired()) {
           throw new TutorialDemoGraphLockConflictError(
@@ -153,7 +173,7 @@ export async function acquireTutorialDemoGraphLocks(
     async release() {
       clearInterval(timer);
       await renewalTask;
-      const releaseError = await releaseLocks(connection, locks);
+      const releaseError = await releaseLocks(command, locks);
       if (releaseError) throw releaseError;
       if (failure) throw failure;
     },
@@ -161,20 +181,21 @@ export async function acquireTutorialDemoGraphLocks(
 }
 
 async function renewLocks(
-  connection: Awaited<TutorialDemoGraphLockClient["connection"]>,
+  command: LockCommand,
   locks: Array<{ key: string; token: string }>,
 ): Promise<void> {
-  for (const lock of locks) await renewLock(connection, lock);
+  for (const lock of locks) await renewLock(command, lock);
 }
 
 async function renewLock(
-  connection: Awaited<TutorialDemoGraphLockClient["connection"]>,
+  command: LockCommand,
   lock: { key: string; token: string },
+  timeout?: number,
 ): Promise<void> {
-  const result = await runLockCommand(
-    connection,
+  const result = await command(
     ["EVAL", RENEW_SCRIPT, "1", lock.key, lock.token, String(LEASE_MS)],
     "renew",
+    timeout,
   );
   if (String(result) === "0") throw new TutorialDemoGraphLockConflictError();
   if (String(result) !== "1") {
@@ -183,14 +204,13 @@ async function renewLock(
 }
 
 async function releaseLocks(
-  connection: Awaited<TutorialDemoGraphLockClient["connection"]>,
+  command: LockCommand,
   locks: Array<{ key: string; token: string }>,
 ): Promise<Error | undefined> {
   let firstError: Error | undefined;
   for (const lock of [...locks].reverse()) {
     try {
-      const result = await runLockCommand(
-        connection,
+      const result = await command(
         ["EVAL", RELEASE_SCRIPT, "1", lock.key, lock.token],
         "release",
       );
@@ -211,13 +231,38 @@ async function runLockCommand(
   connection: Awaited<TutorialDemoGraphLockClient["connection"]>,
   args: string[],
   operation: "acquire" | "renew" | "release",
+  timeout: number,
+  abort: () => void,
 ): Promise<unknown> {
+  return waitForLockResponse(() => connection.sendCommand(args), operation, timeout, abort);
+}
+
+async function waitForLockResponse<T>(
+  execute: () => Promise<T>,
+  operation: "connect" | "acquire" | "renew" | "release",
+  timeout: number,
+  abort: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await connection.sendCommand(args);
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try {
+          abort();
+          reject(new TutorialDemoGraphLockUnavailableError(`Timed out while attempting to ${operation} a tutorial demo graph lock`));
+        } catch (error) {
+          reject(new TutorialDemoGraphLockUnavailableError("Failed to abort a stalled tutorial demo graph lock command", { cause: error }));
+        }
+      }, timeout);
+    });
+    return await Promise.race([execute(), deadline]);
   } catch (error) {
+    if (error instanceof TutorialDemoGraphLockUnavailableError) throw error;
     throw new TutorialDemoGraphLockUnavailableError(
       `Failed to ${operation} a tutorial demo graph lock`,
       { cause: error },
     );
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

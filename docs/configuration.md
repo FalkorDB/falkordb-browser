@@ -177,8 +177,10 @@ in the Helm chart. Restart the deployment after updating that Secret.
 
 Locks are renewable leases, **not fencing tokens**: a paused process or an
 already-running database operation may outlive its lease. Direct database
-writers bypass the Browser lock entirely. Lock contention or loss can require a
-retry; these locks do not guarantee exclusivity in those cases.
+writers bypass the Browser lock entirely. A contention response can be retried;
+after ownership is lost, check whether the operation already changed the graph
+before retrying. Stalled lock commands fail closed; an uncertain lock may remain
+until its lease expires.
 
 ## Start already connected (preconfigured connection)
 

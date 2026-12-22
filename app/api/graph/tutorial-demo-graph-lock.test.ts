@@ -88,6 +88,78 @@ test("reports contention after five seconds", async (t) => {
   await assert.rejects(acquisition, TutorialDemoGraphLockConflictError);
 });
 
+test("fails when the lock connection never becomes available", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const acquisition = acquireTutorialDemoGraphLocks({ connection: new Promise(() => {}) }, [demoOne]);
+  let settled = false;
+  void acquisition.then(() => { settled = true; }, () => { settled = true; });
+  t.mock.timers.tick(5_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(settled, true);
+  await assert.rejects(acquisition, TutorialDemoGraphLockUnavailableError);
+});
+
+test("fails a stalled acquisition without waiting indefinitely for the Redis reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  let resolveCommand!: (result: string) => void;
+  const command = new Promise<string>(resolve => { resolveCommand = resolve; });
+  const { client, commands } = fakeClient(() => command);
+  let aborted = false;
+  const acquisition = acquireTutorialDemoGraphLocks({ ...client, abort() { aborted = true; } }, [demoOne]);
+  let settled = false;
+  void acquisition.then(() => { settled = true; }, () => { settled = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(settled, true);
+  await assert.rejects(acquisition, TutorialDemoGraphLockUnavailableError);
+  assert.equal(aborted, true);
+  resolveCommand("OK");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(commands.map(([name]) => name), ["SET"]);
+});
+
+test("release finishes when a periodic renewal never replies", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  let renewals = 0;
+  const { client, commands } = fakeClient(args => {
+    if (args[0] === "SET") return "OK";
+    if (args[1].includes("PEXPIRE")) return ++renewals === 1 ? 1 : new Promise(() => {});
+    return 1;
+  });
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoOne]);
+  t.mock.timers.tick(10_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const release = lease.release();
+  let settled = false;
+  void release.then(() => { settled = true; }, () => { settled = true; });
+  t.mock.timers.tick(5_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(settled, true);
+  await assert.rejects(release, TutorialDemoGraphLockUnavailableError);
+  assert.ok(commands.some(([command, script]) => command === "EVAL" && script.includes("DEL")));
+});
+
+test("fails a stalled release without waiting indefinitely for the Redis reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const { client } = fakeClient(args =>
+    args[0] === "SET" ? "OK" : args[1].includes("PEXPIRE") ? 1 : new Promise(() => {}),
+  );
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoOne]);
+  const release = lease.release();
+  let settled = false;
+  void release.then(() => { settled = true; }, () => { settled = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(settled, true);
+  await assert.rejects(release, TutorialDemoGraphLockUnavailableError);
+});
+
 test("does not release a lock after another token takes ownership", async () => {
   let owner = "";
   let replaceOwner = false;

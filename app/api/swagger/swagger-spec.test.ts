@@ -57,6 +57,7 @@ describe("Tutorial graph write OpenAPI documentation", () => {
   it("documents lock errors for batch uploads and element creation", () => {
     const upload = swaggerSpec.paths["/api/graph/{graph}/upload"].post;
     const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    assert.match(upload.description, /lock contention.*retain/i);
     assert.deepEqual(upload.requestBody.content["application/json"].schema.required, ["fileId"]);
     assert.deepEqual(element.requestBody.content["application/json"].schema.required, ["type", "label", "attributes"]);
     for (const operation of [upload, element]) {
@@ -69,6 +70,20 @@ describe("Tutorial graph write OpenAPI documentation", () => {
     const response = swaggerSpec.paths["/api/graph/{graph}/load-csv"].post.responses["200"];
     assert.match(response.description, /409 or 503/);
     assert.equal(response.content["application/json"].schema.properties.error.properties.status.type, "integer");
+  });
+
+  it("documents that string attribute names and values cannot be empty", () => {
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    const alternatives = element.requestBody.content["application/json"].schema.properties.attributes.items.items.oneOf;
+    assert.equal((alternatives[0] as JsonSchema).minLength, 1);
+    assert.deepEqual(alternatives.map(alternative => alternative.type), ["string", "number", "boolean"]);
+  });
+
+  it("documents the safe retry warning when expiry lock ownership is lost", () => {
+    const response = swaggerSpec.paths["/api/graph/{graph}/expire"].post.responses["409"];
+    const message = "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.";
+    assert.match(response.description, /Verify graph state before retrying/);
+    assert.equal(response.content["application/json"].examples.ownershipLost.value.message, message);
   });
 });
 

@@ -2,6 +2,7 @@ import { ErrorReply } from "@redis/client";
 import {
   TutorialDemoGraphLockConflictError,
   TutorialDemoGraphLockUnavailableError,
+  tutorialDemoGraphLockConflictMessage,
 } from "./graph/tutorial-demo-graph-lock.ts";
 
 export class QueryInputError extends Error {}
@@ -16,9 +17,7 @@ function queryErrorStatus(error: unknown): number {
 
 function queryErrorMessage(error: unknown, status: number): string {
   if (error instanceof TutorialDemoGraphLockConflictError) {
-    return error.reason === "contended"
-      ? "Another tutorial request is modifying this graph; retry shortly"
-      : "Tutorial graph changed during this operation; retry";
+    return tutorialDemoGraphLockConflictMessage(error);
   }
   if (error instanceof TutorialDemoGraphLockUnavailableError) {
     return "Tutorial graph operations are temporarily unavailable";

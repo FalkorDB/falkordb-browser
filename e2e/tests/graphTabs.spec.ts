@@ -389,7 +389,10 @@ test.describe("@admin Graph tabs", () => {
         await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
         let releaseStaleList!: () => void;
         const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
+        let releaseTutorialLists!: () => void;
+        const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
         let heldLists = 0;
+        let heldTutorialLists = 0;
         let postSkipLists = 0;
         let staleListsFulfilled = 0;
         let replayStarted = false;
@@ -404,6 +407,10 @@ test.describe("@admin Graph tabs", () => {
                 staleListsFulfilled += 1;
                 return;
             }
+            if (!skipping) {
+                heldTutorialLists += 1;
+                await tutorialListGate;
+            }
             if (skipping) postSkipLists += 1;
             await route.continue();
         });
@@ -416,14 +423,17 @@ test.describe("@admin Graph tabs", () => {
             await page.getByTestId("settingsTabBrowser").click();
             replayStarted = true;
             await page.getByTestId("replayTutorial").click();
-            await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+            await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
 
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
             const heldListCount = heldLists;
             releaseStaleList();
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 
+            releaseTutorialLists();
+            await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
             skipping = true;
             await page.getByTestId("skipTutorial").click();
             await expect.poll(() => postSkipLists, { timeout: 15000 }).toBeGreaterThan(0);
@@ -434,6 +444,7 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByTestId(`selectGraph${staleGraphName}Button`)).toBeHidden();
         } finally {
             releaseStaleList();
+            releaseTutorialLists();
         }
     });
 
