@@ -98,9 +98,16 @@ export async function acquireTutorialDemoGraphLocks(
       const token = randomUUID();
 
       for (;;) {
+        const remaining = deadline - now();
+        if (remaining <= 0) {
+          throw new TutorialDemoGraphLockConflictError(
+            "Timed out waiting for a tutorial demo graph lock",
+            "contended",
+          );
+        }
         const result = await command(
           ["SET", key, token, "NX", "PX", String(LEASE_MS)], "acquire",
-          Math.max(1, deadline - now()),
+          remaining,
         );
         if (result === "OK") {
           locks.push({ key, token });
@@ -109,14 +116,9 @@ export async function acquireTutorialDemoGraphLocks(
         if (result !== null && result !== undefined) {
           throw new TutorialDemoGraphLockUnavailableError("Unexpected response while acquiring a tutorial demo graph lock");
         }
-        const remaining = deadline - now();
-        if (remaining <= 0) {
-          throw new TutorialDemoGraphLockConflictError(
-            "Timed out waiting for a tutorial demo graph lock",
-            "contended",
-          );
-        }
-        await new Promise<void>(resolve => setTimeout(resolve, Math.min(ACQUIRE_RETRY_MS, remaining)));
+        const timeLeft = deadline - now();
+        if (timeLeft <= 0) continue;
+        await new Promise<void>(resolve => setTimeout(resolve, Math.min(ACQUIRE_RETRY_MS, timeLeft)));
       }
     }
 

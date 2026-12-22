@@ -88,6 +88,26 @@ test("reports contention after five seconds", async (t) => {
   await assert.rejects(acquisition, TutorialDemoGraphLockConflictError);
 });
 
+test("reports contention without issuing another command after the deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  let attempts = 0;
+  const { client, commands } = fakeClient(() => {
+    attempts += 1;
+    return attempts === 1 ? null : new Promise(resolve => setTimeout(() => resolve(null), 2));
+  });
+
+  const acquisition = acquireTutorialDemoGraphLocks(client, [demoOne]);
+  const rejected = assert.rejects(acquisition, (error: unknown) =>
+    error instanceof TutorialDemoGraphLockConflictError && error.reason === "contended");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(2);
+  await rejected;
+  assert.equal(commands.length, 1);
+});
+
 test("fails when the lock connection never becomes available", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   t.mock.method(performance, "now", () => Date.now());
