@@ -264,7 +264,7 @@ test("rejects a lease when the initial renewal response arrives after its deadli
   assert.ok(commands.some(([command, script]) => command === "EVAL" && script.includes("DEL")));
 });
 
-test("counts periodic lease renewal from its successful completion", async (t) => {
+test("rejects a periodic renewal that completes after its original lease deadline", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   t.mock.method(performance, "now", () => Date.now());
   let renewals = 0;
@@ -282,7 +282,9 @@ test("counts periodic lease renewal from its successful completion", async (t) =
   t.mock.timers.tick(30_000);
   resolveRenewal(1);
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.doesNotThrow(() => lease.assertOwned());
+  assert.throws(() => lease.assertOwned(), (error: unknown) =>
+    error instanceof TutorialDemoGraphLockConflictError && error.reason === "lease-expired",
+  );
 });
 
 test("expires the lease when the monotonic deadline passes despite a backward wall-clock adjustment", async (t) => {
