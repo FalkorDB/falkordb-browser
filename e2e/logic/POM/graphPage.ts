@@ -861,6 +861,10 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId(`editorMaximize`);
   }
 
+  public get editorMinimize(): Locator {
+    return this.page.getByTestId("editorMinimize");
+  }
+
   // QUERY HISTORY
   public get queryHistory(): Locator {
     return this.page.getByTestId(`queryHistory`);

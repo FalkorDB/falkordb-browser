@@ -832,10 +832,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             },
         });
 
-        // Ctrl/Cmd+Enter inserts a raw newline in the Upload editor.
-        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
-            editor.trigger("keyboard", "type", { text: "\n" });
+        // An action, not a command: a command would also replace the shortcut in the main query editor.
+        const newlineShortcut = editor.addAction({
+            id: "upload-load-csv-newline",
+            label: "Insert newline",
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+            run: () => { editor.trigger("keyboard", "type", { text: "\n" }); },
         });
+        editor.onDidDispose(() => newlineShortcut.dispose());
 
         editor.addAction({
             id: "upload-load-csv-escape",

@@ -142,13 +142,31 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.queryHistoryButton, (el) => el.click(), `query history button`);
     }
 
+    // Monaco picks Ctrl or Cmd from the user agent, and Playwright's desktop devices report
+    // Windows on every OS, so the run shortcut is Ctrl+Enter here even on a Mac.
     async pressMainEditorRunShortcut(): Promise<void> {
-        await this.page.keyboard.press("ControlOrMeta+Enter");
+        await this.page.keyboard.press("Control+Enter");
+    }
+
+    async blurMainEditor(): Promise<void> {
+        await this.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    }
+
+    /** Focuses the main editor and types `text` in the same task, so nothing can render in between unless the app forces it. */
+    async focusMainEditorAndType(text: string): Promise<void> {
+        await this.page.evaluate((typed) => {
+            const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+            const container = document.querySelector('[data-testid="editorContainer"]');
+            const editor = m?.editor.getEditors().find((e) => container?.contains(e.getContainerDomNode()));
+            if (!editor) throw new Error("Monaco editor not found");
+            editor.focus();
+            editor.trigger("keyboard", "type", { text: typed });
+        }, text);
     }
 
     async pressHistoryEditorRunShortcut(): Promise<void> {
         await this.historyPanelEditor.click();
-        await this.page.keyboard.press("ControlOrMeta+Enter");
+        await this.page.keyboard.press("Control+Enter");
     }
 
     async clickSelectQueryInHistory(queryNumber: string): Promise<void> {           
