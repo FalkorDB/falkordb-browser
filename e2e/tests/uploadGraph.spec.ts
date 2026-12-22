@@ -198,6 +198,38 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
   });
 
+  test(`@admin An uncertain failure reuses staged upload on retry`, async () => {
+    graphName = getRandomString("uploadUncertain");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    const processingPayloads: Array<{ fileId: string }> = [];
+    let uploadCalls = 0;
+    let processingCalls = 0;
+    await page.route("**/api/upload", async (route) => {
+      uploadCalls += 1;
+      await route.fulfill({ json: { id: `staged-${uploadCalls}` } });
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, async (route) => {
+      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
+      processingCalls += 1;
+      if (processingCalls === 1) {
+        await route.abort("connectionreset");
+        return;
+      }
+      await route.fulfill({ json: { message: "Retry accepted" } });
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await graph.clickUploadConfirm();
+    await expect(graph.toast).toContainText("Retry accepted");
+    await expect(graph.uploadConfirm).toBeHidden();
+    expect(uploadCalls).toBe(1);
+    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
   test(`@admin Canceling a contended Cypher batch deletes its staged file`, async () => {
     graphName = getRandomString("uploadAbandoned");
     await apiCall.addGraph(graphName);

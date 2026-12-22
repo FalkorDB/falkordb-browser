@@ -483,6 +483,8 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             ? pending
             : null;
         if (pending && !matchingPending) discardPendingCypherUpload();
+        let id = matchingPending?.id;
+        let processingRequestPending = false;
         inFlightRef.current = true;
 
         try {
@@ -493,7 +495,6 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             // Pin the graph mutation to the connection active when the upload began.
             const startEpoch = getConnectionEpoch();
 
-            let id = matchingPending?.id;
             if (!id) {
                 const uploadResult = await uploadFileWithProgress("api/upload", cypherFiles[0], toast, setIndicator, setUploadPct);
                 if (!uploadResult.ok) return;
@@ -509,6 +510,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             }
             setPhase("processing");
 
+            processingRequestPending = true;
             const processResult = await securedFetch(
                 `api/graph/${prepareArg(graphName)}/upload`,
                 { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: id }) },
@@ -516,6 +518,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 setIndicator,
                 cid
             );
+            processingRequestPending = false;
             if (!processResult.ok) {
                 const message = processResult.status === 409 ? await processResult.clone().text() : "";
                 pendingCypherUploadRef.current = message.includes("Another tutorial request is modifying this graph; retry shortly")
@@ -576,6 +579,9 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             onSuccess?.();
             handleOpenChange(false, true);
         } catch {
+            if (id && processingRequestPending) {
+                pendingCypherUploadRef.current = { file: cypherFiles[0], id, graphName, connectionId: cid };
+            }
             toast({
                 title: "Upload state uncertain",
                 description: "The request may have completed. Refresh and verify graph data before retrying.",
