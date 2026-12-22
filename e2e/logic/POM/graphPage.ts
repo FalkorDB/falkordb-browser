@@ -865,6 +865,10 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId(`editorRun`);
   }
 
+  public get inertEditorContainer(): Locator {
+    return this.page.getByTestId("editorContainer").locator("xpath=ancestor::*[@inert]");
+  }
+
   public get editorMaximize(): Locator {
     return this.page.getByTestId(`editorMaximize`);
   }

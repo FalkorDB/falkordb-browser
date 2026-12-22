@@ -1,17 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import switchSessionConnection, { ConnectionSwitchRejectedError } from "./connection-switch.ts";
+import switchSessionConnection, { ConnectionSwitchRejectedError, createConnectionSwitchGate } from "./connection-switch.ts";
+import { createConnectionDispatchGate } from "./active-connection.ts";
 
 test("resolves when the session adopts the requested connection", async () => {
     let received: unknown;
     await switchSessionConnection(async (data) => {
         received = data;
-        return { activeConnectionId: "b" };
+        return { activeConnectionId: "b", connectionUpdateAccepted: true };
     }, "b");
 
     assert.deepEqual(received, { activeConnectionId: "b" });
 });
+
+for (const acknowledgement of [undefined, false] as const) {
+    test(`rejects a matching connection without acknowledgement (${String(acknowledgement)})`, async () => {
+        await assert.rejects(
+            () => switchSessionConnection(
+                async () => ({ activeConnectionId: "b", connectionUpdateAccepted: acknowledgement }),
+                "b",
+            ),
+            ConnectionSwitchRejectedError,
+        );
+    });
+}
 
 test("rejects when the session still names the previous connection", async () => {
     // The JWT callback declines a switch it cannot resolve, leaving the session
@@ -40,4 +53,74 @@ test("propagates a failed update untouched", async () => {
         () => switchSessionConnection(async () => { throw boom; }, "b"),
         (error: unknown) => error === boom
     );
+});
+
+test("an unconfirmed switch blocks dispatch until a confirmed retry commits", () => {
+    const dispatch = createConnectionDispatchGate();
+    const gate = createConnectionSwitchGate(dispatch);
+    const first = gate.begin();
+    assert.equal(dispatch.blocked, true);
+    gate.finish(first);
+    gate.reset(first);
+    assert.equal(dispatch.blocked, true);
+    const retry = gate.begin();
+    gate.confirm(retry);
+    gate.reset(retry);
+    assert.equal(dispatch.blocked, false);
+});
+
+test("a stale completion cannot release a newer switch or another operation", () => {
+    const dispatch = createConnectionDispatchGate();
+    const gate = createConnectionSwitchGate(dispatch);
+    const first = gate.begin();
+    const second = gate.begin();
+    const other = dispatch.hold();
+    gate.confirm(first);
+    gate.finish(first);
+    gate.reset(first);
+    assert.equal(dispatch.blocked, true);
+    gate.confirm(second);
+    gate.reset(second);
+    assert.equal(dispatch.blocked, true);
+    assert.equal(dispatch.release(other), true);
+    assert.equal(dispatch.blocked, false);
+});
+
+test("a newer confirmation cannot reopen dispatch while an older switch can still change the session", () => {
+    const dispatch = createConnectionDispatchGate();
+    const gate = createConnectionSwitchGate(dispatch);
+    const older = gate.begin();
+    const newer = gate.begin();
+
+    assert.equal(gate.confirm(newer), false);
+    gate.reset(newer);
+    assert.equal(dispatch.blocked, true);
+
+    gate.finish(newer);
+    gate.finish(older);
+    gate.reset(newer);
+    assert.equal(dispatch.blocked, true);
+
+    const retry = gate.begin();
+    gate.confirm(retry);
+    gate.reset(retry);
+    assert.equal(dispatch.blocked, false);
+});
+
+test("sign-out invalidation releases only the switch's hold", () => {
+    const dispatch = createConnectionDispatchGate();
+    const gate = createConnectionSwitchGate(dispatch);
+    const first = gate.begin();
+    const other = dispatch.hold();
+    gate.invalidate();
+    assert.equal(dispatch.blocked, true);
+    const second = gate.begin();
+    gate.confirm(first);
+    gate.finish(first);
+    assert.equal(gate.pending, 1);
+    gate.confirm(second);
+    gate.reset(second);
+    assert.equal(dispatch.blocked, true);
+    assert.equal(dispatch.release(other), true);
+    assert.equal(dispatch.blocked, false);
 });

@@ -3252,13 +3252,13 @@ const swaggerSpec = {
                       properties: {
                         message: {
                           type: "string",
-                          example: "User role updated"
+                          example: "Password changed. Sign in again with your new password."
                         },
                         requiresReauthentication: { type: "boolean", enum: [true] },
                         aclSaveStatus: {
                           type: "string",
                           enum: ["saved", "failed", "unknown"],
-                          description: "When reauthentication is required, reports the ACL SAVE result: saved on success, failed on a database error reply, or unknown when the outcome could not be confirmed and the server may have completed the save"
+                          description: "When reauthentication is required, reports whether ACL changes were saved; failed means the database returned an error, while unknown means the outcome could not be confirmed and the server may have completed the save"
                         },
                         reauthenticationConnection: {
                           type: "object",
@@ -3281,6 +3281,41 @@ const swaggerSpec = {
                       additionalProperties: false
                     }
                   ]
+                }
+              }
+            }
+          },
+          "202": {
+            description: "The current user's password change may or may not have been applied. Reauthenticate by trying the new password and, if necessary, the old password. ACL SAVE was not attempted.",
+            headers: {
+              "Set-Cookie": {
+                schema: { type: "string" },
+                description: "When an active browser connection exists, a five-minute HttpOnly handoff retains its TLS material."
+              }
+            },
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    message: { type: "string", example: "Password change could not be confirmed. Sign in again with your new password, or try your old password if necessary." },
+                    requiresReauthentication: { type: "boolean", enum: [true] },
+                    passwordChangeStatus: { type: "string", enum: ["unknown"] },
+                    aclSaveStatus: { type: "string", enum: ["unknown"] },
+                    reauthenticationConnection: {
+                      type: "object",
+                      required: ["host", "port", "username", "tls"],
+                      properties: {
+                        host: { type: "string" },
+                        port: { type: "integer" },
+                        username: { type: "string" },
+                        tls: { type: "boolean" }
+                      },
+                      additionalProperties: false
+                    }
+                  },
+                  required: ["message", "requiresReauthentication", "passwordChangeStatus", "aclSaveStatus", "reauthenticationConnection"],
+                  additionalProperties: false
                 }
               }
             }

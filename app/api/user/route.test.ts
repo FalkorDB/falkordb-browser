@@ -5,19 +5,22 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
+import { BlobError, SimpleError } from "@redis/client";
+import { REAUTHENTICATION_HANDOFF_COOKIE } from "../../../lib/reauthentication-handoff.ts";
 
 const rootRoute = new URL("./route.ts", import.meta.url).href;
 const userRoute = import.meta.resolve("./[user]/route.ts");
 const saveRoute = new URL("./save/route.ts", import.meta.url).href;
-const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__userRouteTestSession(request); } export async function closeCachedConnection() {} export function sessionConnectionKey(sessionId, connectionId) { return sessionId + ':' + connectionId; }";
-// Password reauthentication needs the caller's own connection id; these sessions have none,
-// so the handoff storage below is never reached.
-const unusedModule = (names: string[]) => `data:text/javascript,${encodeURIComponent(names.map((name) => name === "default"
-    ? "export default { getStorage() { throw new Error('token storage is not used by these tests'); } };"
-    : `export function ${name}() { throw new Error('${name} is not used by these tests'); }`).join(" "))}`;
+const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__userRouteTestSession(request); } export async function closeCachedConnection(key) { globalThis.__userRouteClosedConnections.push(key); } export function sessionConnectionKey(sessionId, connectionId) { return sessionId + ':' + connectionId; }";
+const storageModule = "data:text/javascript,export default { getStorage() { return globalThis.__userRouteStorage; } }";
+const credentialModule = "data:text/javascript,export async function storeEncryptedCredential(value) { globalThis.__userRouteHandoffs.push(value); }";
+const encryptionModule = "data:text/javascript,export function decrypt() { throw new Error('unexpected encrypted key'); }";
 
 declare global {
     var __userRouteTestSession: ((request: Request) => Promise<unknown>) | undefined;
+    var __userRouteStorage: { fetchTokenById: (id: string) => Promise<object>; deleteToken: (id: string) => Promise<boolean> };
+    var __userRouteHandoffs: { tokenId: string }[];
+    var __userRouteClosedConnections: string[];
 }
 
 registerHooks({
@@ -25,9 +28,9 @@ registerHooks({
         if (context.parentURL?.includes("/app/api/user/")) {
             if (specifier.includes("auth/[...nextauth]/options")) return { url: authModule, shortCircuit: true };
             if (specifier === "@/lib/aclGetUser") return { url: new URL("../../../lib/aclGetUser.ts", import.meta.url).href, shortCircuit: true };
-            if (specifier === "../../auth/encryption") return { url: unusedModule(["decrypt"]), shortCircuit: true };
-            if (specifier === "../../auth/tokenUtils") return { url: unusedModule(["storeEncryptedCredential"]), shortCircuit: true };
-            if (specifier === "@/lib/token-storage/StorageFactory") return { url: unusedModule(["default"]), shortCircuit: true };
+            if (specifier === "../../auth/encryption") return { url: encryptionModule, shortCircuit: true };
+            if (specifier === "../../auth/tokenUtils") return { url: credentialModule, shortCircuit: true };
+            if (specifier === "@/lib/token-storage/StorageFactory") return { url: storageModule, shortCircuit: true };
             if (specifier === "@/lib/connectionBinding") return nextResolve(new URL("../../../lib/connectionBinding.ts", import.meta.url).href, context);
             if (specifier === "@/lib/reauthentication-handoff") return nextResolve(new URL("../../../lib/reauthentication-handoff.ts", import.meta.url).href, context);
             if (specifier === "next/server") return nextResolve("next/server.js", context);
@@ -58,12 +61,17 @@ const request = (method: string, body?: string) => new NextRequest("http://local
 });
 const json = (body: unknown) => JSON.stringify(body);
 
-after(() => { delete globalThis.__userRouteTestSession; });
+after(() => {
+    delete globalThis.__userRouteTestSession;
+    Reflect.deleteProperty(globalThis, "__userRouteStorage");
+    Reflect.deleteProperty(globalThis, "__userRouteHandoffs");
+    Reflect.deleteProperty(globalThis, "__userRouteClosedConnections");
+});
 
-function session(overrides: object = {}, role = "Admin") {
+function session(overrides: object = {}, role = "Admin", user: object = {}) {
     const calls: unknown[][] = [];
     globalThis.__userRouteTestSession = async () => ({
-        user: { role },
+        user: { role, ...user },
         client: { connection: Promise.resolve({
             configGet: async (key: string) => { calls.push(["configGet", key]); return {}; },
             aclList: async () => [],
@@ -233,6 +241,63 @@ test("reports database failures from listing, writing and deleting", async (t) =
         const response = await operation();
         assert.equal(response.status, 400);
         assert.deepEqual(await response.json(), { message: "database failure" });
+    }
+});
+
+test("distinguishes confirmed and unknown outcomes when changing the current user's password", async (t) => {
+    t.mock.method(console, "error", () => {});
+    for (const [failure, expectedStatus] of [
+        [new SimpleError("ACL rejected"), 400],
+        [new BlobError("ACL rejected"), 400],
+        [new Error("connection lost"), 202],
+        [null, 200],
+    ] as const) {
+        const deleted: string[] = [];
+        globalThis.__userRouteHandoffs = [];
+        globalThis.__userRouteClosedConnections = [];
+        globalThis.__userRouteStorage = {
+            fetchTokenById: async id => {
+                assert.equal(id, "connection-a");
+                return {
+                    is_active: true, expires_at: -1, kind: "session", name: "connection:alice",
+                    user_id: "session-a", username: "alice", role: "Admin",
+                    host: "db.example", port: 6379, tls: false,
+                };
+            },
+            deleteToken: async id => { deleted.push(id); return true; },
+        };
+        const calls = session({
+            aclSetUser: async () => { if (failure) throw failure; },
+        }, "Admin", {
+            id: "session-a", username: "alice", connectionId: "connection-a",
+            host: "db.example", port: 6379, tls: false,
+        });
+
+        const response = await single.PATCH(request("PATCH", json({ role: "Admin", password: "new-pass" })), params);
+        assert.equal(response.status, expectedStatus);
+        assert.equal(globalThis.__userRouteHandoffs.length, 1);
+        const handoffId = globalThis.__userRouteHandoffs[0].tokenId;
+        if (expectedStatus === 400) {
+            assert.deepEqual(await response.json(), { message: "ACL rejected" });
+            assert.deepEqual(deleted, [handoffId]);
+            assert.deepEqual(globalThis.__userRouteClosedConnections, []);
+        } else {
+            const body = await response.json();
+            assert.equal(body.requiresReauthentication, true);
+            assert.equal(body.passwordChangeStatus, expectedStatus === 202 ? "unknown" : undefined);
+            assert.equal(body.aclSaveStatus, expectedStatus === 202 ? "unknown" : "saved");
+            assert.deepEqual(body.reauthenticationConnection, {
+                host: "db.example", port: 6379, username: "alice", tls: false,
+            });
+            const cookie = response.cookies.get(REAUTHENTICATION_HANDOFF_COOKIE);
+            assert.ok(cookie);
+            assert.equal(cookie.path, "/api/auth");
+            assert.equal(cookie.httpOnly, true);
+            assert.equal(cookie.sameSite, "lax");
+            assert.deepEqual(deleted, ["connection-a"]);
+            assert.deepEqual(globalThis.__userRouteClosedConnections, ["session-a:connection-a"]);
+        }
+        assert.equal(calls.some(([command]) => command === "aclSave"), expectedStatus === 200);
     }
 });
 

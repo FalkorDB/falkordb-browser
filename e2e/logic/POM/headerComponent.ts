@@ -110,6 +110,11 @@ export default class HeaderComponent extends BasePage {
         await waitForURL(this.page, urls.settingsUrl);
     }
 
+    async openSettings(): Promise<void> {
+        await interactWhenVisible(this.settingsButton, (el) => el.click(), "Click Settings Button");
+        await this.page.waitForURL(url => url.pathname === "/settings");
+    }
+
     async isSettingsButtonEnabled(): Promise<boolean> {
         const isEnabled = await this.settingsButton.isVisible();
         return isEnabled;

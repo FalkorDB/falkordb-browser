@@ -364,6 +364,9 @@ type ConnectionContextType = {
   setAdditionalConnections: Dispatch<SetStateAction<SessionConnection[]>>;
   activeConnectionId: string | null;
   setActiveConnectionId: Dispatch<SetStateAction<string | null>>;
+  discoveryFailed: boolean;
+  discoveryRecovering: boolean;
+  retryConnectionDiscovery: () => void;
   // The connection the scoped-localStorage prefix currently points at. It is
   // derived from the session, which lags `activeConnectionId` through a switch,
   // so connection-scoped writes must wait for the two to agree. `null` also
@@ -375,7 +378,9 @@ type ConnectionContextType = {
   // returns a ticket; `isLatestSwitch(ticket)` reports whether it is still the
   // newest switch, so out-of-order completions don't publish a stale connection.
   beginConnectionSwitch: () => number;
-  endConnectionSwitch: () => void;
+  endConnectionSwitch: (ticket: number) => void;
+  confirmConnectionSwitch: (ticket: number, id: string) => boolean;
+  failConnectionSwitch: (ticket: number) => void;
   // True while a switch is in flight. Work it superseded can wait for this to
   // turn false and run again, including after a rejected switch rolls back.
   switchPending: boolean;
@@ -689,10 +694,15 @@ export const ConnectionContext = createContext<ConnectionContextType>({
   setAdditionalConnections: () => { },
   activeConnectionId: null,
   setActiveConnectionId: () => { },
+  discoveryFailed: false,
+  discoveryRecovering: false,
+  retryConnectionDiscovery: () => { },
   prefixConnectionId: null,
   updateSession: async () => { },
   beginConnectionSwitch: () => 0,
   endConnectionSwitch: () => { },
+  confirmConnectionSwitch: () => false,
+  failConnectionSwitch: () => { },
   switchPending: false,
   isLatestSwitch: () => true,
 });

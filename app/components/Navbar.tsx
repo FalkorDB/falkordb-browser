@@ -70,11 +70,8 @@ export default function Navbar({ showUDF }: Props) {
                 throw new Error("The sign-out endpoint did not confirm the requested redirect");
             }
             setLogoutDialogOpen(false);
-            if (passwordTarget) {
-                router.push("/login?signedOut=true");
-            } else {
-                window.location.assign(logoutTarget);
-            }
+            if (passwordTarget) router.push("/login?signedOut=true");
+            else window.location.assign(logoutTarget);
         } catch {
             toast({ title: "Failed to sign out", description: "Please try again.", variant: "destructive" });
         } finally {

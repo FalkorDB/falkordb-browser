@@ -16,6 +16,74 @@ let activeConnectionId: string | null = null;
 // results, so a switch (including A→B→A, where the id repeats) is still detected.
 let connectionEpoch = 0;
 
+export function createConnectionDispatchGate() {
+  let owner: symbol | null = null;
+  const independentOwners = new Set<symbol>();
+  let generation = 0;
+  const isBlocked = () => owner !== null || independentOwners.size > 0;
+  return {
+    get blocked() { return isBlocked(); },
+    hold() {
+      generation += 1;
+      owner = Symbol("connection dispatch hold");
+      return owner;
+    },
+    holdIndependent() {
+      generation += 1;
+      const token = Symbol("independent connection dispatch hold");
+      independentOwners.add(token);
+      return token;
+    },
+    capture() {
+      if (isBlocked()) return null;
+      const captured = generation;
+      return () => !isBlocked() && captured === generation;
+    },
+    release(token: symbol) {
+      if (independentOwners.delete(token)) return true;
+      if (token !== owner) return false;
+      owner = null;
+      return true;
+    },
+  };
+}
+
+export const connectionDispatchGate = createConnectionDispatchGate();
+
+export function selectDiscoveryConnection(
+  connections: ReadonlyArray<{ id: string }>,
+  savedId: string | null,
+  sessionId: string | null,
+  sessionChanged: boolean,
+): string | null {
+  if (sessionId && !connections.some(connection => connection.id === sessionId)) return null;
+  if (sessionChanged) {
+    return sessionId;
+  }
+  return connections.find(connection => connection.id === savedId)?.id ?? connections[0]?.id ?? null;
+}
+
+export function createDiscoveryCoordinator() {
+  let pending: { identity: string; promise: Promise<void> } | null = null;
+  return {
+    run(identity: string, discover: (isCurrent: () => boolean) => Promise<void>): Promise<void> {
+      if (pending?.identity === identity) return pending.promise;
+      const operation = { identity, promise: Promise.resolve() };
+      const isCurrent = () => pending === operation;
+      operation.promise = Promise.resolve().then(() => isCurrent() ? discover(isCurrent) : undefined);
+      pending = operation;
+      const release = () => {
+        if (isCurrent()) pending = null;
+      };
+      void operation.promise.then(release, release);
+      return operation.promise;
+    },
+    invalidate() {
+      pending = null;
+    },
+  };
+}
+
 export function classifyConnectionPin(
   currentId: string | null,
   sessionId: string | null | undefined,

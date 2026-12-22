@@ -70,6 +70,10 @@ export default class LoginPage extends HeaderComponent {
     return this.page.getByTestId("passwordChangedMessage");
   }
 
+  public get passwordChangeUnknownMessage(): Locator {
+    return this.page.getByTestId("passwordChangeUnknownMessage");
+  }
+
   public get aclSaveWarning(): Locator {
     return this.page.getByTestId("aclSaveWarning");
   }

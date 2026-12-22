@@ -144,6 +144,16 @@ current connection, while information panels and Chat remain accessible.
 During initial connection discovery, restoration uses the signed session's
 connection ID until the active connection is loaded. A connection switch never
 restores tabs from a different connection's storage prefix.
+While a switch is being verified, Chat cannot send requests and discards results
+from requests started before the switch. If a switch cannot be confirmed, the
+browser shows **Connection unavailable** and blocks graph queries and Chat
+requests. Select the connection again after any earlier switch has finished to
+retry. If the original connection is confirmed, the previous graph view returns;
+it remains hidden while the connection is unverified.
+If the session changes in another tab and its active connection cannot be
+verified, the session stays signed in but connection-dependent work is blocked.
+Open **Connections** and choose **Retry connection verification** once the
+connection is available again.
 If timeout configuration does not respond within five seconds, restoration uses
 the 60-second fallback.
 

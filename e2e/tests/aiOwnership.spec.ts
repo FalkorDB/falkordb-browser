@@ -85,6 +85,42 @@ for (const dismissal of ["cancel", "edit", "tab-switch", "navigate"] as const) {
   });
 }
 
+test("@admin AI invalidation waits for another tab's pending password change", async ({ page }) => {
+  const graphName = getRandomString("aiPasswordChange");
+  expect((await page.request.post(`${baseUrl}/api/graph/${graphName}`, {
+    headers: { Origin: new URL(baseUrl).origin },
+  })).ok()).toBe(true);
+  createdGraphs.push(graphName);
+  const otherTab = await page.context().newPage();
+  const marker = "pendingPasswordChange:ai-invalidation-test";
+  let signOuts = 0;
+  await page.route("**/api/auth/signout*", route => {
+    signOuts += 1;
+    return route.abort("failed");
+  });
+  await page.route("**/api/chat/fix", route => route.fulfill({
+    status: 401,
+    headers: { "X-Session-Invalid": "1" },
+    json: { error: "Session expired" },
+  }));
+  try {
+    await otherTab.goto(`${baseUrl}/graph`);
+    await otherTab.evaluate(key => localStorage.setItem(key, String(Date.now() + 120_000)), marker);
+    await page.goto(`${baseUrl}/graph?graph=${encodeURIComponent(graphName)}&query=RETURN%201`);
+    const ai = new AiAssistComponent(page);
+    await expect(ai.editorContainer).toHaveAttribute("data-value", "RETURN 1", { timeout: 30_000 });
+    await ai.runInvalidQueryAndRequestFix("RETRUN 1");
+    await expect(ai.fixSettledMarker).toHaveAttribute("data-ai-fix-settled", "1");
+    await expect(ai.fixCancelButton).toHaveCount(0);
+    expect(signOuts).toBe(0);
+    await otherTab.evaluate(key => localStorage.removeItem(key), marker);
+    await expect.poll(() => signOuts).toBe(1);
+  } finally {
+    await otherTab.evaluate(key => localStorage.removeItem(key), marker);
+    await otherTab.close();
+  }
+});
+
 test("@admin an edit made while the failing query runs gets no Fix with AI", async ({ page }) => {
   const graphName = getRandomString("fixInFlight");
   expect((await page.request.post(`${baseUrl}/api/graph/${graphName}`, {

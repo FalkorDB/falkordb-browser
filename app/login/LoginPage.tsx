@@ -10,8 +10,7 @@ import { FileText } from "lucide-react";
 import { useTheme } from "next-themes";
 import { getTheme } from "@/lib/utils";
 import type { PreconfiguredConnectionInfo } from "@/lib/preconfiguredConnection";
-import type { AclSaveStatus } from "@/app/api/user/model";
-import { consumePasswordChangeLogoutTarget, consumePasswordChangeNotice, getPasswordChangePersistenceWarning } from "@/lib/password-change-notice";
+import { consumePasswordChangeLogoutTarget, consumePasswordChangeNotice, consumePasswordChangeNoticeCookie, getPasswordChangePersistenceWarning, type PasswordChangeNotice } from "@/lib/password-change-notice";
 import Spinning from "@/app/components/ui/spinning";
 import Button from "@/app/components/ui/Button";
 import LoginForm, { LoginFormCredentials } from "./LoginForm";
@@ -47,7 +46,7 @@ export default function LoginPage() {
   // and retrying is the only way back to the preconfigured connection.
   const [autoConnectRetries, setAutoConnectRetries] = useState(0);
   const [lookupError, setLookupError] = useState("");
-  const [passwordChangeNotice, setPasswordChangeNotice] = useState<AclSaveStatus | undefined>();
+  const [passwordChangeNotice, setPasswordChangeNotice] = useState<PasswordChangeNotice | undefined>();
   const [passwordChangeParams, setPasswordChangeParams] = useState<URLSearchParams | undefined>();
   const passwordChangeNoticeConsumed = useRef(false);
   const autoConnectAttempt = useRef<Promise<SignInResponse | undefined> | null>(null);
@@ -73,11 +72,19 @@ export default function LoginPage() {
     const target = consumePasswordChangeLogoutTarget(window.location.origin);
     if (!target) return;
     setPasswordChangeParams(new URL(target, window.location.origin).searchParams);
+    let storedNotice: PasswordChangeNotice | undefined;
     try {
-      setPasswordChangeNotice(consumePasswordChangeNotice(window.sessionStorage));
+      storedNotice = consumePasswordChangeNotice(window.sessionStorage);
     } catch (error) {
       console.error("Failed to read password-change notice:", error);
     }
+    let cookieNotice: PasswordChangeNotice | undefined;
+    try {
+      cookieNotice = consumePasswordChangeNoticeCookie(document);
+    } catch (error) {
+      console.error("Failed to read password-change notice cookie:", error);
+    }
+    setPasswordChangeNotice(storedNotice ?? cookieNotice);
   }, [status]);
 
   useEffect(() => {
@@ -245,12 +252,17 @@ export default function LoginPage() {
                     {lookupError}
                   </p>
                 )}
-                {passwordChangeNotice && (
+                {passwordChangeNotice === "password-unknown" && (
+                  <p className="text-sm text-center text-amber-600" data-testid="passwordChangeUnknownMessage">
+                    Your password change could not be confirmed. Try your new password and, if necessary, your old password.
+                  </p>
+                )}
+                {passwordChangeNotice && passwordChangeNotice !== "password-unknown" && (
                   <p className="text-sm text-center text-green-600" data-testid="passwordChangedMessage">
                     Your password was changed. Sign in again with your new password.
                   </p>
                 )}
-                {passwordChangeNotice && passwordChangeNotice !== "saved" && (
+                {passwordChangeNotice && passwordChangeNotice !== "saved" && passwordChangeNotice !== "password-unknown" && (
                   <p className="text-sm text-center text-amber-600" data-testid="aclSaveWarning">
                       Your password was changed, but {getPasswordChangePersistenceWarning(passwordChangeNotice)}
                   </p>

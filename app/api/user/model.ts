@@ -95,6 +95,7 @@ export type UpdateUserResponse = { message: string } & (
   | {
     requiresReauthentication: true;
     aclSaveStatus: AclSaveStatus;
+    passwordChangeStatus?: "unknown";
     reauthenticationConnection: { host: string; port: number; username: string; tls: boolean };
   }
 );

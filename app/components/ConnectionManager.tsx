@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useContext, useState } from "react";
-import { signOut, useSession } from "next-auth/react";
+import { signOut } from "next-auth/react";
 import { Check, ChevronDown, LogOut, Plus } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -17,17 +17,20 @@ import { Tooltip } from "@radix-ui/react-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export default function ConnectionManager() {
-  const { data: session } = useSession();
   const { toast } = useToast();
   const { setIndicator } = useContext(IndicatorContext);
   const {
     additionalConnections,
     setAdditionalConnections,
     activeConnectionId,
-    setActiveConnectionId,
+    discoveryFailed,
+    discoveryRecovering,
+    retryConnectionDiscovery,
     updateSession,
     beginConnectionSwitch,
     endConnectionSwitch,
+    confirmConnectionSwitch,
+    failConnectionSwitch,
     isLatestSwitch,
   } = useContext(ConnectionContext);
 
@@ -49,32 +52,30 @@ export default function ConnectionManager() {
     localStorage.setItem("lastActiveConnectionId", connId);
     // Update the JWT so session.user.role is correct before React effects
     // (graph-list reload, query execution) fire. The JWT callback looks up
-    // the connection details from Token DB, and declines the switch when it
-    // cannot — which the helper surfaces as a rejection so we roll back rather
-    // than run on a session still describing the previous connection.
+    // the connection details from Token DB. An unconfirmed update leaves the
+    // server's active connection unknown, so keep dispatch blocked.
     try {
       await switchSessionConnection(updateSession, connId);
     } catch (error) {
-      // Roll back so ids stay consistent and graph ops are unblocked again.
-      if (isLatestSwitch(ticket)) setActiveConnectionIdGlobal(activeConnectionId);
-      endConnectionSwitch();
+      failConnectionSwitch(ticket);
       console.error("Failed to switch connection:", error);
-      // The menu still shows the old connection, which is now the truth; say so
-      // rather than leave the click looking ignored.
-      toast({ title: "Failed to switch connection", variant: "destructive" });
+      if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The connection switch could not be confirmed.", variant: "destructive" });
       return;
     }
     if (!isLatestSwitch(ticket)) {
       // A newer switch superseded this one — don't publish this (older) target as
       // active; just release this switch's gate slot.
-      endConnectionSwitch();
+      endConnectionSwitch(ticket);
       return;
     }
     // Update React state AFTER the JWT is updated so the prevActiveConnectionId
     // effect fires with the correct role already in sessionData; that reset
     // effect also clears this switch's gate slot.
-    setActiveConnectionId(connId);
-  }, [activeConnectionId, setActiveConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, isLatestSwitch, toast]);
+    if (!confirmConnectionSwitch(ticket, connId)) {
+      failConnectionSwitch(ticket);
+      if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The connection switch could not be confirmed. Try again.", variant: "destructive" });
+    }
+  }, [activeConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch, toast]);
 
   // Determine whether the user only has one connection. The session always
   // has at least one (the primary), so we treat an empty additionalConnections
@@ -121,21 +122,25 @@ export default function ConnectionManager() {
           try {
             await switchSessionConnection(updateSession, newActive);
           } catch (error) {
-            if (isLatestSwitch(ticket)) setActiveConnectionIdGlobal(activeConnectionId);
-            endConnectionSwitch();
+            failConnectionSwitch(ticket);
             console.error("Failed to switch connection after removal:", error);
-            toast({ title: "Failed to switch to remaining connection", variant: "destructive" });
+            if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The replacement connection could not be confirmed.", variant: "destructive" });
             setRemoveTarget(null);
             return;
           }
 
           if (!isLatestSwitch(ticket)) {
-            endConnectionSwitch();
+            endConnectionSwitch(ticket);
             setRemoveTarget(null);
             return;
           }
 
-          setActiveConnectionId(newActive);
+          if (!confirmConnectionSwitch(ticket, newActive)) {
+            failConnectionSwitch(ticket);
+            if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The replacement connection could not be confirmed. Try again.", variant: "destructive" });
+            setRemoveTarget(null);
+            return;
+          }
         }
 
         toast({ title: "Connection removed" });
@@ -149,7 +154,7 @@ export default function ConnectionManager() {
     } finally {
       setRemoving(false);
     }
-  }, [removeTarget, toast, additionalConnections, setAdditionalConnections, activeConnectionId, setActiveConnectionId, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, isLatestSwitch]);
+  }, [removeTarget, toast, additionalConnections, setAdditionalConnections, activeConnectionId, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch]);
 
   const handleAddConnection = useCallback(async (credentials: LoginFormCredentials) => {
     const result = await securedFetch("/api/connections", {
@@ -178,34 +183,30 @@ export default function ConnectionManager() {
       try {
         await switchSessionConnection(updateSession, newConn.id);
       } catch (error) {
-        if (isLatestSwitch(ticket)) setActiveConnectionIdGlobal(activeConnectionId);
-        endConnectionSwitch();
+        failConnectionSwitch(ticket);
         console.error("Failed to switch to new connection:", error);
-        toast({ title: "Connection added but switch failed", variant: "destructive" });
+        if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The new connection could not be confirmed.", variant: "destructive" });
         return;
       }
 
       if (!isLatestSwitch(ticket)) {
-        endConnectionSwitch();
+        endConnectionSwitch(ticket);
         return;
       }
 
-      setActiveConnectionId(newConn.id);
+      if (!confirmConnectionSwitch(ticket, newConn.id)) {
+        failConnectionSwitch(ticket);
+        if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The new connection could not be confirmed. Try again.", variant: "destructive" });
+        return;
+      }
       toast({ title: `Connection added for ${credentials.username}` });
       setDialogOpen(false);
     } else {
       throw await connectionResponseError(result);
     }
-  }, [toast, setAdditionalConnections, setIndicator, setActiveConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, isLatestSwitch, activeConnectionId]);
+  }, [toast, setAdditionalConnections, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch]);
 
-  // Use the explicitly active connection, or fall back to the first one while
-  // activeConnectionId is still being resolved (e.g. on initial page load).
-  const effectiveActiveId = activeConnectionId ?? session?.activeConnectionId;
-
-  const activeConn =
-    additionalConnections.find(c => c.id === effectiveActiveId) ??
-    additionalConnections[0] ??
-    null;
+  const activeConn = additionalConnections.find(c => c.id === activeConnectionId) ?? null;
 
   const getConnectionLabel = (conn: SessionConnection) => `${conn.username}@${conn.host}:${conn.port}`;
 
@@ -226,11 +227,18 @@ export default function ConnectionManager() {
           <DropdownMenuLabel>Connections</DropdownMenuLabel>
           <DropdownMenuSeparator />
 
+          {discoveryFailed && (
+            <DropdownMenuItem onClick={retryConnectionDiscovery}>
+              Retry connection verification
+            </DropdownMenuItem>
+          )}
+
           {/* All connections shown equally */}
           {additionalConnections.map((conn) => (
             <DropdownMenuItem
               key={conn.id}
               data-testid={`connection-item-${conn.id}`}
+              disabled={discoveryRecovering}
               className="flex items-center justify-between gap-2 px-2 py-2 cursor-pointer"
               onClick={() => handleSelect(conn.id)}
             >
@@ -247,6 +255,7 @@ export default function ConnectionManager() {
               </Tooltip>
               <button
                 type="button"
+                disabled={discoveryRecovering}
                 className="p-1 rounded hover:bg-destructive/10 transition-colors shrink-0"
                 onClick={(e) => handleRemove(e, conn)}
                 aria-label={`Sign out of connection ${getConnectionLabel(conn)}`}
@@ -261,6 +270,7 @@ export default function ConnectionManager() {
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="flex items-center gap-2 px-2 py-2 cursor-pointer text-primary"
+            disabled={discoveryRecovering}
             onClick={() => {
               setDialogOpen(true);
             }}

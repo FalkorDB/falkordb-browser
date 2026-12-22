@@ -74,7 +74,8 @@ export default function ForceGraph({
 
     const { setIndicator } = useContext(IndicatorContext);
     const { settings: { userExperienceSettings: { captionKeysSettings: { captionsKeys, showPropertyKeyPrefix } } } } = useContext(BrowserSettingsContext);
-    const { isReadOnly } = useContext(ConnectionContext);
+    const { isReadOnly, activeConnectionId, switchPending } = useContext(ConnectionContext);
+    const connectionUnverified = switchPending && activeConnectionId === null;
     const { activeTabId } = useContext(GraphTabsContext);
     const { layout: ctxLayout, direction: ctxDirection, dimension: ctxDimension, setDimension: setCtxDimension, animation: ctxAnimation, pinned: ctxPinned } = useContext(ForceGraphContext);
 
@@ -734,7 +735,8 @@ export default function ForceGraph({
 
     return (
         <div
-            className="relative w-full h-full"
+            className={`relative w-full h-full${connectionUnverified ? " invisible" : ""}`}
+            inert={connectionUnverified}
             data-testid={testId}
             data-long-press={setMultiSelect ? "" : undefined}
             data-focus-active={String(dimmed && selectedElements.length > 0)}

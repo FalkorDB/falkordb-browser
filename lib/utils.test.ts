@@ -1,93 +1,270 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
+import { convertToCanvasData, createAbortError, createNestedObject, deferSessionInvalidationSignOut, fetchOptions, formatSyntaxError, getConnectionEpoch, getGraphListGeneration, getMemoryUsage, getMetaStats, getPropertyKeys, getQueryWithLimit, getSchema, getSSEGraphResult, getTheme, isAbortError, isTwoNodes, normalizeErrorMessage, parsePanelSizePercent, prepareArg, resetSessionInvalidationAfterLogout, rgbToHSL, securedFetch, setActiveConnectionIdGlobal, suppressSessionInvalidationSignOut, supersedeGraphLists, toUserFriendlyMessage, type GraphData, type Link as GraphLink, type MemoryValue, type Node as GraphNode } from "./utils.ts";
 import { consumePasswordChangeLogoutTarget, getPasswordChangeLogoutTarget, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
-
-type TestSignOutOptions = { callbackUrl?: string };
-type DeferredSignOutAttempt = {
-  options: TestSignOutOptions | undefined;
-  completion: Promise<void>;
-  reject: (error: Error) => void;
-};
-
-declare global {
-  var __utilsTestSignOut: ((options?: TestSignOutOptions) => Promise<void>) | undefined;
-}
-
-// utils.ts imports signOut from next-auth/react; tests that install a fake sign-out
-// observe it directly, and the rest reach the real one through the stubbed fetch.
-const utilsUrl = new URL("./utils.ts", import.meta.url).href;
-const realSignOutUrl = import.meta.resolve("next-auth/react");
-const testSignOutModule = `data:text/javascript,${encodeURIComponent(
-  `import { signOut as realSignOut } from ${JSON.stringify(realSignOutUrl)};
-export function signOut(options) { return (globalThis.__utilsTestSignOut ?? realSignOut)(options); }`,
-)}`;
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (context.parentURL === utilsUrl && specifier === "next-auth/react") {
-      return { url: testSignOutModule, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-});
-
-const {
-  convertToCanvasData,
-  createAbortError,
-  createNestedObject,
-  deferSessionInvalidationSignOut,
-  fetchOptions,
-  formatSyntaxError,
-  getConnectionEpoch,
-  getGraphListGeneration,
-  getMemoryUsage,
-  getMetaStats,
-  getPropertyKeys,
-  getQueryWithLimit,
-  getSchema,
-  getSSEGraphResult,
-  getTheme,
-  isAbortError,
-  isTwoNodes,
-  normalizeErrorMessage,
-  parsePanelSizePercent,
-  prepareArg,
-  rgbToHSL,
-  securedFetch,
-  setActiveConnectionIdGlobal,
-  supersedeGraphLists,
-  toUserFriendlyMessage,
-} = await import("./utils.ts");
+import { connectionDispatchGate } from "./active-connection.ts";
 
 const noopToast = () => {};
 const noopIndicator = () => {};
 
-function installDeferredSignOut() {
-  const original = globalThis.__utilsTestSignOut;
-  let attempt: DeferredSignOutAttempt | undefined;
-  let attempts = 0;
+describe("graph list refresh", () => {
+  it("does not fetch while offline", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = () => assert.fail("offline refresh must not fetch");
+    try {
+      assert.equal(await fetchOptions(noopToast, noopIndicator, "offline"), null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 
-  globalThis.__utilsTestSignOut = (options) => {
-    attempts += 1;
-    let reject!: (error: Error) => void;
-    const completion = new Promise<void>((_resolve, rejectPromise) => {
-      reject = rejectPromise;
+  it("pins refreshes to the requested connection and auto-selects only a single graph", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; connection: string | null; method: string | undefined }[] = [];
+    const responses = [["graph"], ['""'], ["one", "two"], []];
+    globalThis.fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        connection: new Headers(init?.headers).get("X-Connection-Id"),
+        method: init?.method,
+      });
+      return Response.json({ opts: responses[calls.length - 1] });
+    };
+    const indicators: string[] = [];
+    try {
+      setActiveConnectionIdGlobal("active");
+      assert.deepEqual(await fetchOptions(noopToast, value => indicators.push(value), "online", "captured"), {
+        opts: ["graph"], autoSelect: "graph",
+      });
+      assert.deepEqual(await fetchOptions(noopToast, value => indicators.push(value), "online", null), {
+        opts: ['""'], autoSelect: "",
+      });
+      assert.deepEqual(await fetchOptions(noopToast, value => indicators.push(value), "online"), {
+        opts: ["one", "two"], autoSelect: null,
+      });
+      assert.deepEqual(await fetchOptions(noopToast, value => indicators.push(value), "online"), {
+        opts: [], autoSelect: null,
+      });
+      assert.deepEqual(calls, [
+        { url: "/api/graph", connection: "captured", method: "GET" },
+        { url: "/api/graph", connection: null, method: "GET" },
+        { url: "/api/graph", connection: "active", method: "GET" },
+        { url: "/api/graph", connection: "active", method: "GET" },
+      ]);
+      assert.deepEqual(indicators, ["online", "online", "online", "online"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not apply an error response as a graph list", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ message: "server failure" }, { status: 503 });
+    const indicators: string[] = [];
+    const toasts: string[] = [];
+    try {
+      assert.equal(await fetchOptions(toast => toasts.push(toast.title), value => indicators.push(value), "online"), null);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.deepEqual(toasts, ["Error"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("graph memory usage", () => {
+  it("decodes nested values and pins the encoded graph request and abort signal", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; connection: string | null; signal: AbortSignal | null | undefined }[] = [];
+    globalThis.fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        connection: new Headers(init?.headers).get("X-Connection-Id"),
+        signal: init?.signal,
+      });
+      return Response.json({ result: ["total", 42, "nodes", ["count", 3, "labels", ["Person", 2]]] });
+    };
+    const controller = new AbortController();
+    try {
+      setActiveConnectionIdGlobal("active");
+      const expected = new Map<string, MemoryValue>([
+        ["total", 42],
+        ["nodes", new Map<string, MemoryValue>([["count", 3], ["labels", new Map([["Person", 2]])]])],
+      ]);
+      assert.deepEqual(await getMemoryUsage("name /#", noopToast, noopIndicator, "captured", controller.signal), expected);
+      assert.deepEqual(await getMemoryUsage("name", noopToast, noopIndicator, null), expected);
+      assert.deepEqual(await getMemoryUsage("name", noopToast, noopIndicator), expected);
+      assert.deepEqual(calls, [
+        { url: "/api/graph/name%20%2F%23/memory", connection: "captured", signal: controller.signal },
+        { url: "/api/graph/name/memory", connection: null, signal: undefined },
+        { url: "/api/graph/name/memory", connection: "active", signal: undefined },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("treats unavailable memory data and aborted requests as optional", async () => {
+    const originalFetch = globalThis.fetch;
+    const toasts: string[] = [];
+    const indicators: string[] = [];
+    const toast = (value: { title: string }) => toasts.push(value.title);
+    const indicator = (value: "online" | "offline") => indicators.push(value);
+    try {
+      globalThis.fetch = async () => new Response("Not allowed", { status: 403 });
+      assert.deepEqual(await getMemoryUsage("graph", toast, indicator), new Map());
+      globalThis.fetch = async () => { throw createAbortError(); };
+      assert.deepEqual(await getMemoryUsage("graph", toast, indicator), new Map());
+      assert.deepEqual(toasts, []);
+      assert.deepEqual(indicators, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("graph list generation", () => {
+  it("increments when a mutation supersedes an in-flight list read", () => {
+    const generation = getGraphListGeneration();
+    supersedeGraphLists();
+    assert.equal(getGraphListGeneration(), generation + 1);
+    supersedeGraphLists();
+    assert.equal(getGraphListGeneration(), generation + 2);
+  });
+});
+
+describe("securedFetch response and connection ownership", () => {
+  it("shows a clear offline message for structured database status errors", async () => {
+    const originalFetch = globalThis.fetch;
+    const toasts: string[] = [];
+    const indicators: string[] = [];
+    globalThis.fetch = async () => Response.json({ status: "offline" }, { status: 503 });
+    try {
+      const response = await securedFetch(
+        "/api/graph/demo",
+        {},
+        toast => { toasts.push(String(toast.description)); },
+        state => { indicators.push(state); },
+      );
+      assert.equal(response.status, 503);
+      assert.deepEqual(toasts, ["Database is offline."]);
+      assert.deepEqual(indicators, ["offline"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not repin an explicitly unbound securedFetch to the active connection", async () => {
+    const originalFetch = globalThis.fetch;
+    let connectionId: string | null = "unexpected";
+    globalThis.fetch = async (_input, init) => {
+      connectionId = new Headers(init?.headers).get("X-Connection-Id");
+      return Response.json({});
+    };
+    try {
+      setActiveConnectionIdGlobal("active-connection");
+      await securedFetch("/api/graph/demo", {}, noopToast, noopIndicator, null);
+      assert.equal(connectionId, null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("preserves an explicit securedFetch connection header over the active connection", async () => {
+    const originalFetch = globalThis.fetch;
+    let connectionId: string | null = null;
+    globalThis.fetch = async (_input, init) => {
+      connectionId = new Headers(init?.headers).get("X-Connection-Id");
+      return Response.json({});
+    };
+    try {
+      setActiveConnectionIdGlobal("active-connection");
+      await securedFetch(
+        "/api/graph/demo",
+        { headers: { "X-Connection-Id": "requested-connection" } },
+        noopToast,
+        noopIndicator,
+      );
+      assert.equal(connectionId, "requested-connection");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("graph display helpers", () => {
+  it("converts primary, secondary, and achromatic colors to HSL", () => {
+    const cases = [
+      ["#000000", "hsl(0, 0%, 0%)"],
+      ["#FFFFFF", "hsl(0, 0%, 100%)"],
+      ["#808080", "hsl(0, 0%, 50%)"],
+      ["#FF0000", "hsl(0, 100%, 50%)"],
+      ["#00FF00", "hsl(120, 100%, 50%)"],
+      ["#0000FF", "hsl(240, 100%, 50%)"],
+      ["#FFFF00", "hsl(60, 100%, 50%)"],
+      ["#00FFFF", "hsl(180, 100%, 50%)"],
+      ["#FF00FF", "hsl(300, 100%, 50%)"],
+      ["#800000", "hsl(0, 100%, 25%)"],
+      ["#80FF80", "hsl(120, 100%, 75%)"],
+    ] as const;
+    for (const [hex, expected] of cases) assert.equal(rgbToHSL(hex), expected);
+  });
+
+  it("builds nested metadata paths and an empty object for no path", () => {
+    assert.deepEqual(createNestedObject([]), {});
+    assert.deepEqual(createNestedObject(["profile"]), { profile: {} });
+    assert.deepEqual(createNestedObject(["profile", "queries", "recent"]), {
+      profile: { queries: { recent: {} } },
     });
-    attempt = { options, completion, reject };
-    return completion;
-  };
+  });
 
-  return {
-    get attempt() { return attempt; },
-    get attempts() { return attempts; },
-    restore() { globalThis.__utilsTestSignOut = original; },
-  };
-}
+  it("recognizes exactly two nodes and rejects links or other cardinalities", () => {
+    const node = (id: number): GraphNode => ({
+      id, labels: ["Person"], color: "#fff", visible: true, expand: false, collapsed: false, data: {},
+    });
+    const link: GraphLink = {
+      id: 1, relationship: "KNOWS", color: "#000", source: 1, target: 2,
+      visible: true, expand: false, collapsed: false, data: {},
+    };
+    assert.equal(isTwoNodes([node(1), node(2)]), true);
+    assert.equal(isTwoNodes([node(1), link]), false);
+    assert.equal(isTwoNodes([node(1)]), false);
+    assert.equal(isTwoNodes([node(1), node(2), node(3)]), false);
+  });
+
+  it("resolves explicit and system themes to their full palettes", () => {
+    assert.deepEqual(getTheme("dark"), {
+      background: "#1A1A1A", foreground: "#FFFFFF", secondary: "#242424", currentTheme: "dark",
+    });
+    assert.deepEqual(getTheme("light"), {
+      background: "#FFFFFF", foreground: "#1A1A1A", secondary: "#E6E6E6", currentTheme: "light",
+    });
+    assert.deepEqual(getTheme(undefined), {
+      background: "#FFFFFF", foreground: "#1A1A1A", secondary: "#E6E6E6", currentTheme: undefined,
+    });
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const mediaQueries: string[] = [];
+    const setSystemTheme = (matches: boolean) => {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: { matchMedia: (query: string) => { mediaQueries.push(query); return { matches }; } },
+      });
+    };
+    try {
+      setSystemTheme(true);
+      assert.equal(getTheme("system").currentTheme, "dark");
+      setSystemTheme(false);
+      assert.equal(getTheme("system").currentTheme, "light");
+      assert.deepEqual(mediaQueries, ["(prefers-color-scheme: dark)", "(prefers-color-scheme: dark)"]);
+    } finally {
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+});
 
 describe("normalizeErrorMessage", () => {
   it("normalizes strings, errors, nullish values, and serializable objects", () => {
@@ -125,6 +302,157 @@ describe("formatSyntaxError", () => {
     assert.match(end, /AB<span class="font-bold text-xl underline mx-1">C<\/span>/);
     assert.match(empty, /<span class="font-bold text-xl underline mx-1"> <\/span>/);
   });
+});
+
+it("blocks connection requests when dispatch is held", async () => {
+  const originalFetch = globalThis.fetch;
+  const hold = connectionDispatchGate.hold();
+  const toasts: string[] = [];
+  globalThis.fetch = () => assert.fail("blocked request was sent");
+  try {
+    const result = await securedFetch("/api/graph/demo", {}, toast => { toasts.push(toast.title); }, noopIndicator);
+    assert.equal(result.status, 409);
+    assert.deepEqual(toasts, ["Connection unavailable"]);
+  } finally {
+    connectionDispatchGate.release(hold);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("discards responses that outlive a dispatch hold", async () => {
+  const originalFetch = globalThis.fetch;
+  const result = Promise.withResolvers<Response>();
+  const indicators: string[] = [];
+  globalThis.fetch = async () => result.promise;
+  try {
+    const request = securedFetch("/api/graph/demo", {}, noopToast, indicator => { indicators.push(indicator); });
+    const hold = connectionDispatchGate.hold();
+    connectionDispatchGate.release(hold);
+    result.resolve(Response.json({ result: "stale" }));
+    assert.equal((await request).status, 409);
+    assert.deepEqual(indicators, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+for (const status of [202, 401]) {
+  it(`returns a stale password-change response (${status}) without side effects`, async () => {
+    const originalFetch = globalThis.fetch;
+    const result = Promise.withResolvers<Response>();
+    const indicators: string[] = [];
+    const toasts: string[] = [];
+    globalThis.fetch = async () => result.promise;
+    try {
+      const request = securedFetch("/api/user/alice", { method: "PATCH" },
+        toast => { toasts.push(toast.title); }, indicator => { indicators.push(indicator); },
+        undefined, "password-change");
+      const hold = connectionDispatchGate.hold();
+      connectionDispatchGate.release(hold);
+      result.resolve(Response.json({ result: "original" }, {
+        status, headers: { "X-Session-Invalid": "1" },
+      }));
+      const response = await request;
+      assert.equal(response.status, status);
+      assert.deepEqual(await response.json(), { result: "original" });
+      assert.deepEqual(indicators, []);
+      assert.deepEqual(toasts, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+it("returns a password-change error superseded while its body is being read", async () => {
+  const originalFetch = globalThis.fetch;
+  const body = Promise.withResolvers<string>();
+  const toasts: string[] = [];
+  const indicators: string[] = [];
+  globalThis.fetch = async () => {
+    const response = new Response("error", { status: 500 });
+    response.clone = () => {
+      const clone = new Response("error", { status: 500 });
+      clone.text = () => body.promise;
+      return clone;
+    };
+    return response;
+  };
+  try {
+    const request = securedFetch("/api/user/alice", { method: "PATCH" },
+      toast => { toasts.push(toast.title); }, indicator => { indicators.push(indicator); },
+      undefined, "password-change");
+    await Promise.resolve();
+    const hold = connectionDispatchGate.hold();
+    connectionDispatchGate.release(hold);
+    body.resolve("error");
+    const response = await request;
+    assert.equal(response.status, 500);
+    assert.equal(await response.text(), "error");
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(indicators, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("blocks password changes while dispatch is held", async () => {
+  const originalFetch = globalThis.fetch;
+  const hold = connectionDispatchGate.hold();
+  const toasts: string[] = [];
+  globalThis.fetch = () => assert.fail("blocked password change was sent");
+  try {
+    const result = await securedFetch("/api/user/alice", { method: "PATCH" },
+      toast => { toasts.push(toast.title); }, noopIndicator, undefined, "password-change");
+    assert.equal(result.status, 409);
+    assert.deepEqual(toasts, ["Connection unavailable"]);
+  } finally {
+    connectionDispatchGate.release(hold);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("allows explicit recovery requests while dispatch is held", async () => {
+  const originalFetch = globalThis.fetch;
+  const hold = connectionDispatchGate.hold();
+  globalThis.fetch = async input => {
+    assert.equal(String(input), "/api/connections");
+    return Response.json({ connections: [] });
+  };
+  try {
+    const result = await securedFetch("/api/connections", {}, noopToast, noopIndicator, undefined, "connection-recovery");
+    assert.equal(result.status, 200);
+  } finally {
+    connectionDispatchGate.release(hold);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("discards an error response superseded while its body is being read", async () => {
+  const originalFetch = globalThis.fetch;
+  const body = Promise.withResolvers<string>();
+  const toasts: string[] = [];
+  const indicators: string[] = [];
+  globalThis.fetch = async () => {
+    const response = new Response("error", { status: 500 });
+    response.clone = () => {
+      const clone = new Response("error", { status: 500 });
+      clone.text = () => body.promise;
+      return clone;
+    };
+    return response;
+  };
+  try {
+    const request = securedFetch("/api/graph/demo", {}, toast => { toasts.push(toast.title); }, indicator => { indicators.push(indicator); });
+    await Promise.resolve();
+    const hold = connectionDispatchGate.hold();
+    connectionDispatchGate.release(hold);
+    body.resolve("error");
+    assert.equal((await request).status, 409);
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(indicators, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 it("preserves predefined login messages through the toast error sanitizer", () => {
@@ -685,122 +1013,6 @@ afterEach(() => {
   setActiveConnectionIdGlobal(null);
 });
 
-describe("graph list refresh", () => {
-  it("does not fetch while offline", async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = () => assert.fail("offline refresh must not fetch");
-    try {
-      assert.equal(await fetchOptions(noopToast, noopIndicator, "offline"), null);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("pins refreshes to the requested connection and auto-selects only a single graph", async () => {
-    const originalFetch = globalThis.fetch;
-    const calls: { url: string; connection: string | null; method: string | undefined }[] = [];
-    const responses = [["graph"], ['""'], ["one", "two"], []];
-    globalThis.fetch = async (input, init) => {
-      calls.push({
-        url: String(input),
-        connection: new Headers(init?.headers).get("X-Connection-Id"),
-        method: init?.method,
-      });
-      return Response.json({ opts: responses[calls.length - 1] });
-    };
-    const indicators: string[] = [];
-    try {
-      setActiveConnectionIdGlobal("active");
-      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online", "captured"), {
-        opts: ["graph"], autoSelect: "graph",
-      });
-      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online", null), {
-        opts: ['""'], autoSelect: "",
-      });
-      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online"), {
-        opts: ["one", "two"], autoSelect: null,
-      });
-      assert.deepEqual(await fetchOptions(noopToast, (value) => indicators.push(value), "online"), {
-        opts: [], autoSelect: null,
-      });
-      assert.deepEqual(calls, [
-        { url: "/api/graph", connection: "captured", method: "GET" },
-        { url: "/api/graph", connection: null, method: "GET" },
-        { url: "/api/graph", connection: "active", method: "GET" },
-        { url: "/api/graph", connection: "active", method: "GET" },
-      ]);
-      assert.deepEqual(indicators, ["online", "online", "online", "online"]);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("does not apply an error response as a graph list", async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async () => Response.json({ message: "server failure" }, { status: 503 });
-    const indicators: string[] = [];
-    const toasts: string[] = [];
-    try {
-      assert.equal(await fetchOptions((toast) => toasts.push(toast.title), (value) => indicators.push(value), "online"), null);
-      assert.deepEqual(indicators, ["offline"]);
-      assert.deepEqual(toasts, ["Error"]);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-});
-
-describe("graph memory usage", () => {
-  it("decodes nested values and pins the encoded graph request and abort signal", async () => {
-    const originalFetch = globalThis.fetch;
-    const calls: { url: string; connection: string | null; signal: AbortSignal | null | undefined }[] = [];
-    globalThis.fetch = async (input, init) => {
-      calls.push({
-        url: String(input),
-        connection: new Headers(init?.headers).get("X-Connection-Id"),
-        signal: init?.signal,
-      });
-      return Response.json({ result: ["total", 42, "nodes", ["count", 3, "labels", ["Person", 2]]] });
-    };
-    const controller = new AbortController();
-    try {
-      setActiveConnectionIdGlobal("active");
-      const expected = new Map<string, MemoryValue>([
-        ["total", 42],
-        ["nodes", new Map<string, MemoryValue>([["count", 3], ["labels", new Map([["Person", 2]])]])],
-      ]);
-      assert.deepEqual(await getMemoryUsage("name /#", noopToast, noopIndicator, "captured", controller.signal), expected);
-      assert.deepEqual(await getMemoryUsage("name", noopToast, noopIndicator, null), expected);
-      assert.deepEqual(await getMemoryUsage("name", noopToast, noopIndicator), expected);
-      assert.deepEqual(calls, [
-        { url: "/api/graph/name%20%2F%23/memory", connection: "captured", signal: controller.signal },
-        { url: "/api/graph/name/memory", connection: null, signal: undefined },
-        { url: "/api/graph/name/memory", connection: "active", signal: undefined },
-      ]);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("treats unavailable memory data and aborted requests as optional", async () => {
-    const originalFetch = globalThis.fetch;
-    const toasts: string[] = [];
-    const indicators: string[] = [];
-    const toast = (value: { title: string }) => toasts.push(value.title);
-    const indicator = (value: "online" | "offline") => indicators.push(value);
-    try {
-      globalThis.fetch = async () => new Response("Not allowed", { status: 403 });
-      assert.deepEqual(await getMemoryUsage("graph", toast, indicator), new Map());
-      globalThis.fetch = async () => { throw createAbortError(); };
-      assert.deepEqual(await getMemoryUsage("graph", toast, indicator), new Map());
-      assert.deepEqual(toasts, []);
-      assert.deepEqual(indicators, []);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-});
-
 describe("API URL normalization", () => {
   it("preserves error response bodies for callers to inspect", async () => {
     const originalFetch = globalThis.fetch;
@@ -816,27 +1028,6 @@ describe("API URL normalization", () => {
         message: "Authentication failed",
         code: "credentials_required",
       });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("shows a clear offline message for structured database status errors", async () => {
-    const originalFetch = globalThis.fetch;
-    const toasts: string[] = [];
-    const indicators: string[] = [];
-    globalThis.fetch = async () => Response.json({ status: "offline" }, { status: 503 });
-
-    try {
-      const response = await securedFetch(
-        "/api/graph/demo",
-        {},
-        toast => { toasts.push(String(toast.description)); },
-        state => { indicators.push(state); },
-      );
-      assert.equal(response.status, 503);
-      assert.deepEqual(toasts, ["Database is offline."]);
-      assert.deepEqual(indicators, ["offline"]);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -861,45 +1052,6 @@ describe("API URL normalization", () => {
       assert.equal(String(calls[0].input), "/api/graph/demo");
       assert.equal(calls[0].init?.headers instanceof Headers, true);
       assert.equal((calls[0].init?.headers as Headers).get("X-Connection-Id"), "conn-123");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("does not repin an explicitly unbound securedFetch to the active connection", async () => {
-    const originalFetch = globalThis.fetch;
-    let connectionId: string | null = "unexpected";
-    globalThis.fetch = async (_input, init) => {
-      connectionId = new Headers(init?.headers).get("X-Connection-Id");
-      return Response.json({});
-    };
-
-    try {
-      setActiveConnectionIdGlobal("active-connection");
-      await securedFetch("/api/graph/demo", {}, noopToast, noopIndicator, null);
-      assert.equal(connectionId, null);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("preserves an explicit securedFetch connection header over the active connection", async () => {
-    const originalFetch = globalThis.fetch;
-    let connectionId: string | null = null;
-    globalThis.fetch = async (_input, init) => {
-      connectionId = new Headers(init?.headers).get("X-Connection-Id");
-      return Response.json({});
-    };
-
-    try {
-      setActiveConnectionIdGlobal("active-connection");
-      await securedFetch(
-        "/api/graph/demo",
-        { headers: { "X-Connection-Id": "requested-connection" } },
-        noopToast,
-        noopIndicator,
-      );
-      assert.equal(connectionId, "requested-connection");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1000,97 +1152,6 @@ describe("API URL normalization", () => {
   });
 });
 
-describe("securedFetch session invalidation", () => {
-  it("starts one sign-out while it is in flight and retries after it fails", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const signOut = installDeferredSignOut();
-    const toasts: string[] = [];
-    const indicators: string[] = [];
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: { location: { href: "http://localhost/graph" } },
-    });
-    globalThis.fetch = async (input) => {
-      assert.equal(String(input), "/api/graph/demo");
-      return new Response('{"message":"Expired"}', {
-        status: 401,
-        headers: { "X-Session-Invalid": "1" },
-      });
-    };
-
-    const fetchInvalidSession = () => securedFetch(
-      "/api/graph/demo",
-      {},
-      (toast) => { toasts.push(toast.title); },
-      (state) => { indicators.push(state); },
-    );
-
-    try {
-      const response = await fetchInvalidSession();
-
-      assert.equal(response.status, 401);
-      assert.deepEqual(toasts, []);
-      assert.deepEqual(indicators, ["offline"]);
-      assert.equal(signOut.attempts, 1);
-      const attempt = signOut.attempt;
-      assert.ok(attempt);
-      assert.deepEqual(attempt.options, { callbackUrl: "/login" });
-
-      await fetchInvalidSession();
-      assert.equal(signOut.attempts, 1, "a second invalid response must not start another sign-out");
-
-      attempt.reject(new Error("sign-out unavailable"));
-      await assert.rejects(attempt.completion, /sign-out unavailable/);
-      await fetchInvalidSession();
-      assert.equal(signOut.attempts, 2, "a failed sign-out must not block the next one");
-      assert.deepEqual(toasts, []);
-      assert.deepEqual(indicators, ["offline", "offline", "offline"]);
-    } finally {
-      if (signOut.attempt) {
-        signOut.attempt.reject(new Error("test cleanup"));
-        await signOut.attempt.completion.catch(() => {});
-      }
-      signOut.restore();
-      globalThis.fetch = originalFetch;
-      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
-      else Reflect.deleteProperty(globalThis, "window");
-    }
-  });
-
-  it("does not sign out for an ordinary unauthorized response", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const signOut = installDeferredSignOut();
-    const toasts: string[] = [];
-    const indicators: string[] = [];
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: { location: { href: "http://localhost/graph" } },
-    });
-    globalThis.fetch = async () => new Response('{"message":"Unauthorized"}', { status: 401 });
-
-    try {
-      const response = await securedFetch(
-        "/api/graph/demo",
-        {},
-        (toast) => { toasts.push(toast.title); },
-        (state) => { indicators.push(state); },
-      );
-
-      assert.equal(response.status, 401);
-      assert.equal(signOut.attempts, 0);
-      assert.equal(toasts.length, 1);
-      assert.deepEqual(indicators, ["offline"]);
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
-      else Reflect.deleteProperty(globalThis, "window");
-      signOut.restore();
-    }
-  });
-});
-
 it("protects tutorial graph reads on POST while permitting explicit tutorial creation", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -1121,6 +1182,34 @@ it("protects tutorial graph reads on POST while permitting explicit tutorial cre
     assert.equal(url.searchParams.get("connectionId"), "tutorial-connection");
     assert.equal(url.searchParams.has("query"), false);
   }
+});
+
+it("sends a tutorial expiry with the POST query only when one is provided", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { location: { href: "http://localhost/graph" } },
+  });
+  const bodies: unknown[] = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response('event: result\ndata: {"data":[]}\n\n');
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+
+  await getSSEGraphResult("/api/graph/tutorial-social-demo-owned?query=RETURN%201",
+    noopToast, noopIndicator, { method: "POST", allowTutorialCreation: true, ttl: 3600 });
+  await getSSEGraphResult("/api/graph/demo?query=RETURN%201",
+    noopToast, noopIndicator, { method: "POST" });
+  assert.deepEqual(bodies, [
+    { query: "RETURN 1", timeout: 0, ttl: 3600 },
+    { query: "RETURN 1", timeout: 0 },
+  ]);
 });
 
 type MockToast = { title?: unknown; description?: unknown; variant?: unknown };
@@ -1206,10 +1295,11 @@ describe("getSSEGraphResult POST failures", () => {
     else Reflect.deleteProperty(globalThis, "window");
   });
 
-  async function runPost(fetchImpl: typeof fetch, options: { query?: string; signal?: AbortSignal } = {}) {
+  async function runPost(fetchImpl: typeof fetch, options: { query?: string; signal?: AbortSignal; sessionStorage?: Pick<Storage, "getItem"> } = {}) {
     Object.defineProperty(globalThis, "window", {
       configurable: true, value: {
         location: { href: "http://localhost/graph", origin: "http://localhost" },
+        sessionStorage: options.sessionStorage ?? { getItem: () => null },
       },
     });
     globalThis.fetch = fetchImpl;
@@ -1307,32 +1397,25 @@ describe("getSSEGraphResult POST failures", () => {
   });
 
   it("signs out without a toast when the session is invalid", async () => {
-    const signOut = installDeferredSignOut();
-    try {
-      const { error, toasts, indicators } = await runPost(async (input) => {
-        const url = String(input);
-        if (url.includes("/api/graph/")) {
-          return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
-        }
-        throw new Error(`Unexpected fetch: ${url}`);
-      });
-
-      assert.equal(error.message, "Expired");
-      assert.deepEqual(toasts, []);
-      assert.deepEqual(indicators, ["offline"]);
-      assert.equal(signOut.attempts, 1);
-      const attempt = signOut.attempt;
-      assert.ok(attempt);
-      assert.deepEqual(attempt.options, { callbackUrl: "/login" });
-      attempt.reject(new Error("sign-out unavailable"));
-      await assert.rejects(attempt.completion, /sign-out unavailable/);
-    } finally {
-      if (signOut.attempt) {
-        signOut.attempt.reject(new Error("test cleanup"));
-        await signOut.attempt.completion.catch(() => {});
+    let signOutAttempts = 0;
+    const { error, toasts, indicators } = await runPost(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/graph/")) {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', { status: 401 });
       }
-      signOut.restore();
+      if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      signOutAttempts += 1;
+      throw new Error("sign-out unavailable");
+    });
+    assert.equal(error.message, "Expired");
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(indicators, ["offline"]);
+    for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
     }
+    assert.equal(signOutAttempts, 1);
+    // Let the rejected sign-out release the in-flight guard before the next test.
+    await new Promise(resolve => setImmediate(resolve));
   });
 
   it("defers invalid-session sign-out during password reauthentication and honors its saved target", async () => {
@@ -1409,7 +1492,6 @@ describe("getSSEGraphResult POST failures", () => {
         signOutAttempts += 1;
         throw new Error("sign-out unavailable");
       });
-
       releaseSwitchedChange(true);
       releaseLaterEdit();
       for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
@@ -1421,8 +1503,329 @@ describe("getSSEGraphResult POST failures", () => {
   });
 });
 
+describe("securedFetch session invalidation deferral", () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const originalBroadcastChannel = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (originalBroadcastChannel) Object.defineProperty(globalThis, "BroadcastChannel", originalBroadcastChannel);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  });
+
+  it("allows invalidation sign-out after a suppressed session has logged out", async (t) => {
+    let signOutAttempts = 0;
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "window", {
+      configurable: true, value: { location: { href: "http://localhost/graph", origin: "http://localhost" } },
+    });
+    globalThis.fetch = async input => {
+      if (String(input).endsWith("/api/status")) {
+        return new Response('{"message":"Expired"}', { status: 401, headers: { "X-Session-Invalid": "1" } });
+      }
+      if (String(input).endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      signOutAttempts += 1;
+      throw new Error("sign-out unavailable");
+    };
+    try {
+      suppressSessionInvalidationSignOut();
+      await securedFetch("/api/status", {}, noopToast, noopIndicator);
+      assert.equal(signOutAttempts, 0);
+      resetSessionInvalidationAfterLogout();
+      await securedFetch("/api/status", {}, noopToast, noopIndicator);
+      for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutAttempts, 1);
+      await new Promise(resolve => setImmediate(resolve));
+    } finally {
+      resetSessionInvalidationAfterLogout();
+    }
+  });
+
+  it("defers an invalid status poll during ACL persistence and uses the reauthentication redirect", async () => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    let signOutAttempts = 0;
+    let callbackUrl: string | null = null;
+    let finishAclSave!: () => void;
+    const delayedAclSave = new Promise<void>(resolve => {
+      finishAclSave = resolve;
+    });
+    const passwordChange = delayedAclSave.then(() => {
+      writePasswordChangeLogoutTarget(target);
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { href: "http://localhost/graph", origin: "http://localhost" },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401,
+          headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      signOutAttempts += 1;
+      callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
+      throw new Error("sign-out unavailable");
+    };
+
+    const release = deferSessionInvalidationSignOut();
+    try {
+      const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      assert.equal(response.status, 401);
+      assert.equal(signOutAttempts, 0);
+
+      finishAclSave();
+      await passwordChange;
+      release();
+      for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutAttempts, 1);
+      assert.equal(callbackUrl, target);
+      await new Promise(resolve => setImmediate(resolve));
+    } finally {
+      finishAclSave();
+      await passwordChange;
+      release(true);
+      consumePasswordChangeLogoutTarget("http://localhost");
+    }
+  });
+
+  it("uses the default login callback when session storage cannot be read", async (t) => {
+    const origin = "http://localhost";
+    let callbackUrl: string | null = null;
+    let signOutAttempts = 0;
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { origin, href: `${origin}/graph` },
+        get sessionStorage() {
+          throw new DOMException("Storage access is blocked", "SecurityError");
+        },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/api/status") {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401,
+          headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      if (url.pathname.endsWith("/signout")) {
+        signOutAttempts += 1;
+        callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
+        throw new Error("sign-out unavailable");
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+    assert.equal(response.status, 401);
+    for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(signOutAttempts, 1);
+    assert.equal(callbackUrl, "/login");
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it("uses the in-memory password target for deferred sign-out when session storage is blocked", async (t) => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    const origin = "http://localhost";
+    const callbackUrls: string[] = [];
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: { origin, href: `${origin}/settings` },
+        get sessionStorage() {
+          throw new DOMException("Storage access is blocked", "SecurityError");
+        },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/api/status") {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401, headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      if (url.pathname.endsWith("/signout")) {
+        callbackUrls.push(new URLSearchParams(String(init?.body)).get("callbackUrl") ?? "");
+        return Response.json({ url: `${origin}/api/auth/error?error=Configuration` });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const release = deferSessionInvalidationSignOut();
+    try {
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      assert.deepEqual(callbackUrls, []);
+      writePasswordChangeLogoutTarget(target);
+      release();
+      for (let i = 0; i < 100 && callbackUrls.length === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(callbackUrls, [target]);
+      assert.equal(consumePasswordChangeLogoutTarget(origin), target);
+    } finally {
+      release(true);
+      consumePasswordChangeLogoutTarget(origin);
+    }
+  });
+
+  it("keeps the manual logout target when deferred sign-out returns an auth error and allows retry", async (t) => {
+    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
+    const origin = "http://localhost";
+    let currentHref = `${origin}/graph`;
+    const navigations: string[] = [];
+    let signOutRequests = 0;
+    const callbackUrls: string[] = [];
+    writePasswordChangeLogoutTarget(target);
+    t.mock.method(console, "error", () => {});
+    Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: {
+          get href() { return currentHref; },
+          set href(value: string) {
+            currentHref = value;
+            navigations.push(value);
+          },
+          origin,
+          assign(value: string) {
+            currentHref = new URL(value, origin).href;
+            navigations.push(currentHref);
+          },
+        },
+      },
+    });
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/api/status") {
+        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
+          status: 401,
+          headers: { "X-Session-Invalid": "1" },
+        });
+      }
+      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
+      if (url.pathname.endsWith("/signout")) {
+        signOutRequests += 1;
+        callbackUrls.push(new URLSearchParams(String(init?.body)).get("callbackUrl") ?? "");
+        const responseUrl = signOutRequests === 1
+          ? `${origin}/api/auth/error?error=Configuration`
+          : `${origin}${target}`;
+        return Response.json({ url: responseUrl });
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const release = deferSessionInvalidationSignOut();
+    try {
+      const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      assert.equal(response.status, 401);
+      assert.equal(signOutRequests, 0);
+
+      release();
+      for (let i = 0; i < 100 && signOutRequests === 0; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(signOutRequests, 1);
+      assert.deepEqual(navigations, []);
+      assert.equal(getPasswordChangeLogoutTarget(origin), target);
+
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      for (let i = 0; i < 100 && signOutRequests < 2; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutRequests, 2);
+      assert.deepEqual(callbackUrls, [target, target]);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(navigations, []);
+      assert.equal(getPasswordChangeLogoutTarget(origin), target);
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      for (let i = 0; i < 100 && signOutRequests < 3; i += 1) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(signOutRequests, 3);
+    } finally {
+      release(true);
+      consumePasswordChangeLogoutTarget(origin);
+    }
+  });
+
+});
+
+type MockEventSourceInstance = {
+  url: string;
+  listeners: Record<string, (event: MessageEvent) => void>;
+  onerror: ((event?: unknown) => void) | null;
+  closed: boolean;
+};
+
+/** Installs a mock EventSource and returns the constructed instance plus a restore fn. */
+function installMockEventSource(): {
+  getInstance: () => MockEventSourceInstance;
+  restore: () => void;
+} {
+  const Original = globalThis.EventSource;
+  let instance: MockEventSourceInstance | undefined;
+
+  class MockEventSource {
+    url: string;
+
+    listeners: Record<string, (event: MessageEvent) => void> = {};
+
+    onerror: ((event?: unknown) => void) | null = null;
+
+    closed = false;
+
+    constructor(url: string) {
+      this.url = url;
+      instance = this as unknown as MockEventSourceInstance;
+    }
+
+    addEventListener(name: string, listener: (event: MessageEvent) => void) {
+      this.listeners[name] = listener;
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
+
+  globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+  return {
+    getInstance: () => {
+      if (!instance) throw new Error("EventSource was not constructed");
+      return instance;
+    },
+    restore: () => {
+      globalThis.EventSource = Original;
+    },
+  };
+}
+
 describe("getSSEGraphResult error handling", () => {
-  it("rejects malformed EventSource result payloads and marks the connection offline", async (t) => {
+  it("rejects malformed EventSource result payloads and marks the connection offline", async t => {
     const mock = installMockEventSource();
     const consoleError = t.mock.method(console, "error", () => {});
     const indicators: string[] = [];
@@ -1430,15 +1833,48 @@ describe("getSSEGraphResult error handling", () => {
       const promise = getSSEGraphResult(
         "api/graph/demo?query=RETURN 1",
         noopToast,
-        (indicator) => { indicators.push(indicator); },
+        indicator => { indicators.push(indicator); },
       );
       const instance = mock.getInstance();
-      instance.listeners.result({ data: "not-json" } as MessageEvent);
-
+      instance.listeners.result(new MessageEvent("result", { data: "not-json" }));
       await assert.rejects(promise, /Invalid server response/);
       assert.deepEqual(indicators, ["offline"]);
       assert.equal(consoleError.mock.callCount(), 1);
       assert.equal(instance.closed, true);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it("extracts a plain-text server error from malformed error-event JSON", async t => {
+    const mock = installMockEventSource();
+    const consoleError = t.mock.method(console, "error", () => {});
+    const toasts: MockToast[] = [];
+    try {
+      const promise = getSSEGraphResult(
+        "api/graph/demo?query=RETURN 1",
+        toast => { toasts.push(toast); },
+        noopIndicator,
+      );
+      mock.getInstance().listeners.error(new MessageEvent("error", { data: "upstream failure" }));
+      await assert.rejects(promise, /upstream failure/);
+      assert.equal(toasts.length, 1);
+      assert.equal(consoleError.mock.callCount(), 1);
+      assert.equal(consoleError.mock.calls[0].arguments[0], "Failed to parse SSE error event:");
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it("falls back to the EventSource error message when the payload omits one", async () => {
+    const mock = installMockEventSource();
+    try {
+      const promise = getSSEGraphResult("api/graph/demo?query=RETURN 1", noopToast, noopIndicator);
+      const event = Object.assign(new MessageEvent("error", { data: JSON.stringify({ status: 400 }) }), {
+        message: "server supplied fallback",
+      });
+      mock.getInstance().listeners.error(event);
+      await assert.rejects(promise, /server supplied fallback/);
     } finally {
       mock.restore();
     }
@@ -1488,88 +1924,6 @@ describe("getSSEGraphResult error handling", () => {
       await assert.rejects(promise, /boom/);
       // Only the server-error toast fires, not the network fallback.
       assert.equal(toasts.length, 1);
-    } finally {
-      mock.restore();
-    }
-  });
-
-  it("starts sign-out when an EventSource reports an invalid session", async () => {
-    const mock = installMockEventSource();
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const signOut = installDeferredSignOut();
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: { location: { href: "http://localhost/graph" } },
-    });
-    const toasts: MockToast[] = [];
-    const indicators: string[] = [];
-
-    try {
-      const promise = getSSEGraphResult(
-        "api/graph/demo?query=RETURN 1",
-        (toast) => { toasts.push(toast as MockToast); },
-        (indicator) => { indicators.push(indicator); },
-      );
-      mock.getInstance().listeners.error({
-        data: JSON.stringify({ message: "Expired", status: 401, code: "SESSION_INVALID" }),
-      } as MessageEvent);
-
-      await assert.rejects(promise, /Expired/);
-      assert.deepEqual(toasts, []);
-      assert.deepEqual(indicators, ["offline"]);
-      assert.equal(signOut.attempts, 1);
-      const attempt = signOut.attempt;
-      assert.ok(attempt);
-      assert.deepEqual(attempt.options, { callbackUrl: "/login" });
-      attempt.reject(new Error("sign-out unavailable"));
-      await assert.rejects(attempt.completion, /sign-out unavailable/);
-    } finally {
-      if (signOut.attempt) {
-        signOut.attempt.reject(new Error("test cleanup"));
-        await signOut.attempt.completion.catch(() => {});
-      }
-      signOut.restore();
-      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
-      else Reflect.deleteProperty(globalThis, "window");
-      mock.restore();
-    }
-  });
-
-  it("extracts a plain-text server error from malformed error-event JSON", async (t) => {
-    const mock = installMockEventSource();
-    const consoleError = t.mock.method(console, "error", () => {});
-    const toasts: MockToast[] = [];
-    try {
-      const promise = getSSEGraphResult(
-        "api/graph/demo?query=RETURN 1",
-        (toast) => { toasts.push(toast as MockToast); },
-        () => {},
-      );
-      mock.getInstance().listeners.error({ data: "upstream failure" } as MessageEvent);
-
-      await assert.rejects(promise, /upstream failure/);
-      assert.equal(toasts.length, 1);
-      assert.equal(consoleError.mock.callCount(), 1);
-      assert.equal(consoleError.mock.calls[0].arguments[0], "Failed to parse SSE error event:");
-    } finally {
-      mock.restore();
-    }
-  });
-
-  it("falls back to the EventSource error message when the payload omits one", async () => {
-    const mock = installMockEventSource();
-    try {
-      const promise = getSSEGraphResult(
-        "api/graph/demo?query=RETURN 1",
-        noopToast,
-        () => {},
-      );
-      mock.getInstance().listeners.error({
-        data: JSON.stringify({ status: 400 }),
-        message: "server supplied fallback",
-      } as unknown as MessageEvent);
-
-      await assert.rejects(promise, /server supplied fallback/);
     } finally {
       mock.restore();
     }
@@ -1628,6 +1982,24 @@ describe("getSSEGraphResult error handling", () => {
 });
 
 describe("getMetaStats", () => {
+  it("logs unexpected request failures and resolves undefined", async () => {
+    const mock = installMockEventSource();
+    const originalError = console.error;
+    const errors: unknown[][] = [];
+    console.error = (...args) => { errors.push(args); };
+    try {
+      const result = getMetaStats("demo", noopToast, noopIndicator);
+      mock.getInstance().onerror?.();
+      assert.equal(await result, undefined);
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0][0], "Failed to fetch meta stats:");
+      assert.equal((errors[0][1] as Error).message, "Network or server error");
+    } finally {
+      console.error = originalError;
+      mock.restore();
+    }
+  });
+
   async function runMetaStats(payload: unknown): Promise<unknown> {
     const mock = installMockEventSource();
     try {
@@ -1664,25 +2036,6 @@ describe("getMetaStats", () => {
     const result = await getMetaStats("", () => {}, () => {});
     assert.equal(result, undefined);
   });
-
-  it("logs unexpected request failures and resolves undefined", async () => {
-    const mock = installMockEventSource();
-    const originalError = console.error;
-    const errors: unknown[][] = [];
-    console.error = (...args) => { errors.push(args); };
-    try {
-      const result = getMetaStats("demo", noopToast, noopIndicator);
-      mock.getInstance().onerror?.();
-
-      assert.equal(await result, undefined);
-      assert.equal(errors.length, 1);
-      assert.equal(errors[0][0], "Failed to fetch meta stats:");
-      assert.equal((errors[0][1] as Error).message, "Network or server error");
-    } finally {
-      console.error = originalError;
-      mock.restore();
-    }
-  });
 });
 
 describe("connection epoch", () => {
@@ -1717,17 +2070,6 @@ describe("connection epoch", () => {
   });
 });
 
-describe("graph list generation", () => {
-  it("increments when a mutation supersedes an in-flight list read", () => {
-    const generation = getGraphListGeneration();
-
-    supersedeGraphLists();
-    assert.equal(getGraphListGeneration(), generation + 1);
-    supersedeGraphLists();
-    assert.equal(getGraphListGeneration(), generation + 2);
-  });
-});
-
 describe("abort helpers", () => {
   it("createAbortError produces an AbortError-named error recognized by isAbortError", () => {
     const err = createAbortError();
@@ -1752,6 +2094,135 @@ describe("abort helpers", () => {
 });
 
 describe("getSSEGraphResult connection routing & cancellation", () => {
+  for (const method of ["GET", "POST"] as const) {
+    it(`does not dispatch a ${method} stream while connection work is blocked`, async () => {
+      const originalSource = globalThis.EventSource;
+      const originalFetch = globalThis.fetch;
+      const hold = connectionDispatchGate.holdIndependent();
+      const toasts: string[] = [];
+      globalThis.EventSource = class {
+        constructor() { throw new Error("blocked EventSource was opened"); }
+      } as unknown as typeof EventSource;
+      globalThis.fetch = async () => { throw new Error("blocked POST was sent"); };
+      try {
+        await assert.rejects(
+          getSSEGraphResult("/api/graph/g?query=RETURN%201", value => { toasts.push(value.title); }, noopIndicator,
+            method === "POST" ? { method: "POST" } : undefined),
+          { name: "AbortError" },
+        );
+        assert.deepEqual(toasts, ["Connection unavailable"]);
+      } finally {
+        connectionDispatchGate.release(hold);
+        globalThis.EventSource = originalSource;
+        globalThis.fetch = originalFetch;
+      }
+    });
+  }
+
+  it("discards a GET stream result superseded by a connection hold", async () => {
+    const mock = installMockEventSource();
+    const indicators: string[] = [];
+    try {
+      const result = getSSEGraphResult("/api/graph/g", noopToast, value => { indicators.push(value); });
+      const source = mock.getInstance();
+      const hold = connectionDispatchGate.holdIndependent();
+      connectionDispatchGate.release(hold);
+      source.listeners.result({ data: JSON.stringify({ data: ["stale"] }) } as MessageEvent);
+      await assert.rejects(result, { name: "AbortError" });
+      assert.deepEqual(indicators, []);
+      assert.equal(source.closed, true);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  for (const event of ["error", "network"] as const) {
+    it(`discards a stale GET stream ${event} without changing session status`, async () => {
+      const mock = installMockEventSource();
+      const indicators: string[] = [];
+      const toasts: string[] = [];
+      try {
+        const result = getSSEGraphResult("/api/graph/g", value => { toasts.push(value.title); }, value => { indicators.push(value); });
+        const source = mock.getInstance();
+        const hold = connectionDispatchGate.holdIndependent();
+        connectionDispatchGate.release(hold);
+        if (event === "error") {
+          source.listeners.error({ data: JSON.stringify({ message: "Session expired", status: 401, code: "SESSION_INVALID" }) } as MessageEvent);
+        } else {
+          source.onerror?.();
+        }
+        await assert.rejects(result, { name: "AbortError" });
+        assert.deepEqual(indicators, []);
+        assert.deepEqual(toasts, []);
+        assert.equal(source.closed, true);
+      } finally {
+        mock.restore();
+      }
+    });
+  }
+
+  for (const outcome of ["result", "network"] as const) {
+    it(`discards a stale POST stream ${outcome} without changing session status`, async () => {
+      const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+      const originalFetch = globalThis.fetch;
+      const pending = Promise.withResolvers<Response>();
+      const indicators: string[] = [];
+      const toasts: string[] = [];
+      Object.defineProperty(globalThis, "window", {
+        configurable: true, value: { location: { href: "http://localhost/graph" } },
+      });
+      globalThis.fetch = () => pending.promise;
+      try {
+        const result = getSSEGraphResult("/api/graph/g?query=RETURN%201", value => { toasts.push(value.title); },
+          value => { indicators.push(value); }, { method: "POST" });
+        const hold = connectionDispatchGate.holdIndependent();
+        connectionDispatchGate.release(hold);
+        if (outcome === "result") pending.resolve(new Response('event: result\ndata: {"data":["stale"]}\n\n'));
+        else pending.reject(new Error("network failure"));
+        await assert.rejects(result, { name: "AbortError" });
+        assert.deepEqual(indicators, []);
+        assert.deepEqual(toasts, []);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+      }
+    });
+  }
+
+  for (const outcome of ["result", "error", "invalid"] as const) {
+    it(`reports only a confirmed stale POST ${outcome} to its completion observer`, async () => {
+      const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+      const originalFetch = globalThis.fetch;
+      const pending = Promise.withResolvers<Response>();
+      const indicators: string[] = [];
+      const toasts: string[] = [];
+      let completed = 0;
+      Object.defineProperty(globalThis, "window", {
+        configurable: true, value: { location: { href: "http://localhost/graph" } },
+      });
+      globalThis.fetch = () => pending.promise;
+      try {
+        const result = getSSEGraphResult("/api/graph/g?query=RETURN%201", value => { toasts.push(value.title); },
+          value => { indicators.push(value); }, { method: "POST", onConfirmedResult: () => { completed += 1; } });
+        const hold = connectionDispatchGate.holdIndependent();
+        connectionDispatchGate.release(hold);
+        const body = outcome === "result" ? 'event: result\ndata: {"data":["stale"]}\n\n'
+          : outcome === "error" ? 'event: error\ndata: {"message":"failed","status":500}\n\n'
+            : 'event: result\ndata: invalid\n\n';
+        pending.resolve(new Response(body));
+        await assert.rejects(result, { name: "AbortError" });
+        assert.equal(completed, outcome === "result" ? 1 : 0);
+        assert.deepEqual(indicators, []);
+        assert.deepEqual(toasts, []);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+      }
+    });
+  }
+
   afterEach(() => setActiveConnectionIdGlobal(null));
 
   it("uses an explicit connectionId in the stream URL instead of the global", async () => {
@@ -1892,106 +2363,6 @@ describe("convertToCanvasData", () => {
       convertToCanvasData(graphData).nodes.map(({ shape }) => shape),
       [undefined, undefined],
     );
-  });
-});
-
-describe("graph display helpers", () => {
-  it("converts primary, secondary, and achromatic colors to HSL", () => {
-    const cases = [
-      ["#000000", "hsl(0, 0%, 0%)"],
-      ["#FFFFFF", "hsl(0, 0%, 100%)"],
-      ["#808080", "hsl(0, 0%, 50%)"],
-      ["#FF0000", "hsl(0, 100%, 50%)"],
-      ["#00FF00", "hsl(120, 100%, 50%)"],
-      ["#0000FF", "hsl(240, 100%, 50%)"],
-      ["#FFFF00", "hsl(60, 100%, 50%)"],
-      ["#00FFFF", "hsl(180, 100%, 50%)"],
-      ["#FF00FF", "hsl(300, 100%, 50%)"],
-      ["#800000", "hsl(0, 100%, 25%)"],
-      ["#80FF80", "hsl(120, 100%, 75%)"],
-    ] as const;
-
-    for (const [hex, expected] of cases) assert.equal(rgbToHSL(hex), expected);
-  });
-
-  it("builds nested metadata paths and an empty object for no path", () => {
-    assert.deepEqual(createNestedObject([]), {});
-    assert.deepEqual(createNestedObject(["profile"]), { profile: {} });
-    assert.deepEqual(createNestedObject(["profile", "queries", "recent"]), {
-      profile: { queries: { recent: {} } },
-    });
-  });
-
-  it("recognizes exactly two nodes and rejects links or other cardinalities", () => {
-    const node = (id: number): GraphNode => ({
-      id,
-      labels: ["Person"],
-      color: "#fff",
-      visible: true,
-      expand: false,
-      collapsed: false,
-      data: {},
-    });
-    const link: GraphLink = {
-      id: 1,
-      relationship: "KNOWS",
-      color: "#000",
-      source: 1,
-      target: 2,
-      visible: true,
-      expand: false,
-      collapsed: false,
-      data: {},
-    };
-
-    assert.equal(isTwoNodes([node(1), node(2)]), true);
-    assert.equal(isTwoNodes([node(1), link]), false);
-    assert.equal(isTwoNodes([node(1)]), false);
-    assert.equal(isTwoNodes([node(1), node(2), node(3)]), false);
-  });
-
-  it("resolves explicit and system themes to their full palettes", () => {
-    assert.deepEqual(getTheme("dark"), {
-      background: "#1A1A1A",
-      foreground: "#FFFFFF",
-      secondary: "#242424",
-      currentTheme: "dark",
-    });
-    assert.deepEqual(getTheme("light"), {
-      background: "#FFFFFF",
-      foreground: "#1A1A1A",
-      secondary: "#E6E6E6",
-      currentTheme: "light",
-    });
-    assert.deepEqual(getTheme(undefined), {
-      background: "#FFFFFF",
-      foreground: "#1A1A1A",
-      secondary: "#E6E6E6",
-      currentTheme: undefined,
-    });
-
-    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const mediaQueries: string[] = [];
-    const setSystemTheme = (matches: boolean) => {
-      Object.defineProperty(globalThis, "window", {
-        configurable: true,
-        value: { matchMedia: (query: string) => { mediaQueries.push(query); return { matches }; } },
-      });
-    };
-
-    try {
-      setSystemTheme(true);
-      assert.equal(getTheme("system").currentTheme, "dark");
-      setSystemTheme(false);
-      assert.equal(getTheme("system").currentTheme, "light");
-      assert.deepEqual(mediaQueries, [
-        "(prefers-color-scheme: dark)",
-        "(prefers-color-scheme: dark)",
-      ]);
-    } finally {
-      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
-      else Reflect.deleteProperty(globalThis, "window");
-    }
   });
 });
 
@@ -2498,290 +2869,3 @@ describe("getPropertyKeys", () => {
     }
   });
 });
-// Kept last: its final case completes a sign-out, which (as in the browser, where the
-// page then navigates away) leaves utils.ts's in-flight sign-out guard set for the
-// rest of this process, so any sign-out test after it would see no attempt.
-describe("securedFetch session invalidation deferral", () => {
-  const originalFetch = globalThis.fetch;
-  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const originalBroadcastChannel = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
-    else Reflect.deleteProperty(globalThis, "window");
-    if (originalBroadcastChannel) Object.defineProperty(globalThis, "BroadcastChannel", originalBroadcastChannel);
-    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
-  });
-
-  it("defers an invalid status poll during ACL persistence and uses the reauthentication redirect", async () => {
-    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
-    let signOutAttempts = 0;
-    let callbackUrl: string | null = null;
-    let finishAclSave!: () => void;
-    const delayedAclSave = new Promise<void>(resolve => {
-      finishAclSave = resolve;
-    });
-    const passwordChange = delayedAclSave.then(() => {
-      writePasswordChangeLogoutTarget(target);
-    });
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: { href: "http://localhost/graph", origin: "http://localhost" },
-      },
-    });
-    globalThis.fetch = async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/api/status")) {
-        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
-          status: 401,
-          headers: { "X-Session-Invalid": "1" },
-        });
-      }
-      if (url.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
-      signOutAttempts += 1;
-      callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
-      throw new Error("sign-out unavailable");
-    };
-
-    const release = deferSessionInvalidationSignOut();
-    try {
-      const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
-      assert.equal(response.status, 401);
-      assert.equal(signOutAttempts, 0);
-
-      finishAclSave();
-      await passwordChange;
-      release();
-      for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      assert.equal(signOutAttempts, 1);
-      assert.equal(callbackUrl, target);
-      await new Promise(resolve => setImmediate(resolve));
-    } finally {
-      finishAclSave();
-      await passwordChange;
-      release(true);
-      consumePasswordChangeLogoutTarget("http://localhost");
-    }
-  });
-
-  it("uses the default login callback when session storage cannot be read", async (t) => {
-    const origin = "http://localhost";
-    let callbackUrl: string | null = null;
-    let signOutAttempts = 0;
-    t.mock.method(console, "error", () => {});
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: { origin, href: `${origin}/graph` },
-        get sessionStorage() {
-          throw new DOMException("Storage access is blocked", "SecurityError");
-        },
-      },
-    });
-    globalThis.fetch = async (input, init) => {
-      const url = new URL(String(input), origin);
-      if (url.pathname === "/api/status") {
-        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
-          status: 401,
-          headers: { "X-Session-Invalid": "1" },
-        });
-      }
-      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
-      if (url.pathname.endsWith("/signout")) {
-        signOutAttempts += 1;
-        callbackUrl = new URLSearchParams(String(init?.body)).get("callbackUrl");
-        throw new Error("sign-out unavailable");
-      }
-      throw new Error(`Unexpected request: ${url.pathname}`);
-    };
-
-    const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
-    assert.equal(response.status, 401);
-    for (let i = 0; i < 100 && signOutAttempts === 0; i += 1) {
-      await new Promise(resolve => setImmediate(resolve));
-    }
-    assert.equal(signOutAttempts, 1);
-    assert.equal(callbackUrl, "/login");
-    await new Promise(resolve => setImmediate(resolve));
-  });
-
-  it("uses the in-memory password target for deferred sign-out when session storage is blocked", async (t) => {
-    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
-    const origin = "http://localhost";
-    const callbackUrls: string[] = [];
-    t.mock.method(console, "error", () => {});
-    Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: { origin, href: `${origin}/settings` },
-        get sessionStorage() {
-          throw new DOMException("Storage access is blocked", "SecurityError");
-        },
-      },
-    });
-    globalThis.fetch = async (input, init) => {
-      const url = new URL(String(input), origin);
-      if (url.pathname === "/api/status") {
-        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
-          status: 401, headers: { "X-Session-Invalid": "1" },
-        });
-      }
-      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
-      if (url.pathname.endsWith("/signout")) {
-        callbackUrls.push(new URLSearchParams(String(init?.body)).get("callbackUrl") ?? "");
-        return Response.json({ url: `${origin}/api/auth/error?error=Configuration` });
-      }
-      throw new Error(`Unexpected request: ${url.pathname}`);
-    };
-
-    const release = deferSessionInvalidationSignOut();
-    try {
-      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
-      assert.deepEqual(callbackUrls, []);
-      writePasswordChangeLogoutTarget(target);
-      release();
-      for (let i = 0; i < 100 && callbackUrls.length === 0; i += 1) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      await new Promise(resolve => setImmediate(resolve));
-      assert.deepEqual(callbackUrls, [target]);
-      assert.equal(consumePasswordChangeLogoutTarget(origin), target);
-    } finally {
-      release(true);
-      consumePasswordChangeLogoutTarget(origin);
-    }
-  });
-
-  it("keeps the manual logout target when deferred sign-out returns an auth error and allows retry", async (t) => {
-    const target = "/login?host=db.example.test&port=6380&username=alice&tls=true&signedOut=true";
-    const origin = "http://localhost";
-    let currentHref = `${origin}/graph`;
-    const navigations: string[] = [];
-    let signOutRequests = 0;
-    const callbackUrls: string[] = [];
-    writePasswordChangeLogoutTarget(target);
-    t.mock.method(console, "error", () => {});
-    Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: undefined });
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: {
-        location: {
-          get href() { return currentHref; },
-          set href(value: string) {
-            currentHref = value;
-            navigations.push(value);
-          },
-          origin,
-          assign(value: string) {
-            currentHref = new URL(value, origin).href;
-            navigations.push(currentHref);
-          },
-        },
-      },
-    });
-    globalThis.fetch = async (input, init) => {
-      const url = new URL(String(input), origin);
-      if (url.pathname === "/api/status") {
-        return new Response('{"message":"Expired","code":"SESSION_INVALID"}', {
-          status: 401,
-          headers: { "X-Session-Invalid": "1" },
-        });
-      }
-      if (url.pathname.endsWith("/csrf")) return Response.json({ csrfToken: "csrf" });
-      if (url.pathname.endsWith("/signout")) {
-        signOutRequests += 1;
-        callbackUrls.push(new URLSearchParams(String(init?.body)).get("callbackUrl") ?? "");
-        const responseUrl = signOutRequests === 1
-          ? `${origin}/api/auth/error?error=Configuration`
-          : `${origin}${target}`;
-        return Response.json({ url: responseUrl });
-      }
-      throw new Error(`Unexpected request: ${url.pathname}`);
-    };
-
-    const release = deferSessionInvalidationSignOut();
-    try {
-      const response = await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
-      assert.equal(response.status, 401);
-      assert.equal(signOutRequests, 0);
-
-      release();
-      for (let i = 0; i < 100 && signOutRequests === 0; i += 1) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(signOutRequests, 1);
-      assert.deepEqual(navigations, []);
-      assert.equal(getPasswordChangeLogoutTarget(origin), target);
-
-      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
-      for (let i = 0; i < 100 && signOutRequests < 2; i += 1) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      assert.equal(signOutRequests, 2);
-      assert.deepEqual(callbackUrls, [target, target]);
-      assert.deepEqual(navigations, []);
-      assert.equal(consumePasswordChangeLogoutTarget(origin), target);
-    } finally {
-      release(true);
-      consumePasswordChangeLogoutTarget(origin);
-    }
-  });
-
-});
-
-type MockEventSourceInstance = {
-  url: string;
-  listeners: Record<string, (event: MessageEvent) => void>;
-  onerror: ((event?: unknown) => void) | null;
-  closed: boolean;
-};
-
-/** Installs a mock EventSource and returns the constructed instance plus a restore fn. */
-function installMockEventSource(): {
-  getInstance: () => MockEventSourceInstance;
-  restore: () => void;
-} {
-  const Original = globalThis.EventSource;
-  let instance: MockEventSourceInstance | undefined;
-
-  class MockEventSource {
-    url: string;
-
-    listeners: Record<string, (event: MessageEvent) => void> = {};
-
-    onerror: ((event?: unknown) => void) | null = null;
-
-    closed = false;
-
-    constructor(url: string) {
-      this.url = url;
-      instance = this as unknown as MockEventSourceInstance;
-    }
-
-    addEventListener(name: string, listener: (event: MessageEvent) => void) {
-      this.listeners[name] = listener;
-    }
-
-    close() {
-      this.closed = true;
-    }
-  }
-
-  globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
-
-  return {
-    getInstance: () => {
-      if (!instance) throw new Error("EventSource was not constructed");
-      return instance;
-    },
-    restore: () => {
-      globalThis.EventSource = Original;
-    },
-  };
-}

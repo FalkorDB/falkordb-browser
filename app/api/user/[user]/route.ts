@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ErrorReply } from "@redis/client";
 import crypto from "crypto";
 import { closeCachedConnection, getClient, sessionConnectionKey } from "../../auth/[...nextauth]/options";
 import { decrypt } from "../../auth/encryption";
@@ -15,6 +16,7 @@ import {
   ROLE,
   getRoleWithKeys,
   requiresPasswordReauthentication,
+  removePreviousPasswordConnectionCredential,
   persistAclAndRemovePreviousPasswordConnectionCredential,
   type UpdateUserResponse,
 } from "../model";
@@ -120,40 +122,59 @@ export async function PATCH(
       if (password) {
         finalRole.push("resetpass", `>${password}`);
       }
+      let passwordChangeUnknown = false;
       try {
         await connection.aclSetUser(username, finalRole);
       } catch (error) {
-        if (tokenStorage && handoffTokenId) {
-          try {
-            const deleted = await tokenStorage.deleteToken(handoffTokenId);
-            if (!deleted) console.error("Password reauthentication handoff was missing during cleanup");
-          } catch (cleanupError) {
-            console.error("Failed to remove the password reauthentication handoff:", cleanupError);
+        if (requiresReauthentication && !(error instanceof ErrorReply)) {
+          console.error("The result of the password change could not be confirmed.");
+          passwordChangeUnknown = true;
+        } else {
+          if (tokenStorage && handoffTokenId) {
+            try {
+              const deleted = await tokenStorage.deleteToken(handoffTokenId);
+              if (!deleted) console.error("Password reauthentication handoff was missing during cleanup");
+            } catch (cleanupError) {
+              console.error("Failed to remove the password reauthentication handoff:", cleanupError);
+            }
           }
+          throw error;
         }
-        throw error;
       }
 
-      const aclSaveStatus = await persistAclAndRemovePreviousPasswordConnectionCredential(
-        requiresReauthentication,
-        () => connection.aclSave(),
-        error => console.error("Failed to persist ACL after changing the current user's password:", error),
-        tokenStorage ? user.connectionId : undefined,
-        tokenStorage ? connectionId => tokenStorage.deleteToken(connectionId) : undefined,
-        error => console.error("Failed to remove the previous password credential:", error),
-      );
+      let aclSaveStatus: "saved" | "failed" | "unknown" | undefined;
+      if (passwordChangeUnknown) {
+        aclSaveStatus = "unknown";
+        if (tokenStorage) {
+          await removePreviousPasswordConnectionCredential(
+            user.connectionId,
+            connectionId => tokenStorage.deleteToken(connectionId),
+            error => console.error("Failed to remove the previous password credential:", error),
+          );
+        }
+      } else {
+        aclSaveStatus = await persistAclAndRemovePreviousPasswordConnectionCredential(
+          requiresReauthentication,
+          () => connection.aclSave(),
+          error => console.error("Failed to persist ACL after changing the current user's password:", error),
+          tokenStorage ? user.connectionId : undefined,
+          tokenStorage ? connectionId => tokenStorage.deleteToken(connectionId) : undefined,
+          error => console.error("Failed to remove the previous password credential:", error),
+        );
+      }
       if (requiresReauthentication && user.connectionId) {
         await closeCachedConnection(sessionConnectionKey(user.id, user.connectionId));
       }
 
-      const message = "User role updated";
+      const message = passwordChangeUnknown ? "Password change outcome is unknown" : "User role updated";
       const response: UpdateUserResponse = requiresReauthentication ? {
         message,
         requiresReauthentication: true,
         aclSaveStatus: aclSaveStatus ?? "unknown",
+        ...(passwordChangeUnknown ? { passwordChangeStatus: "unknown" as const } : {}),
         reauthenticationConnection: { host: user.host, port: user.port, username, tls: user.tls },
       } : { message, requiresReauthentication: false };
-      const nextResponse = NextResponse.json(response, { status: 200, headers: getCorsHeaders(request) });
+      const nextResponse = NextResponse.json(response, { status: passwordChangeUnknown ? 202 : 200, headers: getCorsHeaders(request) });
       if (handoffId) {
         nextResponse.cookies.set(REAUTHENTICATION_HANDOFF_COOKIE, handoffId, {
           httpOnly: true,

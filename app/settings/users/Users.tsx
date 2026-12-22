@@ -3,14 +3,14 @@
 import { useEffect, useState, useContext, useCallback } from "react";
 import { signOut } from "next-auth/react";
 import { CreateUser, User, type UpdateUserResponse } from "@/app/api/user/model";
-import { deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
-import captureActiveConnection from "@/lib/connection-ownership";
+import { captureConnectionWork, deferSessionInvalidationSignOut, prepareArg, securedFetch, suppressSessionInvalidationSignOut, Row, ToastFn } from "@/lib/utils";
 import useRouter from "@/lib/useAppRouter";
 import {
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
     writePasswordChangeLogoutTarget,
     writePasswordChangeNotice,
+    writePasswordChangeNoticeCookie,
 } from "@/lib/password-change-notice";
 import TableComponent from "@/app/components/TableComponent";
 import { useToast } from "@/components/ui/use-toast";
@@ -33,33 +33,47 @@ export default function Users() {
     const { toast } = useToast();
     const router = useRouter();
     const { setIndicator } = useContext(IndicatorContext);
-    const { activeConnectionId, prefixConnectionId } = useContext(ConnectionContext);
+    const { activeConnectionId, switchPending } = useContext(ConnectionContext);
 
     useEffect(() => {
+        setUsers([]);
+        setRows([]);
+        if (switchPending) return;
+        const ownsWork = captureConnectionWork(toast);
+        if (!ownsWork) return;
+        let cancelled = false;
+        const isCurrent = () => !cancelled && ownsWork();
         (async () => {
-            // Use plain fetch with no X-Connection-Id header.
-            // The server resolves the correct connection via session.activeConnectionId
-            // from the JWT (updated by every handleSelect call).
-            const result = await fetch("/api/user", { method: 'GET' });
-            if (!result.ok) return;
-            const data = await result.json();
-            setUsers(data.result.map((user: User) => ({ ...user, selected: false })));
-            setRows(data.result.map(({ username, role, keys }: { username: string, role: string, keys: string[] }): Row => ({
-                name: username,
-                cells: [{
-                    value: username,
-                    type: "readonly"
-                }, {
-                    value: role,
-                    type: "readonly",
-                }, {
-                    value: keys.join(", ") || "*",
-                    type: "readonly"
-                }],
-                checked: false,
-            })));
+            try {
+                const headers = activeConnectionId ? { "X-Connection-Id": activeConnectionId } : undefined;
+                const result = await fetch("/api/user", { method: "GET", headers });
+                if (!isCurrent()) return;
+                if (!result.ok) throw new Error(`User list request failed (${result.status})`);
+                const data = await result.json();
+                if (!isCurrent()) return;
+                setUsers(data.result.map((user: User) => ({ ...user, selected: false })));
+                setRows(data.result.map(({ username, role, keys }: { username: string, role: string, keys: string[] }): Row => ({
+                    name: username,
+                    cells: [{
+                        value: username,
+                        type: "readonly"
+                    }, {
+                        value: role,
+                        type: "readonly",
+                    }, {
+                        value: keys.join(", ") || "*",
+                        type: "readonly"
+                    }],
+                    checked: false,
+                })));
+            } catch (error) {
+                if (!isCurrent()) return;
+                console.error("Failed to load users:", error);
+                toast({ title: "Error", description: "Failed to load users", variant: "destructive" });
+            }
         })();
-    }, [activeConnectionId]);
+        return () => { cancelled = true; };
+    }, [activeConnectionId, switchPending, toast]);
 
     const handleSaveUsers = useCallback(async () => {
         // Use a no-op toast so securedFetch does NOT show a generic red error
@@ -115,44 +129,53 @@ export default function Users() {
     };
 
     const handleEditUser = async (username: string, role: string, keys: string[], password?: string) => {
-        // The PATCH runs on the connection active now. The drawer can be closed and
-        // the connection switched before it answers; signing out then would end the
-        // whole session, including the connection the user switched to.
-        const isSameConnection = captureActiveConnection(prefixConnectionId);
+        const ownsWork = captureConnectionWork(toast);
+        if (!ownsWork) return false;
         const releaseInvalidationDeferral = password ? deferSessionInvalidationSignOut() : undefined;
         let discardDeferredInvalidation = false;
         try {
             const result = await securedFetch(`api/user/${prepareArg(username)}`, {
                 method: 'PATCH',
                 body: JSON.stringify({ role, keys, password })
-            }, toast, setIndicator);
+            }, toast, setIndicator, undefined, password ? "password-change" : undefined);
 
             if (result.ok) {
                 const response = await result.json() as UpdateUserResponse;
                 if (response.requiresReauthentication) {
                     const { host, port, username: loginUsername, tls } = response.reauthenticationConnection;
-                    const persistenceWarning = getPasswordChangePersistenceWarning(response.aclSaveStatus);
-                    if (!isSameConnection()) {
-                        // The server already closed the old connection, so invalidations deferred
-                        // meanwhile are its own and must not sign out the active one; a genuine
-                        // invalidation of the active connection recurs on its next request.
+                    const passwordChangeUnknown = response.passwordChangeStatus === "unknown";
+                    const persistenceWarning = passwordChangeUnknown ? "" : getPasswordChangePersistenceWarning(response.aclSaveStatus);
+                    if (!ownsWork()) {
                         discardDeferredInvalidation = true;
                         toast({
-                            title: "Password changed",
-                            description: `Your password for ${loginUsername}@${host}:${port} changed after you switched connections, so that connection was closed. Add it again with the new password to keep using it.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,
+                            title: passwordChangeUnknown ? "Password change unconfirmed" : "Password changed",
+                            description: passwordChangeUnknown
+                                ? `Your password for ${loginUsername}@${host}:${port} may or may not have changed after you switched connections, so that connection was closed. Add it again and try your new password and, if necessary, your old password.`
+                                : `Your password for ${loginUsername}@${host}:${port} changed after you switched connections, so that connection was closed. Add it again with the new password to keep using it.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,
                             variant: "warning",
                         });
                         return true;
                     }
-                    const updatedKeys = keys.length ? keys : ["*"];
-                    setUsers(prev => prev.map(u => u.username === username ? { ...u, role, keys: updatedKeys } : u));
-                    setRows(prev => prev.map((row): Row => row.cells[0].value === username
-                        ? { ...row, cells: [row.cells[0], { ...row.cells[1], value: role }, { ...row.cells[2], value: updatedKeys.join(", ") }] }
-                        : row));
+                    if (!passwordChangeUnknown) {
+                        const updatedKeys = keys.length ? keys : ["*"];
+                        setUsers(prev => prev.map(u => u.username === username ? { ...u, role, keys: updatedKeys } : u));
+                        setRows(prev => prev.map((row): Row => row.cells[0].value === username
+                            ? { ...row, cells: [row.cells[0], { ...row.cells[1], value: role }, { ...row.cells[2], value: updatedKeys.join(", ") }] }
+                            : row));
+                    }
+                    const notice = passwordChangeUnknown ? "password-unknown" : response.aclSaveStatus;
+                    let noticePreserved = true;
                     try {
-                        writePasswordChangeNotice(window.sessionStorage, response.aclSaveStatus);
+                        writePasswordChangeNotice(window.sessionStorage, notice);
                     } catch (error) {
                         console.error("Failed to store password-change notice:", error);
+                        try {
+                            writePasswordChangeNoticeCookie(document, notice);
+                        } catch (cookieError) {
+                            console.error("Failed to preserve password-change notice cookie:", cookieError);
+                            noticePreserved = false;
+                            suppressSessionInvalidationSignOut();
+                        }
                     }
                     const params = new URLSearchParams({
                         host, port: String(port), username: loginUsername, tls: String(tls),
@@ -161,6 +184,7 @@ export default function Users() {
                     const callbackUrl = `/login?${params}`;
                     writePasswordChangeLogoutTarget(callbackUrl);
                     try {
+                        if (!noticePreserved) throw new Error("Password-change notice could not be preserved");
                         const signOutResponse = await signOut({ redirect: false, redirectTo: callbackUrl });
                         const signOutTarget = getPasswordChangeSignOutTarget(
                             signOutResponse?.url,
@@ -174,14 +198,24 @@ export default function Users() {
                         discardDeferredInvalidation = true;
                     } catch {
                         toast({
-                            title: "Password changed",
-                            description: `Your password changed, but automatic sign-out failed. Sign out manually, then sign in with your new password.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,
+                            title: passwordChangeUnknown ? "Password change unconfirmed" : "Password changed",
+                            description: passwordChangeUnknown
+                                ? `Your password may or may not have changed, and ${noticePreserved ? "automatic sign-out failed" : "the password-change notice could not be preserved"}. Sign out manually, then try your new password and, if necessary, your old password.`
+                                : `Your password changed, but ${noticePreserved ? "automatic sign-out failed" : "the password-change notice could not be preserved"}. Sign out manually, then sign in with your new password.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,
                             variant: "warning",
                         });
                     }
                     return true;
                 }
 
+                if (!ownsWork()) {
+                    toast({
+                        title: "User updated on previous connection",
+                        description: `${username} was updated on the previous connection, but the changes were not saved to disk. Reconnect and retry to persist them.`,
+                        variant: "warning",
+                    });
+                    return true;
+                }
                 setUsers(prev => prev.map(u => u.username === username ? { ...u, role, keys: keys || ["*"] } : u));
                 setRows(prev => prev.map((row): Row => row.cells[0].value === username ? { ...row, cells: [row.cells[0], { ...row.cells[1], value: role }, { ...row.cells[2], value: keys.join(", ") || "*" }] } : row));
                 toast({
@@ -191,6 +225,13 @@ export default function Users() {
                 await handleSaveUsers();
             }
 
+            if (!result.ok && password && !ownsWork()) {
+                toast({
+                    title: "Password update failed",
+                    description: `The password update for ${username} on the previous connection failed (HTTP ${result.status}). Check that connection before retrying.`,
+                    variant: "warning",
+                });
+            }
             return result.ok;
         } finally {
             releaseInvalidationDeferral?.(discardDeferredInvalidation);

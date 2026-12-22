@@ -27,9 +27,16 @@ control when restoration may finish.
 
 The delayed-discovery and create-dialog scenarios in `e2e/tests/graphTabs.spec.ts`
 cover this bootstrap window as well as loss of readiness during restoration.
-Overlapping discovery runs that pin the already-active connection preserve the
-bootstrap marker and do not supersede its graph-list requests; session updates
-are still validated. `lib/active-connection.test.ts` covers the pin decisions.
+
+When a different session connection arrives during discovery, the provider
+holds connection dispatch and verifies that the new session's ID exists in a
+fresh connection list. A stale discovery response cannot release that hold.
+If verification fails, or an earlier bootstrap or connection-switch update
+completes after the session changed, the hold remains until the user retries
+verification after the older update settles. The
+hold is released only after the verified ID and epoch are committed to the UI.
+The same fail-closed behavior applies when the session connection is missing on
+initial discovery after a reload.
 
 `lib/utils.ts`
 - `_activeConnectionId` — injected as `X-Connection-Id` by `securedFetch`, `uploadFileWithProgress`,
@@ -240,7 +247,12 @@ restored tabs and the editor wait on it.
 
 The reset effect skips the **same‑connection bootstrap** (`null → A` where discovery confirmed the
 session's existing connection, recorded in `sameConnectionBootstrapRef` with the epoch): the loaded list
-and restored tabs are kept, and a later epoch bump invalidates the record. When discovery instead adopts a
+and restored tabs are kept, and a later epoch bump invalidates the record. If overlapping discovery
+pins an already-active connection again, it neither supersedes its in-flight graph list nor replaces
+the pending bootstrap record; React may not run the fetch effect again for an unchanged ID.
+Discovery does not launch a second session update while a bootstrap pin is pending,
+including when an overlapping connection-list response arrives later.
+When discovery instead adopts a
 different connection, `pinAndSync` bumps `contextGen` and supersedes in-flight graph lists
 (`supersedeGraphLists`) first: `null → B` bumps no epoch, so a tab query restored, or a graph list read,
 under the session's connection would otherwise commit into B's state. Repeated discovery of an already
@@ -249,6 +261,16 @@ there may be no subsequent state change to start a replacement refresh. Restored
 wait for the saved query timeout (`lib/timeoutInitialization.ts`), keyed on the session's user and
 connection details plus the storage prefix's connection, so a reload never re‑runs them with
 `timeout=0`.
+
+The session update callback returns `connectionUpdateAccepted` only for an explicit connection
+update, after verifying the requested record. Connection-manager switches require this
+acknowledgement and retain the dispatch hold on an unconfirmed update. A newer switch also cannot
+release the hold while an older switch is still in flight; it requires an explicit retry. A matching
+connection ID alone must not be treated as proof that an update was accepted.
+When a switch fails, retain the previous graph state but hide and disable its canvas while the
+connection remains unverified. If a later explicitly confirmed switch returns to that same
+connection, renew the mounted canvas sessions for the confirmed epoch before releasing the
+dispatch hold. A confirmed switch to a different connection still clears the old graph state.
 
 ### 3i. `selectGraph.tsx` dropdown refresh (`:75‑77`, `:196‑203`) — the 2nd `fetchOptions` caller
 Replace the direct `fetchOptions` call with the provider's guarded `handleFetchOptions` (now on

@@ -1,4 +1,4 @@
-import { cn, getTheme, Message, getActiveConnectionIdGlobal, signOutInvalidSession, toUserFriendlyMessage } from "@/lib/utils";
+import { captureConnectionWork, captureSessionInvalidationSignOut, cn, getTheme, Message, getActiveConnectionIdGlobal, toUserFriendlyMessage } from "@/lib/utils";
 import { UDF_CHAT_MAX_LIBRARIES, UDF_CHAT_MAX_FUNCTIONS_PER_LIBRARY, UDF_CHAT_MAX_NAME_LENGTH } from "@/app/utils";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import MarkdownIt from "markdown-it";
@@ -269,6 +269,9 @@ export default function Chat({ onClose }: Props) {
             return;
         }
 
+        const ownsWork = captureConnectionWork(toast);
+        if (!ownsWork) return;
+
         startLoading(submittedKey);
 
         const newMessages = [...messages, { role: "user", type: "Text", content: newMessage } as const];
@@ -281,6 +284,7 @@ export default function Chat({ onClose }: Props) {
             const chatHeaders = new Headers({ "Content-Type": "application/json" });
             const connectionId = getActiveConnectionIdGlobal();
             if (connectionId) chatHeaders.set("X-Connection-Id", connectionId);
+            const signOutIfCurrent = captureSessionInvalidationSignOut();
 
             // Surface the instance's user-defined functions (already discovered + capability-gated into
             // UDFContext) so generated Cypher can call them. UDFEntry is [key, libraryName, key, functions]
@@ -318,9 +322,13 @@ export default function Chat({ onClose }: Props) {
                 })
             });
 
+            if (!ownsWork()) {
+                stopLoading(submittedKey);
+                return;
+            }
+
             if (response.status === 401 && response.headers.get("X-Session-Invalid") === "1") {
-                signOutInvalidSession();
-                setIndicator("offline");
+                if (signOutIfCurrent()) setIndicator("offline");
                 stopLoading(submittedKey);
                 return;
             }
@@ -329,7 +337,12 @@ export default function Chat({ onClose }: Props) {
             try {
                 data = await response.json();
             } catch {
-                showRequestError("Failed to parse server response");
+                if (ownsWork()) showRequestError("Failed to parse server response");
+                stopLoading(submittedKey);
+                return;
+            }
+
+            if (!ownsWork()) {
                 stopLoading(submittedKey);
                 return;
             }
@@ -389,8 +402,10 @@ export default function Chat({ onClose }: Props) {
             stopLoading(submittedKey);
 
         } catch (error) {
-            const friendly = toUserFriendlyMessage(error instanceof Error ? error.message : error, getErrorStatus(error));
-            showRequestError(`${friendly.title}: ${friendly.description}`);
+            if (ownsWork()) {
+                const friendly = toUserFriendlyMessage(error instanceof Error ? error.message : error, getErrorStatus(error));
+                showRequestError(`${friendly.title}: ${friendly.description}`);
+            }
             stopLoading(submittedKey);
         }
     };

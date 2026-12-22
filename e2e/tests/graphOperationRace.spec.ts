@@ -4,6 +4,7 @@ import type { SessionConnection } from "@/app/components/provider";
 import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
+import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent";
 import GraphPage from "../logic/POM/graphPage";
 import HeaderComponent from "../logic/POM/headerComponent";
 import SchemaView from "../logic/POM/schemaView";
@@ -396,6 +397,10 @@ test.describe("Graph operation race conditions", () => {
     const graphName = getRandomString("canvas-connection-owner");
     const graph = await browser.createNewPage(SchemaView);
     const page = await browser.getPage();
+    const manager = new ConnectionManagerComponent(page);
+    const session = await page.request.get(`${urls.localHost}/api/auth/session`);
+    expect(session.ok()).toBe(true);
+    const originalId: string = (await session.json()).activeConnectionId;
     const switching = Promise.withResolvers<Route>();
     let pendingSwitch: Route | undefined;
     await page.route("**/api/connections", async route => {
@@ -437,6 +442,9 @@ test.describe("Graph operation race conditions", () => {
         await expect.poll(() => graph.getSchemaLabels()).toEqual(["PendingConnection"]);
         await graph.waitForSchemaToSettle();
       }
+      const activeCanvas = preserved === "schema canvas"
+        ? page.getByTestId("schemaCanvasWrapper").locator("falkordb-canvas")
+        : canvas;
       await page.route("**/api/auth/session", async route => {
         if (route.request().method() === "POST") switching.resolve(route);
         else await route.continue();
@@ -450,7 +458,17 @@ test.describe("Graph operation race conditions", () => {
       }
       await pendingSwitch.fulfill({ status: 500, json: { message: "Intentional test rollback" } });
       pendingSwitch = undefined;
-      await expect(page.getByTestId("toast-destructive").filter({ hasText: "Failed to switch connection" })).toBeVisible();
+      await expect(manager.errorToast("Connection unavailable")).toBeVisible();
+      await expect(graph.editorRun).toBeDisabled();
+      await expect(activeCanvas).toBeHidden();
+      await page.unroute("**/api/auth/session");
+      const recovery = manager.waitForSessionUpdate();
+      await manager.selectConnectionById(originalId);
+      expect((await recovery).ok()).toBe(true);
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForId(originalId)).toHaveCount(1);
+      await manager.closeDropdown();
+      await expect(activeCanvas).toBeVisible();
       if (preserved === "schema canvas") {
         // Leaving the view snapshots its camera only if the rollback renewed the schema canvas too.
         await graph.setSchemaViewport({ zoom: 1.75, centerX: 123, centerY: -87 });
@@ -459,9 +477,12 @@ test.describe("Graph operation race conditions", () => {
         await graph.clickSchemaTab();
         await expect.poll(async () => {
           const viewport = await graph.getSchemaViewport();
-          return !!viewport && Math.abs(viewport.zoom - 1.75) < 0.05
-            && Math.abs(viewport.centerX - 123) < 1 && Math.abs(viewport.centerY + 87) < 1;
-        }).toBe(true);
+          return {
+            viewport,
+            matches: !!viewport && Math.abs(viewport.zoom - 1.75) < 0.05
+              && Math.abs(viewport.centerX - 123) < 1 && Math.abs(viewport.centerY + 87) < 1,
+          };
+        }).toMatchObject({ matches: true });
       } else {
         expect(await canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(2);
       }

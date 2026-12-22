@@ -291,18 +291,24 @@ test.describe('@browser Browser Settings tests', () => {
         await page.route("**/api/connections", route => route.fulfill({ json: { connections: [first, second] } }));
         await page.route("**/api/auth/csrf", route => route.fulfill({ json: { csrfToken: "model-test-csrf" } }));
         await page.route("**/api/auth/session", async route => {
+            let connectionUpdateAccepted: boolean | undefined;
             if (route.request().method() === "POST") {
                 const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
-                if (body.data?.activeConnectionId === second.id) {
+                const requested = body.data?.activeConnectionId;
+                if (requested) connectionUpdateAccepted = requested === first.id || requested === second.id;
+                if (requested === second.id) {
                     markSwitchStarted();
                     await switchGate;
                     active = second;
+                } else if (requested === first.id) {
+                    active = first;
                 }
             }
             await route.fulfill({ json: {
                 ...session,
                 activeConnectionId: active.id,
                 user: { ...session.user, host: active.host, port: active.port },
+                ...(connectionUpdateAccepted === undefined ? {} : { connectionUpdateAccepted }),
             } });
         });
         await page.addInitScript(id => localStorage.setItem("lastActiveConnectionId", id), first.id);
@@ -347,6 +353,8 @@ test.describe('@browser Browser Settings tests', () => {
             expect(await page.evaluate(() => localStorage.getItem("model"))).not.toBe(staleModel);
             releaseSwitch();
             await expect.poll(() => active.id).toBe(second.id);
+            await connections.openDropdown();
+            await expect(connections.activeMarkerForId(second.id)).toHaveCount(1);
         } finally {
             release();
             releaseSwitch();

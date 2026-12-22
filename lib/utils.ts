@@ -13,7 +13,7 @@ import { signOut } from "next-auth/react";
 import { getCypherErrorHint, SYNTAX_ERROR_HINT, parseSyntaxError, enrichSyntaxMessage, type SyntaxErrorInfo, type HintLink, type CypherErrorHint } from "./cypherErrors.ts";
 import { suggestForError, findFuncArgTypo } from "./cypherSuggestions.ts";
 import { quoteCypherIdentifier } from "./cypher.ts";
-import { getActiveConnectionIdGlobal, getConnectionEpoch } from "./active-connection.ts";
+import { connectionDispatchGate, getActiveConnectionIdGlobal, getConnectionEpoch } from "./active-connection.ts";
 import {
   clearPendingPasswordChange,
   getPendingPasswordChangeDelay,
@@ -393,11 +393,13 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number; onConfirmedResult?: () => void }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
   if (signal?.aborted) return Promise.reject(createAbortError());
+  const ownsWork = captureConnectionWork(toast);
+  if (!ownsWork) return Promise.reject(createAbortError());
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -423,12 +425,20 @@ export async function getSSEGraphResult(
       cleanup();
       reject(error);
     }
+    function isCurrent() {
+      if (settled) return false;
+      if (ownsWork?.() && !signal?.aborted) return true;
+      finishReject(createAbortError());
+      return false;
+    }
 
     if (signal) signal.addEventListener("abort", onAbort);
 
     // Route through an explicit connection id when provided, so every request in
     // a batch targets the same connection even if the global changes mid-flight.
     const connId = options?.connectionId !== undefined ? options.connectionId : getActiveConnectionIdGlobal();
+    const invalidationOwner = { ...currentInvalidationOwner(), id: connId };
+    const canInvalidateSession = connId !== null || getActiveConnectionIdGlobal() === null;
 
     // EventSource doesn't support headers — inject connectionId as a query param.
     let effectiveUrl = protectTutorialGraphRead(normalizeApiUrl(url), options?.allowTutorialCreation);
@@ -459,8 +469,7 @@ export async function getSSEGraphResult(
 
         const message = normalizeErrorMessage(rawMessage) || "Request failed";
         if (status === 401 && code === "SESSION_INVALID") {
-          triggerSessionInvalidationSignOut();
-          setIndicator("offline");
+          if (canInvalidateSession && triggerSessionInvalidationSignOut(invalidationOwner)) setIndicator("offline");
           return new Error(message);
         }
 
@@ -478,8 +487,9 @@ export async function getSSEGraphResult(
         credentials: "same-origin",
       }).then(async (response) => {
         const responseText = await response.text();
-        // The abort listener settles synchronously, so `settled` also covers an abort.
-        if (settled) return;
+        // A confirmed tutorial creation still needs ownership bookkeeping after a switch.
+        if (!options.onConfirmedResult && !isCurrent()) return;
+        if (settled || signal?.aborted) return;
         const events = responseText.split(/\r?\n\r?\n/);
         for (const rawEvent of events) {
           let eventName = "";
@@ -489,22 +499,29 @@ export async function getSSEGraphResult(
             else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
           }
           if (eventName === "result") {
+            let result: unknown;
             try {
-              const result = JSON.parse(data.join("\n"));
-              setIndicator("online");
-              finishResolve(result);
+              result = JSON.parse(data.join("\n"));
             } catch (error) {
+              if (!isCurrent()) return;
               console.error("Failed to parse SSE result event:", error);
               setIndicator("offline");
               finishReject(reportError("Invalid server response", response.status));
+              return;
             }
+            options.onConfirmedResult?.();
+            if (!isCurrent()) return;
+            setIndicator("online");
+            finishResolve(result);
             return;
           }
           if (eventName === "error") {
+            if (!isCurrent()) return;
             finishReject(reportError(data.join("\n"), response.status));
             return;
           }
         }
+        if (!isCurrent()) return;
         if (!response.ok) {
           finishReject(reportError(responseText, response.status));
           return;
@@ -512,7 +529,7 @@ export async function getSSEGraphResult(
         setIndicator("offline");
         finishReject(reportError("Invalid server response", response.status));
       }).catch((error: unknown) => {
-        if (settled) return;
+        if (!isCurrent()) return;
         toast({ title: "Error", description: "Network or server error", variant: "destructive" });
         setIndicator("offline");
         finishReject(error instanceof Error ? error : new Error("Network or server error"));
@@ -525,7 +542,7 @@ export async function getSSEGraphResult(
     closeEventSource = () => evtSource.close();
 
     evtSource.addEventListener("result", (event: MessageEvent) => {
-      if (settled) return;
+      if (!isCurrent()) return;
       const payloadText = typeof event.data === "string" ? event.data : "";
 
       try {
@@ -540,7 +557,7 @@ export async function getSSEGraphResult(
     });
 
     evtSource.addEventListener("error", (event: MessageEvent) => {
-      if (settled) return;
+      if (!isCurrent()) return;
 
       const eventData = typeof (event as { data?: unknown }).data === "string"
         ? (event as { data?: string }).data
@@ -550,12 +567,6 @@ export async function getSSEGraphResult(
       // data — leave it for evtSource.onerror below so it surfaces as an
       // offline/network error instead of a generic "Request failed".
       if (!eventData) return;
-
-      // Superseded while the error was arriving — drop it without a toast.
-      if (signal?.aborted) {
-        finishReject(createAbortError());
-        return;
-      }
 
       let rawMessage: unknown = "";
       let rawStatus: unknown = 0;
@@ -584,8 +595,7 @@ export async function getSSEGraphResult(
       const status = Number.isFinite(parsedStatus) ? parsedStatus : 0;
 
       if (status === 401 && code === "SESSION_INVALID") {
-        triggerSessionInvalidationSignOut();
-        setIndicator("offline");
+        if (canInvalidateSession && triggerSessionInvalidationSignOut(invalidationOwner)) setIndicator("offline");
         finishReject(new Error(message));
         return;
       }
@@ -600,13 +610,7 @@ export async function getSSEGraphResult(
     });
 
     evtSource.onerror = () => {
-      if (settled) return;
-
-      // Superseded — drop it without a toast / offline flip.
-      if (signal?.aborted) {
-        finishReject(createAbortError());
-        return;
-      }
+      if (!isCurrent()) return;
 
       toast({
         title: "Error",
@@ -850,12 +854,20 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
 }
 
 // Guards against concurrent signOut calls when multiple in-flight requests hit an invalidated session.
-let sessionInvalidationInFlight = false;
+let sessionInvalidationInFlight: symbol | null = null;
 let sessionInvalidationDeferralCount = 0;
 let unpinnedInvalidationGeneration = 0;
 type InvalidationOwner = { id: string | null; epoch: number; generation: number };
 let deferredSessionInvalidation: InvalidationOwner | undefined;
+let sessionInvalidationSignOutSuppressed = false;
 let stopWatchingOtherTabPasswordChange: (() => void) | undefined;
+
+export function resetSessionInvalidationAfterLogout(): void {
+  sessionInvalidationSignOutSuppressed = false;
+  sessionInvalidationInFlight = null;
+  deferredSessionInvalidation = undefined;
+  stopWatchingOtherTabPasswordChange?.();
+}
 
 function currentInvalidationOwner(): InvalidationOwner {
   return { id: getActiveConnectionIdGlobal(), epoch: getConnectionEpoch(), generation: unpinnedInvalidationGeneration };
@@ -872,8 +884,10 @@ function isCurrentInvalidationOwner(owner: InvalidationOwner): boolean {
     : owner.id === current.id);
 }
 
-function getBrowserLocalStorage(): Storage | undefined {
-  return typeof window !== "undefined" ? window.localStorage : undefined;
+export function suppressSessionInvalidationSignOut(): void {
+  sessionInvalidationSignOutSuppressed = true;
+  deferredSessionInvalidation = undefined;
+  stopWatchingOtherTabPasswordChange?.();
 }
 
 export function deferSessionInvalidationSignOut(): (discardPending?: boolean) => void {
@@ -881,8 +895,9 @@ export function deferSessionInvalidationSignOut(): (discardPending?: boolean) =>
   const owner = currentInvalidationOwner();
   const pendingChangeId = `${Date.now()}-${Math.random()}`;
   try {
-    const storage = getBrowserLocalStorage();
-    if (storage) markPendingPasswordChange(storage, pendingChangeId, Date.now());
+    if (typeof window !== "undefined" && window.localStorage) {
+      markPendingPasswordChange(window.localStorage, pendingChangeId, Date.now());
+    }
   } catch (error) {
     console.error("Failed to share the pending password change with other tabs:", error);
   }
@@ -892,32 +907,29 @@ export function deferSessionInvalidationSignOut(): (discardPending?: boolean) =>
     released = true;
     sessionInvalidationDeferralCount -= 1;
     try {
-      const storage = getBrowserLocalStorage();
-      if (storage) clearPendingPasswordChange(storage, pendingChangeId);
+      if (typeof window !== "undefined" && window.localStorage) {
+        clearPendingPasswordChange(window.localStorage, pendingChangeId);
+      }
     } catch (error) {
       console.error("Failed to clear the pending password change for other tabs:", error);
     }
-    // A discard covers what is already queued even while another deferral is
-    // active, or that deferral's later release would still sign out.
     if (discardPending && deferredSessionInvalidation
       && deferredSessionInvalidation.id === owner.id && deferredSessionInvalidation.epoch === owner.epoch
       && deferredSessionInvalidation.generation === owner.generation) {
       deferredSessionInvalidation = undefined;
+      stopWatchingOtherTabPasswordChange?.();
     }
     if (sessionInvalidationDeferralCount !== 0 || !deferredSessionInvalidation) return;
 
     const pending = deferredSessionInvalidation;
     deferredSessionInvalidation = undefined;
-    if (isCurrentInvalidationOwner(pending)) triggerSessionInvalidationSignOut();
+    if (isCurrentInvalidationOwner(pending)) triggerSessionInvalidationSignOut(pending);
   };
 }
 
-// Another tab's password change deletes the shared session's credential before
-// that tab can sign out with its reauthentication redirect; signing out here
-// first would broadcast a bare sign-out to it.
 function getOtherTabPasswordChangeDelay(): number {
   try {
-    return getPendingPasswordChangeDelay(getBrowserLocalStorage(), Date.now());
+    return getPendingPasswordChangeDelay(typeof window === "undefined" ? undefined : window.localStorage, Date.now());
   } catch (error) {
     console.error("Failed to read a pending password change from other tabs:", error);
     return 0;
@@ -931,7 +943,7 @@ function watchOtherTabPasswordChange(browserWindow: Window, delay: number): void
     if (!deferredSessionInvalidation) return;
     const pending = deferredSessionInvalidation;
     deferredSessionInvalidation = undefined;
-    if (isCurrentInvalidationOwner(pending)) triggerSessionInvalidationSignOut();
+    if (isCurrentInvalidationOwner(pending)) triggerSessionInvalidationSignOut(pending);
   };
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key.startsWith(PENDING_PASSWORD_CHANGE_KEY)) resume();
@@ -946,7 +958,7 @@ function watchOtherTabPasswordChange(browserWindow: Window, delay: number): void
 }
 
 function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): boolean {
-  if (!isCurrentInvalidationOwner(owner)) return false;
+  if (sessionInvalidationSignOutSuppressed || !isCurrentInvalidationOwner(owner)) return false;
   if (sessionInvalidationDeferralCount > 0) {
     deferredSessionInvalidation = owner;
     return true;
@@ -958,7 +970,11 @@ function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): 
     return true;
   }
   if (sessionInvalidationInFlight) return true;
-  sessionInvalidationInFlight = true;
+  const signOutOwner = Symbol("session invalidation sign-out");
+  sessionInvalidationInFlight = signOutOwner;
+  const releaseSignOut = () => {
+    if (sessionInvalidationInFlight === signOutOwner) sessionInvalidationInFlight = null;
+  };
   let callbackUrl = "/login";
   let passwordChangeLogoutTarget: string | undefined;
   const browserWindow = typeof window !== "undefined" ? window : undefined;
@@ -970,7 +986,7 @@ function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): 
   if (!browserWindow || !passwordChangeLogoutTarget) {
     signOut({ callbackUrl }).catch(error => {
       console.error("Failed to sign out after session invalidation:", error);
-      sessionInvalidationInFlight = false;
+      releaseSignOut();
     });
     return true;
   }
@@ -983,20 +999,36 @@ function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): 
     );
     if (!signOutTarget) {
       console.error("Session invalidation sign-out did not confirm the password-change redirect");
-      sessionInvalidationInFlight = false;
+      releaseSignOut();
       return;
     }
-
-    sessionInvalidationInFlight = false;
+    releaseSignOut();
   }).catch(error => {
     console.error("Failed to complete password reauthentication sign-out:", error);
-    sessionInvalidationInFlight = false;
+    releaseSignOut();
   });
   return true;
 }
 
-export function signOutInvalidSession(): void {
-  triggerSessionInvalidationSignOut();
+export function captureSessionInvalidationSignOut(): () => boolean {
+  const owner = currentInvalidationOwner();
+  return () => triggerSessionInvalidationSignOut(owner);
+}
+
+function notifyConnectionUnavailable(toast: ToastFn): string {
+  const message = "The active connection could not be verified. Select a connection to retry.";
+  toast({ title: "Connection unavailable", description: message, variant: "destructive" });
+  return message;
+}
+
+export function captureConnectionWork(toast: ToastFn): (() => boolean) | null {
+  const ownsDispatch = connectionDispatchGate.capture();
+  if (!ownsDispatch) {
+    notifyConnectionUnavailable(toast);
+    return null;
+  }
+  const owner = currentInvalidationOwner();
+  return () => ownsDispatch() && isCurrentInvalidationOwner(owner);
 }
 
 // Active connection ID — injected into every outgoing request as X-Connection-Id.
@@ -1063,7 +1095,13 @@ export async function securedFetch(
   // "no connection", so a poll that captured null at start can't be silently
   // re-pinned to whatever connection later becomes active.
   connectionId?: string | null,
+  purpose?: "connection-recovery" | "password-change",
 ): Promise<Response> {
+  const ownsDispatch = purpose === "connection-recovery" ? undefined : connectionDispatchGate.capture();
+  if (ownsDispatch === null) {
+    const message = notifyConnectionUnavailable(toast);
+    return Response.json({ message }, { status: 409 });
+  }
   // Callers that set X-Connection-Id explicitly take priority over the global.
   const effectiveInit = { ...init };
   const existingHeaders = new Headers(effectiveInit.headers);
@@ -1079,6 +1117,9 @@ export async function securedFetch(
   effectiveInit.headers = existingHeaders;
 
   const response = await fetch(normalizeApiUrl(input), effectiveInit);
+  if (ownsDispatch && !ownsDispatch()) {
+    return purpose === "password-change" ? response : Response.json({ message: "Connection changed while the request was in flight." }, { status: 409 });
+  }
   const { status } = response;
 
   // Sign out only on an explicit X-Session-Invalid signal, not on all 401s.
@@ -1089,6 +1130,9 @@ export async function securedFetch(
 
   if (status >= 300) {
     const message = extractResponseErrorMessage(await response.clone().text());
+    if (ownsDispatch && !ownsDispatch()) {
+      return purpose === "password-change" ? response : Response.json({ message: "Connection changed while the request was in flight." }, { status: 409 });
+    }
 
     const friendly = toUserFriendlyMessage(message, status);
     toast({
@@ -1155,6 +1199,11 @@ export function uploadFileWithProgress(
       resolve({ ok: false, status: 0, body: "" });
       return;
     }
+    const ownsWork = captureConnectionWork(toast);
+    if (!ownsWork) {
+      resolve({ ok: false, status: 409, body: "The active connection could not be verified." });
+      return;
+    }
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", normalizeApiUrl(input));
@@ -1166,16 +1215,22 @@ export function uploadFileWithProgress(
 
     const onAbort = () => xhr.abort();
     const cleanupSignal = () => signal?.removeEventListener("abort", onAbort);
+    const rejectStale = () => {
+      if (ownsWork()) return false;
+      resolve({ ok: false, status: 409, body: "Connection changed while the upload was in flight." });
+      return true;
+    };
     signal?.addEventListener("abort", onAbort);
 
     xhr.upload.onprogress = (event) => {
-      if (onProgress && event.lengthComputable) {
+      if (ownsWork() && onProgress && event.lengthComputable) {
         onProgress(Math.round((event.loaded / event.total) * 100));
       }
     };
 
     xhr.onload = () => {
       cleanupSignal();
+      if (rejectStale()) return;
       const { status, responseText: body } = xhr;
 
       if (status === 401 && xhr.getResponseHeader("X-Session-Invalid") === "1") {
@@ -1207,6 +1262,7 @@ export function uploadFileWithProgress(
 
     xhr.onerror = () => {
       cleanupSignal();
+      if (rejectStale()) return;
       toast({
         title: "Error",
         description: "Network error while uploading the file. Please try again.",
@@ -1225,6 +1281,7 @@ export function uploadFileWithProgress(
 
     xhr.ontimeout = () => {
       cleanupSignal();
+      if (rejectStale()) return;
       toast({
         title: "Error",
         description: "Upload timed out. Please try again.",

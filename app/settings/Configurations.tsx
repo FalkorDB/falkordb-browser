@@ -1,9 +1,7 @@
-/* eslint-disable react-hooks/exhaustive-deps */
-
 "use client";
 
 import { useEffect, useState, useContext } from "react";
-import { prepareArg, securedFetch, Row } from "@/lib/utils";
+import { captureConnectionWork, prepareArg, securedFetch, Row } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import TableComponent from "../components/TableComponent";
 import ToastButton from "../components/ToastButton";
@@ -142,7 +140,7 @@ export default function Configurations() {
     const [configs, setConfigs] = useState<Config[]>([]);
     const { toast } = useToast();
     const { setIndicator } = useContext(IndicatorContext);
-    const { activeConnectionId } = useContext(ConnectionContext);
+    const { activeConnectionId, switchPending } = useContext(ConnectionContext);
 
     const handleSetConfig = async (name: string, value: string, isUndo: boolean) => {
         if (!value) {
@@ -200,40 +198,45 @@ export default function Configurations() {
         return true;
     };
 
-    const fetchConfigs = async () => {
-        // Use plain fetch with no X-Connection-Id header.
-        // The server uses session.activeConnectionId from the JWT as the
-        // authoritative connection (set by every handleSelect call), so
-        // this is always correct regardless of client-side global state.
-        const result = await fetch("/api/graph/config", { method: "GET" });
-        if (!result.ok) {
-            const body = await result.text().catch(() => "");
-            let message = "Failed to load DB configurations";
-            try { message = JSON.parse(body).message || message; } catch { /* ignore */ }
-            toast({ title: "Error", description: message, variant: "destructive" });
-            return;
-        }
-
-        const { configs: configurations } = await result.json();
-
-        const newConfigs: Config[] = configurations.map((config: [string, string | number]) => {
-            const [name, value] = config;
-            return {
-                name,
-                description: Configs.get(name)?.description ?? "",
-                value: name === "CMD_INFO" ? (value === 0 ? "no" : "yes") : value
-            };
-        });
-
-        setConfigs(newConfigs);
-    };
-
     useEffect(() => {
-        // Fire on mount and whenever the active connection changes.
-        // No guard needed: the server always resolves the correct connection
-        // via session.activeConnectionId from the JWT.
-        fetchConfigs();
-    }, [activeConnectionId]);
+        setConfigs([]);
+        if (switchPending) return;
+        const ownsWork = captureConnectionWork(toast);
+        if (!ownsWork) return;
+        let cancelled = false;
+        const isCurrent = () => !cancelled && ownsWork();
+        (async () => {
+            try {
+                const headers = activeConnectionId ? { "X-Connection-Id": activeConnectionId } : undefined;
+                const result = await fetch("/api/graph/config", { method: "GET", headers });
+                if (!isCurrent()) return;
+                if (!result.ok) {
+                    const body = await result.text();
+                    if (!isCurrent()) return;
+                    let message = "Failed to load DB configurations";
+                    try { message = JSON.parse(body).message || message; } catch { /* response is not JSON */ }
+                    toast({ title: "Error", description: message, variant: "destructive" });
+                    return;
+                }
+                const { configs: configurations } = await result.json();
+                if (!isCurrent()) return;
+                const newConfigs: Config[] = configurations.map((config: [string, string | number]) => {
+                    const [name, value] = config;
+                    return {
+                        name,
+                        description: Configs.get(name)?.description ?? "",
+                        value: name === "CMD_INFO" ? (value === 0 ? "no" : "yes") : value
+                    };
+                });
+                setConfigs(newConfigs);
+            } catch (error) {
+                if (!isCurrent()) return;
+                console.error("Failed to load DB configurations:", error);
+                toast({ title: "Error", description: "Failed to load DB configurations", variant: "destructive" });
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [activeConnectionId, switchPending, toast]);
 
     const rows: Row[] = configs.map(({ name, description, value }) => ({
         name,

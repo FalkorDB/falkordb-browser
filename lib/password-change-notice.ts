@@ -1,6 +1,9 @@
 import type { AclSaveStatus } from "../app/api/user/model.ts";
 
+export type PasswordChangeNotice = AclSaveStatus | "password-unknown";
+
 export const PASSWORD_CHANGE_NOTICE_KEY = "passwordChangeNotice";
+export const PASSWORD_CHANGE_LOGOUT_TARGET_KEY = "passwordChangeLogoutTarget";
 
 let passwordChangeLogoutTarget: string | undefined;
 
@@ -27,35 +30,58 @@ export function getPasswordChangePersistenceWarning(status: AclSaveStatus): stri
             return "";
         case "failed":
             return "FalkorDB reported that ACL SAVE failed. Check the server logs and save the ACL configuration again.";
-        default:
+        case "unknown":
             return "FalkorDB could not confirm whether the ACL changes were saved to disk; they may already be saved.";
     }
 }
 
-export function writePasswordChangeNotice(storage: Pick<Storage, "setItem">, status: AclSaveStatus): void {
-    if (status !== "saved" && status !== "failed" && status !== "unknown") {
-        console.error("Invalid password-change notice; treating the ACL save outcome as unknown.");
-        status = "unknown";
-    }
+export function writePasswordChangeNotice(storage: Pick<Storage, "setItem">, status: PasswordChangeNotice): void {
     storage.setItem(PASSWORD_CHANGE_NOTICE_KEY, status);
 }
 
-export function consumePasswordChangeNotice(storage: Pick<Storage, "getItem" | "removeItem">): AclSaveStatus | undefined {
-    const status = storage.getItem(PASSWORD_CHANGE_NOTICE_KEY);
-    storage.removeItem(PASSWORD_CHANGE_NOTICE_KEY);
-
+function parseNotice(status: string | null | undefined): PasswordChangeNotice | undefined {
     switch (status) {
         case "saved":
         case "failed":
         case "unknown":
+        case "password-unknown":
             return status;
         default:
             return undefined;
     }
 }
 
+export function consumePasswordChangeNotice(storage: Pick<Storage, "getItem" | "removeItem">): PasswordChangeNotice | undefined {
+    const status = storage.getItem(PASSWORD_CHANGE_NOTICE_KEY);
+    storage.removeItem(PASSWORD_CHANGE_NOTICE_KEY);
+    return parseNotice(status);
+}
+
+function readNoticeCookie(document: Pick<Document, "cookie">): string | undefined {
+    const prefix = `${PASSWORD_CHANGE_NOTICE_KEY}=`;
+    return document.cookie.split("; ").find(cookie => cookie.startsWith(prefix))?.slice(prefix.length);
+}
+
+export function writePasswordChangeNoticeCookie(document: Pick<Document, "cookie">, status: PasswordChangeNotice): void {
+    document.cookie = `${PASSWORD_CHANGE_NOTICE_KEY}=${status}; Path=/; Max-Age=300; SameSite=Strict`;
+    if (readNoticeCookie(document) !== status) throw new Error("Unable to preserve password-change notice cookie");
+}
+
+export function consumePasswordChangeNoticeCookie(document: Pick<Document, "cookie">): PasswordChangeNotice | undefined {
+    const status = readNoticeCookie(document);
+    document.cookie = `${PASSWORD_CHANGE_NOTICE_KEY}=; Path=/; Max-Age=0; SameSite=Strict`;
+    return parseNotice(status);
+}
+
 export function writePasswordChangeLogoutTarget(target: string): void {
     passwordChangeLogoutTarget = target;
+    if (typeof window !== "undefined") {
+        try {
+            window.sessionStorage.removeItem(PASSWORD_CHANGE_LOGOUT_TARGET_KEY);
+        } catch (error) {
+            console.error("Failed to remove legacy password-change logout target:", error);
+        }
+    }
 }
 
 export function getPasswordChangeLogoutTarget(origin: string): string | undefined {

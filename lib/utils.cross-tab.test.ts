@@ -7,7 +7,7 @@ import {
   PENDING_PASSWORD_CHANGE_KEY,
   PENDING_PASSWORD_CHANGE_TTL_MS,
 } from "./pending-password-change.ts";
-import { deferSessionInvalidationSignOut, securedFetch, setActiveConnectionIdGlobal, signOutInvalidSession, supersedeUnpinnedSessionInvalidations } from "./utils.ts";
+import { captureSessionInvalidationSignOut, deferSessionInvalidationSignOut, securedFetch, setActiveConnectionIdGlobal, supersedeUnpinnedSessionInvalidations } from "./utils.ts";
 
 // Its own file so its own process starts with this module's sign-out state
 // clean; lib/utils.test.ts ends with a navigating sign-out that stays in flight.
@@ -116,7 +116,7 @@ describe("session invalidation sign-out across tabs", () => {
     const tab = installCrossTabWindow(storage);
     const counter = installInvalidSessionFetch();
     markPendingPasswordChange(window.localStorage, "other-tab", Date.now());
-    signOutInvalidSession();
+    captureSessionInvalidationSignOut()();
     await settle();
     assert.equal(counter.signOutAttempts, 0);
     clearPendingPasswordChange(window.localStorage, "other-tab");
@@ -133,14 +133,12 @@ describe("session invalidation sign-out across tabs", () => {
     const counter = installInvalidSessionFetch();
     markPendingPasswordChange(window.localStorage, "first", Date.now());
     markPendingPasswordChange(window.localStorage, "second", Date.now());
-
     await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
     clearPendingPasswordChange(window.localStorage, "first");
     tab.dispatchStorage(`${PENDING_PASSWORD_CHANGE_KEY}first`);
     await settle();
     assert.equal(counter.signOutAttempts, 0);
     assert.equal(tab.listenerCount(), 1);
-
     clearPendingPasswordChange(window.localStorage, "second");
     tab.dispatchStorage(`${PENDING_PASSWORD_CHANGE_KEY}second`);
     await settle(() => counter.signOutAttempts > 0);
@@ -190,7 +188,6 @@ describe("session invalidation sign-out across tabs", () => {
     const tab = installCrossTabWindow(storage);
     const counter = installInvalidSessionFetch();
     markPendingPasswordChange(window.localStorage, "other-tab", Date.now());
-
     await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
     const release = deferSessionInvalidationSignOut();
     clearPendingPasswordChange(window.localStorage, "other-tab");
@@ -198,7 +195,6 @@ describe("session invalidation sign-out across tabs", () => {
     await settle();
     assert.equal(counter.signOutAttempts, 0);
     assert.equal(tab.listenerCount(), 0);
-
     release();
     await settle(() => counter.signOutAttempts > 0);
     assert.equal(counter.signOutAttempts, 1);
@@ -226,22 +222,37 @@ describe("session invalidation sign-out across tabs", () => {
     }
   });
 
-  it("does not sign out a new connection when an old request fails after a switch", async (t) => {
+  it("marks this tab's password change for other tabs until it is released", (t) => {
+    controlClockAndMarkerIds(t);
+    const storage = new Map<string, string>();
+    installCrossTabWindow(storage);
+
+    const first = deferSessionInvalidationSignOut();
+    const second = deferSessionInvalidationSignOut();
+    assert.equal([...storage.keys()].filter(key => key.startsWith(PENDING_PASSWORD_CHANGE_KEY)).length, 2);
+    first(true);
+    assert.equal([...storage.keys()].filter(key => key.startsWith(PENDING_PASSWORD_CHANGE_KEY)).length, 1);
+    second(true);
+    assert.equal([...storage.keys()].filter(key => key.startsWith(PENDING_PASSWORD_CHANGE_KEY)).length, 0);
+  });
+
+  it("does not sign out a replacement connection for a stale invalidation", async (t) => {
     controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     installCrossTabWindow(new Map<string, string>());
     const counter = installInvalidSessionFetch();
-    const fetchForSignOut = globalThis.fetch;
-    let finishRequest!: (response: Response) => void;
-    const response = new Promise<Response>(resolve => { finishRequest = resolve; });
+    const signOutFetch = globalThis.fetch;
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
     globalThis.fetch = (input, init) => String(input).endsWith("/api/status")
-      ? response
-      : fetchForSignOut(input, init);
-    setActiveConnectionIdGlobal("connection-a");
+      ? pending
+      : signOutFetch(input, init);
+
     try {
+      setActiveConnectionIdGlobal("connection-a");
       const request = securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
       setActiveConnectionIdGlobal("connection-b");
-      finishRequest(new Response("", { status: 401, headers: { "X-Session-Invalid": "1" } }));
+      finish(new Response(null, { status: 401, headers: { "X-Session-Invalid": "1" } }));
       assert.equal((await request).status, 401);
       await settle();
       assert.equal(counter.signOutAttempts, 0);
@@ -250,25 +261,26 @@ describe("session invalidation sign-out across tabs", () => {
     }
   });
 
-  it("does not sign out for an unpinned request superseded during discovery", async (t) => {
+  it("rejects an unpinned invalidation after its session is superseded", async (t) => {
     controlClockAndMarkerIds(t);
     t.mock.method(console, "error", () => {});
     installCrossTabWindow(new Map<string, string>());
     const counter = installInvalidSessionFetch();
-    const fetchForSignOut = globalThis.fetch;
-    let finishRequest!: (response: Response) => void;
-    const response = new Promise<Response>(resolve => { finishRequest = resolve; });
+    const signOutFetch = globalThis.fetch;
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
     globalThis.fetch = (input, init) => String(input).endsWith("/api/status")
-      ? response
-      : fetchForSignOut(input, init);
+      ? pending
+      : signOutFetch(input, init);
+
     setActiveConnectionIdGlobal(null);
     const indicators: string[] = [];
     try {
       const request = securedFetch("/api/status", { method: "GET" }, noopToast, indicator => indicators.push(indicator));
       supersedeUnpinnedSessionInvalidations();
       setActiveConnectionIdGlobal("replacement-connection");
-      finishRequest(new Response("", { status: 401, headers: { "X-Session-Invalid": "1" } }));
-      assert.equal((await request).status, 401);
+      finish(new Response(null, { status: 401, headers: { "X-Session-Invalid": "1" } }));
+      await request;
       await settle();
       assert.equal(counter.signOutAttempts, 0);
       assert.deepEqual(indicators, []);
@@ -298,18 +310,25 @@ describe("session invalidation sign-out across tabs", () => {
     }
   });
 
-  it("marks this tab's password change for other tabs until it is released", (t) => {
+  it("only signs out when a captured invalidation still owns its connection", async (t) => {
     controlClockAndMarkerIds(t);
-    const storage = new Map<string, string>();
-    installCrossTabWindow(storage);
-
-    const first = deferSessionInvalidationSignOut();
-    const second = deferSessionInvalidationSignOut();
-    assert.equal(storage.size, 2);
-    first(true);
-    assert.equal(storage.size, 1);
-    second(true);
-    assert.equal(storage.size, 0);
+    t.mock.method(console, "error", () => {});
+    installCrossTabWindow(new Map<string, string>());
+    const counter = installInvalidSessionFetch();
+    try {
+      setActiveConnectionIdGlobal("connection-a");
+      const staleSignOut = captureSessionInvalidationSignOut();
+      setActiveConnectionIdGlobal("connection-b");
+      assert.equal(staleSignOut(), false);
+      setActiveConnectionIdGlobal("connection-a");
+      assert.equal(staleSignOut(), false);
+      const currentSignOut = captureSessionInvalidationSignOut();
+      assert.equal(currentSignOut(), true);
+      await settle(() => counter.signOutAttempts > 0);
+      assert.equal(counter.signOutAttempts, 1);
+    } finally {
+      setActiveConnectionIdGlobal(null);
+    }
   });
 
   it("signs out immediately when local storage is unavailable or blocked", async (t) => {

@@ -69,6 +69,10 @@ export default class ConnectionManagerComponent extends BasePage {
         return ConnectionManagerComponent.activeMarkerIn(this.connectionForUser(username));
     }
 
+    activeMarkerForId(id: string): Locator {
+        return ConnectionManagerComponent.activeMarkerIn(this.page.getByTestId(`connection-item-${id}`));
+    }
+
     // Tells connections of the same user apart by the server port in their label.
     connectionOnPort(port: number): Locator {
         return this.connectionItems.filter({ hasText: new RegExp(`@[^:]+:${port}(?!\\d)`) });
@@ -80,6 +84,10 @@ export default class ConnectionManagerComponent extends BasePage {
 
     errorToast(text: string): Locator {
         return this.page.getByTestId("toast-destructive").filter({ hasText: text });
+    }
+
+    async retryConnectionVerification(): Promise<void> {
+        await this.page.getByRole("menuitem", { name: "Retry connection verification" }).click();
     }
 
     async openDropdown(): Promise<void> {

@@ -690,6 +690,7 @@ test("JWT callback switches endpoint metadata only for an owned usable connectio
 
     assert.equal(updated?.activeConnectionId, "connection-2");
     assert.equal(updated?.host, "next.example");
+    assert.equal(updated?.connectionUpdateAccepted, true);
     assert.equal(updated?.ca, undefined);
     assert.equal(updated?.key, undefined);
     assert.equal(updated?.connections, undefined);
@@ -717,6 +718,7 @@ test("JWT callback preserves the current binding when a requested connection is 
 
     assert.equal(updated?.activeConnectionId, "connection-1");
     assert.equal(updated?.host, "old.example");
+    assert.equal(updated?.connectionUpdateAccepted, false);
 });
 
 test("JWT callback preserves the complete connection binding when Token DB lookup fails", async (t) => {
@@ -743,7 +745,45 @@ test("JWT callback preserves the complete connection binding when Token DB looku
         session: { activeConnectionId: "connection-2" },
     } as never);
 
-    assert.deepEqual(updated, previousBinding);
+    assert.deepEqual(updated, { ...previousBinding, connectionUpdateAccepted: false });
+});
+
+test("JWT update acknowledgement is fresh, including for the current connection", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const current = reset();
+    const jwt = authOptions.callbacks?.jwt;
+    assert.ok(jwt);
+    current.fetchError = new Error("storage unavailable");
+    const token = {
+        id: "session-1", bv: 2, activeConnectionId: "connection-1",
+        host: "db.example", connectionUpdateAccepted: true,
+    };
+    const rejected = await jwt({
+        token, trigger: "update", session: { activeConnectionId: "connection-1" },
+    } as never);
+    assert.equal(rejected?.activeConnectionId, "connection-1");
+    assert.equal(rejected?.connectionUpdateAccepted, false);
+
+    const ordinaryRead = await jwt({ token: { ...token, connectionUpdateAccepted: true } } as never);
+    assert.equal(ordinaryRead?.connectionUpdateAccepted, undefined);
+});
+
+test("session callback exposes only a boolean connection update acknowledgement", async () => {
+    const sessionCallback = authOptions.callbacks?.session;
+    assert.ok(sessionCallback);
+    for (const accepted of [true, false] as const) {
+        const session = await sessionCallback({
+            session: { user: {} },
+            token: { id: "session-1", activeConnectionId: "connection-1", connectionUpdateAccepted: accepted },
+        } as never);
+        assert.ok("connectionUpdateAccepted" in session);
+        assert.equal(session.connectionUpdateAccepted, accepted);
+    }
+    const session = await sessionCallback({
+        session: { user: {} },
+        token: { id: "session-1", activeConnectionId: "connection-1", connectionUpdateAccepted: "true" },
+    } as never);
+    assert.equal("connectionUpdateAccepted" in session, false);
 });
 
 test("JWT callback adopts the first legacy connection when there is no active ID", async () => {

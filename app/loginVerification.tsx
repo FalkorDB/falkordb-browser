@@ -19,11 +19,9 @@ export default function LoginVerification({ children }: { children: React.ReactN
 
         if (status === "unauthenticated") {
             const target = getPasswordChangeLogoutTarget(window.location.origin);
-            if (target) {
-                if (url !== "/login") {
-                    router.push("/login?signedOut=true");
-                    return;
-                }
+            if (target && url !== "/login") {
+                router.push("/login?signedOut=true");
+                return;
             }
         }
 

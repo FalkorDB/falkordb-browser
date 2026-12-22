@@ -3,12 +3,12 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, signOutInvalidSession, supersedeUnpinnedSessionInvalidations, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { captureConnectionWork, captureSessionInvalidationSignOut, fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, resetSessionInvalidationAfterLogout, securedFetch, supersedeUnpinnedSessionInvalidations, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { classifyConnectionPin, connectionDispatchGate, selectDiscoveryConnection } from "@/lib/active-connection";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
-import switchSessionConnection from "@/lib/connection-switch";
-import { classifyConnectionPin } from "@/lib/active-connection";
+import switchSessionConnection, { createConnectionSwitchGate } from "@/lib/connection-switch";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -354,7 +354,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const updateSessionRef = useRef(updateSession);
   useEffect(() => { updateSessionRef.current = updateSession; }, [updateSession]);
   const sessionConnectionIdRef = useRef(sessionData?.activeConnectionId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     sessionConnectionIdRef.current = sessionData?.activeConnectionId;
   }, [sessionData?.activeConnectionId]);
 
@@ -669,6 +669,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [chatOpen, setChatOpen] = useState(false);
   const [customizingLabel, setCustomizingLabel] = useState<CustomizingRef | null>(null);
   const sessionSyncedRef = useRef(false);
+  const observedSessionConnectionRef = useRef<string | null | undefined>(undefined);
+  const discoveryPinPendingRef = useRef<string | null>(null);
+  const discoveryRecoveryRef = useRef<{ id: string | null; owner: symbol; epoch: number; supersededPin: string | null } | null>(null);
+  const confirmedDiscoveryRef = useRef<{ id: string; epoch: number; owner: symbol } | null>(null);
+  const [discoveryFailed, setDiscoveryFailed] = useState(false);
+  const [discoveryRetryVersion, setDiscoveryRetryVersion] = useState(0);
   const prevActiveConnectionIdRef = useRef<string | null>(null);
   const sameConnectionBootstrapRef = useRef<{ id: string; epoch: number } | null>(null);
 
@@ -684,12 +690,35 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // Connection-switch gate. `pendingSwitches` counts in-flight switches (graph ops
   // are rejected while > 0); `switchTicket` is monotonic so a completing switch
   // can tell whether it is still the latest (out-of-order completions are ignored).
-  const pendingSwitchesRef = useRef(0);
-  const switchOriginRef = useRef<string | null | undefined>(undefined);
-  const switchTicketRef = useRef(0);
+  const [connectionSwitchGate] = useState(() => createConnectionSwitchGate(connectionDispatchGate));
+  const confirmedSwitchRef = useRef<{ ticket: number; id: string; epoch: number } | null>(null);
+  const failedSwitchOriginRef = useRef<string | null>(null);
+  const [switchConfirmationVersion, setSwitchConfirmationVersion] = useState(0);
   // Rendered mirror of `pendingSwitchesRef`, for effects that must hold off
   // until a switch settles. The ref alone cannot wake them.
   const [switchPending, setSwitchPending] = useState(false);
+
+  const retryConnectionDiscovery = useCallback(() => {
+    const recovery = discoveryRecoveryRef.current;
+    if (!recovery) return;
+    if (discoveryPinPendingRef.current || connectionSwitchGate.pending > 0) {
+      toast({ title: "Connection unavailable", description: "Wait for the previous connection update to finish before retrying.", variant: "destructive" });
+      return;
+    }
+    connectionSwitchGate.invalidate();
+    recovery.id = sessionConnectionIdRef.current ?? null;
+    recovery.epoch = getConnectionEpoch();
+    recovery.supersededPin = null;
+    setDiscoveryFailed(false);
+    setDiscoveryRetryVersion(version => version + 1);
+  }, [connectionSwitchGate, toast]);
+
+  useEffect(() => () => {
+    const recovery = discoveryRecoveryRef.current;
+    if (recovery) connectionDispatchGate.release(recovery.owner);
+    discoveryRecoveryRef.current = null;
+    confirmedDiscoveryRef.current = null;
+  }, []);
 
   const bumpContextGen = useCallback(() => {
     contextGenRef.current += 1;
@@ -706,22 +735,42 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // end (on success via the reset effect, on failure/supersession by the caller),
   // so the counter can never get stuck above 0.
   const beginConnectionSwitch = useCallback(() => {
-    if (pendingSwitchesRef.current === 0) switchOriginRef.current = getActiveConnectionIdGlobal();
-    pendingSwitchesRef.current += 1;
-    switchTicketRef.current += 1;
+    const ticket = connectionSwitchGate.begin();
+    confirmedSwitchRef.current = null;
     setSwitchPending(true);
     bumpContextGen();
-    return switchTicketRef.current;
-  }, [bumpContextGen]);
+    return ticket;
+  }, [bumpContextGen, connectionSwitchGate]);
 
-  const endConnectionSwitch = useCallback(() => {
-    pendingSwitchesRef.current = Math.max(0, pendingSwitchesRef.current - 1);
-    setSwitchPending(pendingSwitchesRef.current > 0);
-  }, []);
+  const endConnectionSwitch = useCallback((ticket: number) => {
+    connectionSwitchGate.finish(ticket);
+  }, [connectionSwitchGate]);
+
+  const confirmConnectionSwitch = useCallback((ticket: number, id: string) => {
+    if (discoveryRecoveryRef.current || !connectionSwitchGate.isLatest(ticket) || getActiveConnectionIdGlobal() !== id) return false;
+    if (!connectionSwitchGate.confirm(ticket)) return false;
+    confirmedSwitchRef.current = { ticket, id, epoch: getConnectionEpoch() };
+    setActiveConnectionId(id);
+    setSwitchConfirmationVersion(version => version + 1);
+    return true;
+  }, [connectionSwitchGate]);
+
+  const failConnectionSwitch = useCallback((ticket: number) => {
+    if (connectionSwitchGate.isLatest(ticket)) {
+      confirmedSwitchRef.current = null;
+      failedSwitchOriginRef.current ??= prevActiveConnectionIdRef.current;
+      setActiveConnectionIdGlobal(null);
+      setActiveConnectionId(null);
+      supersedeUnpinnedSessionInvalidations();
+      supersedeGraphLists();
+      bumpContextGen();
+    }
+    endConnectionSwitch(ticket);
+  }, [bumpContextGen, connectionSwitchGate, endConnectionSwitch]);
 
   // True if `ticket` is still the most recently started switch (so a stale,
   // out-of-order completion doesn't publish an older connection as active).
-  const isLatestSwitch = useCallback((ticket: number) => switchTicketRef.current === ticket, []);
+  const isLatestSwitch = useCallback((ticket: number) => connectionSwitchGate.isLatest(ticket), [connectionSwitchGate]);
 
   const replayTutorial = useCallback(() => {
     if (isReadOnlyRef.current) {
@@ -959,6 +1008,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const owner = aiFixOwnerRef.current;
     const connId = getActiveConnectionIdGlobal();
     const epoch = getConnectionEpoch();
+    const signOutInvalidSession = captureSessionInvalidationSignOut();
     const isCurrent = () => !controller.signal.aborted
       && aiFixOwnerRef.current === owner
       && getActiveConnectionIdGlobal() === connId
@@ -985,10 +1035,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       });
       if (!isCurrent()) return;
       if (res.status === 401 && res.headers.get("X-Session-Invalid") === "1") {
-        if (!isCurrent()) return;
-        signOutInvalidSession();
-        if (!isCurrent()) return;
-        setIndicator("offline");
+        if (signOutInvalidSession()) setIndicator("offline");
         setAiFixResult({ status: "idle" });
         return;
       }
@@ -1328,13 +1375,18 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     setAdditionalConnections,
     activeConnectionId,
     setActiveConnectionId,
+    discoveryFailed,
+    discoveryRecovering: discoveryRecoveryRef.current !== null,
+    retryConnectionDiscovery,
     prefixConnectionId,
     updateSession,
     beginConnectionSwitch,
     endConnectionSwitch,
+    confirmConnectionSwitch,
+    failConnectionSwitch,
     switchPending,
     isLatestSwitch,
-  }), [connectionType, connectionInfo, dbVersion, isReadOnly, supportsOffload, offloadedGraphs, refreshOffloadedGraphs, pruneOffloadedGraphs, renameOffloadedGraph, supersedeGraphRefreshes, usesLdap, additionalConnections, activeConnectionId, prefixConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, switchPending, isLatestSwitch]);
+  }), [connectionType, connectionInfo, dbVersion, isReadOnly, supportsOffload, offloadedGraphs, refreshOffloadedGraphs, pruneOffloadedGraphs, renameOffloadedGraph, supersedeGraphRefreshes, usesLdap, additionalConnections, activeConnectionId, discoveryFailed, retryConnectionDiscovery, prefixConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, switchPending, isLatestSwitch]);
 
   const udfContext = useMemo(() => ({
     udfList,
@@ -1358,7 +1410,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // Don't start a count while a connection switch is mid-flight — the global id
     // and React state may disagree, so this could query (and auto-create) the
     // old graph on the new connection.
-    if (pendingSwitchesRef.current > 0) return;
+    if (connectionDispatchGate.blocked) return;
 
     // Capture the connection this request targets. Prefer the caller's captured
     // epoch (the epoch when its poll/action began) so a switch between that start
@@ -1485,7 +1537,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     // Reject while a connection switch is mid-flight — its global id and React
     // state may still disagree, so starting here could hit the wrong DB.
-    if (pendingSwitchesRef.current > 0) return;
+    if (connectionDispatchGate.blocked) return;
 
     // Only a tab rebuild runs silently; anything else is the user's own run, so
     // a share link's tab no longer waits for one — if it ran on that tab's graph.
@@ -2055,24 +2107,20 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // via `switchPending` and syncs whichever id won.
 
   useEffect(() => {
-    if (pendingSwitchesRef.current > 0) return;
+    if (connectionDispatchGate.blocked) return;
     const bootstrap = sameConnectionBootstrapRef.current;
     // A previous null-state commit can flush after discovery has pinned the
     // session's connection but before React commits that id.
     if (activeConnectionId === null && bootstrap?.id === getActiveConnectionIdGlobal()
       && bootstrap.epoch === getConnectionEpoch()) return;
     setActiveConnectionIdGlobal(activeConnectionId);
-    if (switchOriginRef.current === undefined) return;
-    const rolledBack = switchOriginRef.current === activeConnectionId;
-    switchOriginRef.current = undefined;
-    if (rolledBack && activeConnectionId) renewMountedCanvasSessions(getConnectionEpoch());
   });
 
   // Keep "Did you mean…?" function suggestions aware of the loaded UDFs.
   useEffect(() => { setFunctionCandidates(udfFunctionNames(udfList)); }, [udfList]);
 
   useEffect(() => {
-    if (status !== "authenticated") return undefined;
+    if (status !== "authenticated" || switchPending || connectionDispatchGate.blocked) return undefined;
     // On first load `activeConnectionId` is still null and the JWT is the only
     // source of truth. After a connection switch it changes *before* the JWT is
     // synced, so pin the requests to the connection this run is for — otherwise
@@ -2149,10 +2197,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // Stop a response for the previous connection (or a signed-out session) from
     // landing on the current one.
     return () => { cancelled = true; };
-  }, [status, activeConnectionId, invalidateStubProbes]);
+  }, [status, activeConnectionId, switchPending, invalidateStubProbes]);
 
   useEffect(() => {
-    if (status !== "authenticated" || !supportsOffload) {
+    if (status !== "authenticated" || switchPending || connectionDispatchGate.blocked || !supportsOffload) {
       // A probe sent while this connection still looked capable can outlive the
       // answer that says it is not, so discard it rather than let it repopulate
       // stubs for a connection that cannot have any.
@@ -2162,12 +2210,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     }
 
     refreshOffloadedGraphs();
-  }, [status, activeConnectionId, supportsOffload, refreshOffloadedGraphs, invalidateStubProbes]);
+  }, [status, activeConnectionId, switchPending, supportsOffload, refreshOffloadedGraphs, invalidateStubProbes]);
   useEffect(() => {
     if (status !== "authenticated") {
       setConnectionType("Standalone");
       return;
     }
+    if (switchPending || connectionDispatchGate.blocked) return;
 
     let stale = false;
     (async () => {
@@ -2194,13 +2243,14 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       }
     })();
     return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
+  }, [status, toast, activeConnectionId, switchPending]);
 
   useEffect(() => {
     if (status !== "authenticated") {
       setConnectionInfo({});
       return;
     }
+    if (switchPending || connectionDispatchGate.blocked) return;
 
     let stale = false;
     (async () => {
@@ -2220,14 +2270,26 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       }
     })();
     return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
+  }, [status, toast, activeConnectionId, switchPending]);
 
   const hadAuthenticatedSessionRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (status === "authenticated") {
       hadAuthenticatedSessionRef.current = true;
     } else if (status === "unauthenticated" && hadAuthenticatedSessionRef.current) {
       hadAuthenticatedSessionRef.current = false;
+      const recovery = discoveryRecoveryRef.current;
+      if (recovery) connectionDispatchGate.release(recovery.owner);
+      discoveryRecoveryRef.current = null;
+      confirmedDiscoveryRef.current = null;
+      observedSessionConnectionRef.current = undefined;
+      setDiscoveryFailed(false);
+      supersedeUnpinnedSessionInvalidations();
+      resetSessionInvalidationAfterLogout();
+      connectionSwitchGate.invalidate();
+      confirmedSwitchRef.current = null;
+      failedSwitchOriginRef.current = null;
+      setSwitchPending(false);
       activationSeqRef.current += 1;
       sameConnectionBootstrapRef.current = null;
       initialTabIdRef.current = "";
@@ -2243,7 +2305,49 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setLabels([]);
       setRelationships([]);
     }
-  }, [status, resetGraphContext, resetGraphTabsSession, setHistoryQuery]);
+  }, [status, connectionSwitchGate, resetGraphContext, resetGraphTabsSession, setHistoryQuery]);
+
+  useLayoutEffect(() => {
+    if (status === "unauthenticated" || !sessionData?.user) return;
+    const id = sessionData?.activeConnectionId ?? null;
+    const previous = observedSessionConnectionRef.current;
+    observedSessionConnectionRef.current = id;
+    const existing = discoveryRecoveryRef.current;
+    const pendingSwitchTarget = connectionSwitchGate.pending > 0 ? getActiveConnectionIdGlobal() : null;
+    if (id !== null && existing?.supersededPin === id) {
+      setDiscoveryFailed(true);
+      toast({ title: "Connection unavailable", description: "An earlier connection update completed after the session changed. Retry connection verification.", variant: "destructive" });
+      return;
+    }
+    if (previous === undefined || previous === id || (discoveryPinPendingRef.current !== null && discoveryPinPendingRef.current === id)
+      || (pendingSwitchTarget !== null && pendingSwitchTarget === id)
+      || (switchPending && !existing && connectionSwitchGate.pending === 0)) return;
+
+    if (existing) connectionDispatchGate.release(existing.owner);
+    const owner = connectionDispatchGate.holdIndependent();
+    confirmedDiscoveryRef.current = null;
+    sessionSyncedRef.current = false;
+    supersedeUnpinnedSessionInvalidations();
+    supersedeGraphLists();
+    bumpContextGen();
+    setActiveConnectionIdGlobal(null);
+    discoveryRecoveryRef.current = {
+      id, owner, epoch: getConnectionEpoch(), supersededPin: discoveryPinPendingRef.current ?? pendingSwitchTarget,
+    };
+    setActiveConnectionId(null);
+    setConnectionType("Standalone");
+    setConnectionInfo({});
+    setDbVersion("");
+    setLdapProbe(null);
+    setSupportsOffload(false);
+    setOffloadStubs(null);
+    setSwitchPending(true);
+    setDiscoveryFailed(pendingSwitchTarget !== null);
+    if (pendingSwitchTarget !== null) {
+      toast({ title: "Connection unavailable", description: "The session changed during a connection update. Retry connection verification after the update finishes.", variant: "destructive" });
+    }
+    setDiscoveryRetryVersion(version => version + 1);
+  }, [status, sessionData?.activeConnectionId, sessionData?.user, connectionSwitchGate, switchPending, bumpContextGen, toast]);
 
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {
@@ -2259,8 +2363,43 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       return;
     }
 
-    // Only fetch connections once per authentication cycle
-    if (sessionSyncedRef.current) return;
+    const recovery = discoveryRecoveryRef.current;
+    if (recovery) {
+      let cancelled = false;
+      const isCurrent = () => !cancelled && discoveryRecoveryRef.current === recovery
+        && (sessionConnectionIdRef.current ?? null) === recovery.id
+        && connectionSwitchGate.pending === 0 && getConnectionEpoch() === recovery.epoch
+        && getActiveConnectionIdGlobal() === null;
+      (async () => {
+        try {
+          if (discoveryPinPendingRef.current) throw new Error("A previous connection update is still pending");
+          const response = await fetch("/api/connections", { method: "GET" });
+          if (!isCurrent()) return;
+          if (!response.ok) throw new Error(`Connection discovery failed (${response.status})`);
+          const json = await response.json();
+          if (!isCurrent()) return;
+          if (!Array.isArray(json?.connections)) throw new Error("Invalid connection list response");
+          const connections: SessionConnection[] = json.connections;
+          const target = selectDiscoveryConnection(connections, null, recovery.id, true);
+          if (!target) throw new Error("The session connection was not found");
+          setAdditionalConnections(connections);
+          setActiveConnectionIdGlobal(target);
+          confirmedDiscoveryRef.current = { id: target, epoch: getConnectionEpoch(), owner: recovery.owner };
+          sessionSyncedRef.current = true;
+          setActiveConnectionId(target);
+          setSwitchConfirmationVersion(version => version + 1);
+        } catch (error) {
+          if (!isCurrent()) return;
+          console.error("Failed to verify the session connection:", error);
+          setDiscoveryFailed(true);
+          toast({ title: "Connection unavailable", description: "The active connection could not be verified. Retry connection verification.", variant: "destructive" });
+        }
+      })();
+      return () => { cancelled = true; };
+    }
+
+    // Do not start another bootstrap while its session update is in flight.
+    if (sessionSyncedRef.current || discoveryPinPendingRef.current) return;
 
     let cancelled = false;
 
@@ -2275,7 +2414,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       // null → B bumps no epoch, so a tab query or graph list read under the
       // session's connection could otherwise commit into B's state once the prefix moves.
       if (pin === "changed") {
-        if (getActiveConnectionIdGlobal() === null) supersedeUnpinnedSessionInvalidations();
         bumpContextGen();
         supersedeGraphLists();
       }
@@ -2288,6 +2426,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         sameConnectionBootstrapRef.current = pin === "same-session-bootstrap" ? { id, epoch: pinnedEpoch } : null;
       }
       try {
+        discoveryPinPendingRef.current = id;
         await switchSessionConnection(updateSessionRef.current, id);
       } catch (error) {
         // Undo only our own pin. A switch started during the await has already
@@ -2299,6 +2438,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
           setActiveConnectionIdGlobal(null);
         }
         throw error;
+      } finally {
+        if (discoveryPinPendingRef.current === id) discoveryPinPendingRef.current = null;
       }
     };
 
@@ -2317,19 +2458,35 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         if (json?.connections) {
           const conns: SessionConnection[] = json.connections;
           setAdditionalConnections(conns);
+          const sessionId = sessionConnectionIdRef.current ?? null;
+          const lastId = localStorage.getItem("lastActiveConnectionId");
+          const target = selectDiscoveryConnection(conns, lastId, sessionId, false);
+
+          if (sessionId && !target) {
+            const owner = connectionDispatchGate.holdIndependent();
+            supersedeUnpinnedSessionInvalidations();
+            supersedeGraphLists();
+            bumpContextGen();
+            setActiveConnectionIdGlobal(null);
+            discoveryRecoveryRef.current = {
+              id: sessionId, owner, epoch: getConnectionEpoch(), supersededPin: discoveryPinPendingRef.current,
+            };
+            setActiveConnectionId(null);
+            setSwitchPending(true);
+            setDiscoveryFailed(true);
+            toast({ title: "Connection unavailable", description: "The active connection could not be verified. Retry connection verification.", variant: "destructive" });
+            return;
+          }
 
           // Auto-select: restore the last active connection from localStorage,
           // falling back to the most recently added connection (first in list,
           // since /api/connections returns newest-first order).
           if (conns.length > 0) {
-            const lastId = localStorage.getItem("lastActiveConnectionId");
-            const target = lastId && conns.find(c => c.id === lastId)
-              ? lastId
-              : conns[0].id;
             // Sync activeConnectionId into the JWT so session.user reflects
             // the correct connection's role/host/port. The JWT callback looks
             // up the full connection details from Token DB.
-            if (!cancelled) {
+            if (!cancelled && target) {
+              if (discoveryPinPendingRef.current) return;
               await pinAndSync(target);
             }
 
@@ -2338,7 +2495,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
             // reconstruction from potentially revoked cookie fields.
             localStorage.removeItem("lastActiveConnectionId");
             setIndicator("offline");
-            if (!cancelled) signOutInvalidSession();
+            const { signOut } = await import("next-auth/react");
+            if (!cancelled) await signOut({ callbackUrl: "/login" });
           }
         }
         sessionSyncedRef.current = true;
@@ -2348,7 +2506,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     })();
 
     return () => { cancelled = true; };
-  }, [status, toast, bumpContextGen]);
+  }, [status, sessionData?.activeConnectionId, discoveryRetryVersion, toast, bumpContextGen, connectionSwitchGate]);
 
   useEffect(() => {
     if (timeoutInitKey === null) {
@@ -2725,27 +2883,38 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // switching back to an admin connection restores the UDF menu.
   useEffect(() => {
     if (status === "unauthenticated") { setShowUDF(false); setUdfList([]); return; }
-    if (status !== "authenticated") return;
-    // Use plain fetch with no X-Connection-Id — server resolves via JWT.
+    if (status !== "authenticated" || switchPending) return;
+    const ownsWork = captureConnectionWork(toast);
+    if (!ownsWork) return;
+    const connectionId = getActiveConnectionIdGlobal();
+    let cancelled = false;
+    const isCurrent = () => !cancelled && ownsWork();
     (async () => {
-      const res = await fetch("/api/udf", { method: "GET" });
+      const headers = connectionId ? { "X-Connection-Id": connectionId } : undefined;
+      const res = await fetch("/api/udf", { method: "GET", headers });
+      if (!isCurrent()) return;
       if (!res.ok) { setShowUDF(false); setUdfList([]); return; }
 
       const json = await res.json();
+      if (!isCurrent()) return;
       setShowUDF(true);
       setUdfList(json.result);
 
       if (json.result.length > 0) {
         const result = await securedFetch(`/api/udf/${encodeURIComponent(json.result[0][1])}`, {
           method: "GET",
-        }, toast, setIndicator);
+        }, toast, setIndicator, connectionId);
+        if (!isCurrent()) return;
         if (!result.ok) return;
         const udfData = await result.json();
+        if (!isCurrent()) return;
         setSelectedUdf(prev => prev ?? udfData.result[0]);
       }
-    })().catch((error) => console.error("Failed to load UDFs:", error));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, activeConnectionId]);
+    })().catch((error) => {
+      if (isCurrent()) console.error("Failed to load UDFs:", error);
+    });
+    return () => { cancelled = true; };
+  }, [status, activeConnectionId, switchPending, toast, setIndicator]);
 
   // A poll may publish unless a newer poll already published or the connection changed.
   const statusStartedRef = useRef(0);
@@ -2867,10 +3036,46 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   useEffect(() => {
     const prev = prevActiveConnectionIdRef.current;
     prevActiveConnectionIdRef.current = activeConnectionId;
-    if (prev === activeConnectionId) return;
+    if (activeConnectionId === null && prev !== null
+      && failedSwitchOriginRef.current === prev && connectionDispatchGate.blocked) {
+      prevActiveConnectionIdRef.current = prev;
+      return;
+    }
+    const releaseConfirmedSwitch = () => {
+      const discovery = confirmedDiscoveryRef.current;
+      if (discovery && discovery.id === activeConnectionId
+        && discovery.id === getActiveConnectionIdGlobal()
+        && discovery.id === sessionConnectionIdRef.current
+        && discovery.epoch === getConnectionEpoch()
+        && discoveryRecoveryRef.current?.owner === discovery.owner) {
+        if (failedSwitchOriginRef.current === discovery.id) renewMountedCanvasSessions(discovery.epoch);
+        failedSwitchOriginRef.current = null;
+        connectionDispatchGate.release(discovery.owner);
+        discoveryRecoveryRef.current = null;
+        confirmedDiscoveryRef.current = null;
+        setSwitchPending(false);
+      }
+      const confirmed = confirmedSwitchRef.current;
+      if (!confirmed || confirmed.id !== activeConnectionId
+        || confirmed.id !== getActiveConnectionIdGlobal()
+        || confirmed.epoch !== getConnectionEpoch()
+        || !connectionSwitchGate.isLatest(confirmed.ticket)) return;
+      if (failedSwitchOriginRef.current === confirmed.id) renewMountedCanvasSessions(confirmed.epoch);
+      failedSwitchOriginRef.current = null;
+      confirmedSwitchRef.current = null;
+      connectionSwitchGate.reset(confirmed.ticket);
+      setSwitchPending(false);
+    };
+    if (prev === activeConnectionId) {
+      releaseConfirmedSwitch();
+      return;
+    }
     const bootstrap = sameConnectionBootstrapRef.current;
     sameConnectionBootstrapRef.current = null;
-    if (prev === null && activeConnectionId === bootstrap?.id && getConnectionEpoch() === bootstrap.epoch) return;
+    if (prev === null && activeConnectionId === bootstrap?.id && getConnectionEpoch() === bootstrap.epoch) {
+      releaseConfirmedSwitch();
+      return;
+    }
     setGraphNamesLoaded(false);
     graphNamesLoadedRef.current = false;
     graphNamesPublishedRef.current = false;
@@ -2879,16 +3084,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     graphNamesKnownRef.current = false;
 
     // Skip the very first selection (initial mount / login) and null resets
-    if (prev === null || activeConnectionId === null) {
+    if (prev === null || (activeConnectionId === null && !connectionDispatchGate.blocked)) {
       // A switch that took a gate slot can still land here: a failed bootstrap
       // pin leaves the id null, so the user's next click is a null → B
       // transition. There is no previous connection's state to clear, but the
       // slot still has to be released or graph ops stay blocked until the
       // switch after this one.
-      if (activeConnectionId !== null && pendingSwitchesRef.current > 0) {
-        pendingSwitchesRef.current = 0;
-        setSwitchPending(false);
-      }
+      if (activeConnectionId !== null) releaseConfirmedSwitch();
       return;
     }
     // The connection actually changed and React state now agrees: supersede any
@@ -2896,8 +3098,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // again (any still-pending older switch is no longer latest, so it's a no-op).
     bumpContextGen();
     activeGraphNameRef.current = "";
-    pendingSwitchesRef.current = 0;
-    setSwitchPending(false);
+    releaseConfirmedSwitch();
 
     // Clear graph data so stale results from the old connection are gone.
     // Build the empty graph with the real toast/setIndicator callbacks up front
@@ -2923,15 +3124,15 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setUrlParamsBeforeTutorial("");
       setTutorialConnectionGen(gen => gen + 1);
     }
-  }, [activeConnectionId, toast, setIndicator, bumpContextGen]);
+  }, [activeConnectionId, toast, setIndicator, bumpContextGen, connectionSwitchGate, switchConfirmationVersion]);
 
   // Run after the reset, including an authenticated bootstrap rollback to null.
   // Offline/tutorial deferrals retry through handleFetchOptions's dependencies;
   // no "already fetched" flag can consume a fetch that never started.
   useEffect(() => {
-    if (status !== "authenticated") return;
+    if (status !== "authenticated" || switchPending || connectionDispatchGate.blocked) return;
     handleFetchOptions({ clear: !graphNamesPublishedRef.current });
-  }, [activeConnectionId, handleFetchOptions, status]);
+  }, [activeConnectionId, handleFetchOptions, status, switchPending]);
 
   const handleCloseTutorial = () => {
     setTutorialOpen(false);
@@ -3104,7 +3305,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // prefix's connection explicitly so a later session change cannot redirect them.
   const readTutorialConnection = useCallback((requireCapabilities = true): TutorialConnection | null => {
     const scope = getConnectionPrefix();
-    if (!scope || !sessionSyncedRef.current || pendingSwitchesRef.current > 0) return null;
+    if (!scope || !sessionSyncedRef.current || connectionDispatchGate.blocked) return null;
     const cid = prefixConnectionIdRef.current;
     const capabilities = tutorialGraphCapabilitiesRef.current;
     if (requireCapabilities && (!capabilities.ready || capabilities.connectionId !== cid)) return null;
@@ -3141,7 +3342,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     if (window.sessionStorage.getItem(noticeKey)) return;
     toast({
       title: "Tutorial samples retained",
-      description: "Some earlier tutorial creations could not be confirmed. Their names were retained for manual verification and will not be deleted by the app.",
+      description: "Some earlier tutorial creations could not be confirmed. Their names were retained for manual verification and will not be deleted automatically.",
     });
     window.sessionStorage.setItem(noticeKey, "true");
   }, [toast]);
@@ -3477,9 +3678,21 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       // rollback delete issued while that create is in flight gets undone by it.
       // The demo queries are internal setup, so silence the SSE parse detail and
       // report the failure once below.
+      const recordConfirmedCreation = (name: string) => {
+        try {
+          const ownershipKey = `${scope}${tutorialDemoOwnershipKey(ownerId)}`;
+          const stored = window.localStorage.getItem(ownershipKey);
+          if (stored === null) throw new Error("Tutorial setup lost its ownership record");
+          const completed = completeTutorialDemoGraphSetup(stored, scope, ownerId, [name]);
+          window.localStorage.setItem(ownershipKey, JSON.stringify(completed));
+        } catch (error) {
+          console.error("Failed to record tutorial graph creation:", error);
+          throw error;
+        }
+      };
       const loads = await Promise.allSettled([
-        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[0])}?query=${prepareArg(socialQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS }),
-        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[1])}?query=${prepareArg(socialTestQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS })
+        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[0])}?query=${prepareArg(socialQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS, onConfirmedResult: () => recordConfirmedCreation(demoGraphNames[0]) }),
+        getSSEGraphResult(`/api/graph/${prepareArg(demoGraphNames[1])}?query=${prepareArg(socialTestQuery)}`, silentToast, setIndicator, { connectionId: cid, method: "POST", allowTutorialCreation: true, ttl: TUTORIAL_DEMO_GRAPH_TTL_SECONDS, onConfirmedResult: () => recordConfirmedCreation(demoGraphNames[1]) })
       ]);
 
       const failedLoad = loads.find((load): load is PromiseRejectedResult => load.status === "rejected");
@@ -3608,7 +3821,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         toast({
           title: "Tutorial cleanup failed",
           description: hasPendingOwnership
-            ? "Some confirmed tutorial samples may remain and cleanup will be retried on your next visit. Unconfirmed samples were retained for manual verification and will not be deleted by the app."
+            ? "Some confirmed tutorial samples may remain and cleanup will be retried on your next visit. Unconfirmed samples were retained for manual verification and will not be deleted automatically."
             : "Some tutorial samples may remain. Cleanup will be retried on your next visit.",
         });
       }
@@ -3623,7 +3836,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         toast({
           title: "Tutorial cleanup failed",
           description: hasPendingOwnership
-            ? "Could not verify your graph list. It will be refreshed before restoring a selection. Unconfirmed samples were retained for manual verification and will not be deleted by the app."
+            ? "Could not verify your graph list. It will be refreshed before restoring a selection. Unconfirmed samples were retained for manual verification and will not be deleted automatically."
             : "Could not verify your graph list. It will be refreshed before restoring a selection.",
         });
       }

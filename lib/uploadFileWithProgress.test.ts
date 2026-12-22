@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { ToastFn } from "./utils.ts";
+import { connectionDispatchGate } from "./active-connection.ts";
 
 declare global {
   var __uploadTestSignOut: ((options?: { callbackUrl?: string }) => Promise<void>) | undefined;
@@ -62,6 +63,66 @@ afterEach(() => {
 });
 
 describe("uploadFileWithProgress", () => {
+  it("does not start an upload while connection dispatch is held", async () => {
+    const previous = FakeXMLHttpRequest.latest;
+    const toasts: Parameters<ToastFn>[0][] = [];
+    const hold = connectionDispatchGate.hold();
+    try {
+      const request = uploadFileWithProgress("/api/upload", file(), toast => toasts.push(toast), () => {});
+      if (FakeXMLHttpRequest.latest !== previous) FakeXMLHttpRequest.latest.onload?.();
+      const result = await request;
+      assert.deepEqual(result, { ok: false, status: 409, body: "The active connection could not be verified." });
+      assert.equal(FakeXMLHttpRequest.latest, previous);
+      assert.equal(toasts[0]?.title, "Connection unavailable");
+    } finally {
+      connectionDispatchGate.release(hold);
+    }
+  });
+
+  for (const event of ["onload", "onerror", "ontimeout"] as const) {
+    for (const change of ["hold", "connection"] as const) {
+      it(`discards upload progress and ${event} after a ${change} change`, async () => {
+        const indicators: string[] = [];
+        const progress: number[] = [];
+        const toasts: Parameters<ToastFn>[0][] = [];
+        setActiveConnectionIdGlobal("connection-a");
+        const result = uploadFileWithProgress("/api/upload", file(), toast => toasts.push(toast), value => indicators.push(value), value => progress.push(value));
+        const xhr = FakeXMLHttpRequest.latest;
+        if (change === "hold") {
+          const hold = connectionDispatchGate.hold();
+          connectionDispatchGate.release(hold);
+        } else {
+          setActiveConnectionIdGlobal("connection-b");
+        }
+        xhr.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 2 });
+        xhr.status = 201;
+        xhr.responseText = '{"key":"old"}';
+        xhr[event]?.();
+        assert.deepEqual(await result, { ok: false, status: 409, body: "Connection changed while the upload was in flight." });
+        assert.deepEqual(progress, []);
+        assert.deepEqual(indicators, []);
+        assert.deepEqual(toasts, []);
+      });
+    }
+  }
+
+  it("does not sign out the replacement connection for a stale upload", async (t) => {
+    let signOuts = 0;
+    t.mock.method(console, "error", () => {});
+    globalThis.__uploadTestSignOut = async () => { signOuts += 1; throw new Error("test sign-out"); };
+    setActiveConnectionIdGlobal("connection-a");
+    const indicators: string[] = [];
+    const result = uploadFileWithProgress("/api/upload", file(), () => {}, value => indicators.push(value));
+    const xhr = FakeXMLHttpRequest.latest;
+    setActiveConnectionIdGlobal("connection-b");
+    xhr.status = 401;
+    xhr.responseHeaders.set("X-Session-Invalid", "1");
+    xhr.onload?.();
+    assert.deepEqual(await result, { ok: false, status: 409, body: "Connection changed while the upload was in flight." });
+    assert.equal(signOuts, 0);
+    assert.deepEqual(indicators, []);
+  });
+
   it("pins the connection, sends the file and reports computable progress", async () => {
     setActiveConnectionIdGlobal("connection-1");
     const indicators: string[] = [];

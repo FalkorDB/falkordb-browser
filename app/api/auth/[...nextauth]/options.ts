@@ -1054,6 +1054,7 @@ const authOptions: NextAuthConfig = {
   ],
   callbacks: {
     async jwt({ token, user, trigger, session: updateData }) {
+      delete token.connectionUpdateAccepted;
       if (user) {
         // Store only the active connection's flat fields + its ID.
         // The full list of connections lives in the Token DB and is
@@ -1127,6 +1128,7 @@ const authOptions: NextAuthConfig = {
       if (trigger === "update" && updateData) {
         if (updateData.activeConnectionId !== undefined) {
           const newConnId = updateData.activeConnectionId as string;
+          token.connectionUpdateAccepted = false;
 
           // The id and the host/port/username it resolves to are one value, not
           // two: the client derives its connection-scoped storage prefix from
@@ -1149,6 +1151,7 @@ const authOptions: NextAuthConfig = {
               token.username = tokenData.username || "default";
               token.role = tokenData.role;
               token.tls = tokenData.tls ?? false;
+              token.connectionUpdateAccepted = true;
             } else {
               // eslint-disable-next-line no-console
               console.warn("JWT update: ignoring switch to a connection that is not usable for this session");
@@ -1182,6 +1185,9 @@ const authOptions: NextAuthConfig = {
         return {
           ...session,
           activeConnectionId: activeId,
+          ...(typeof token.connectionUpdateAccepted === "boolean"
+            ? { connectionUpdateAccepted: token.connectionUpdateAccepted }
+            : {}),
           user: {
             ...session.user,
             id: token.id as string,

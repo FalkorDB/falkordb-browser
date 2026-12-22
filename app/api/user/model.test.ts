@@ -129,9 +129,9 @@ describe("persistAclAfterPasswordChange", () => {
     assert.equal(saves, 1);
   });
 
-  it("reports a database error reply as a failed ACL SAVE", async () => {
+  it("reports database error replies as failed ACL SAVE operations", async () => {
     for (const error of [
-      new SimpleError("ERR This Redis instance is not configured to use an ACL file"),
+      new SimpleError("ERR ACL file is unavailable"),
       new BlobError("ERR There was an error trying to save the ACLs"),
     ]) {
       let reported: unknown;
