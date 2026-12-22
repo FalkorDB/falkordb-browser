@@ -393,7 +393,7 @@ test.describe("@admin Graph tabs", () => {
                 const response = await fetchResponse(...args);
                 if (response.headers.get("x-tutorial-stale-stubs") === "1") {
                     // This task runs after the provider's fetch-await continuation.
-                    window.setTimeout(() => window.dispatchEvent(new Event("tutorial-stale-stubs-handled")), 0);
+                    window.setTimeout(() => { document.documentElement.dataset.staleStubsHandled = "true"; }, 0);
                 }
                 return response;
             };
@@ -470,14 +470,10 @@ test.describe("@admin Graph tabs", () => {
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
             await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
             const heldStaleStubCount = heldStaleStubs;
-            const browserStaleStubsHandled = page.evaluate(() => new Promise<void>(resolve => {
-                window.addEventListener("tutorial-stale-stubs-handled", () => resolve(), { once: true });
-            }));
             releaseStaleStubs();
-            await Promise.all([
-                expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount),
-                browserStaleStubsHandled,
-            ]);
+            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            // A lasting marker, not an event: the response can be handled before the test starts waiting for it.
+            await expect(page.locator("html")).toHaveAttribute("data-stale-stubs-handled", "true", { timeout: 15000 });
             await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 
