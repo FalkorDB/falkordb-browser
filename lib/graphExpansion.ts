@@ -27,10 +27,7 @@ export function getNodeExpansionWarning(
       description: "The database returned its RESULTSET_SIZE cap; additional neighbors may be hidden.",
     };
   }
-  return {
-    title: "Expansion completeness unknown",
-    description: "The database result cap could not be verified, so additional neighbors may be hidden.",
-  };
+  return undefined;
 }
 
 function isValidLimit(limit: number): boolean {
@@ -87,12 +84,12 @@ export function parseServerResultSetLimit(config: unknown, serverInfo?: string):
   const rawValue = pair[1];
   if (
     typeof rawValue !== "number" &&
-    (typeof rawValue !== "string" || !/^\d+$/.test(rawValue))
+    (typeof rawValue !== "string" || !/^-?\d+$/.test(rawValue))
   ) {
     return null;
   }
   const limit = Number(rawValue);
-  return Number.isSafeInteger(limit) && limit >= 0 ? limit : null;
+  return Number.isSafeInteger(limit) && (limit === -1 || limit >= 0) ? limit : null;
 }
 
 export function getNodeExpansionCompleteness(
@@ -105,14 +102,19 @@ export function getNodeExpansionCompleteness(
     throw new RangeError("Node expansion row count must be a non-negative safe integer.");
   }
   assertLimit(browserLimit);
-  if (serverLimit !== null && (!Number.isSafeInteger(serverLimit) || serverLimit < 0)) {
-    throw new RangeError("Server result-set limit must be a non-negative safe integer.");
+  if (
+    serverLimit !== null &&
+    serverLimit !== -1 &&
+    (!Number.isSafeInteger(serverLimit) || serverLimit < 0)
+  ) {
+    throw new RangeError("Server result-set limit must be -1 or a non-negative safe integer.");
   }
   if (
     serverLimitAfter !== null &&
+    serverLimitAfter !== -1 &&
     (!Number.isSafeInteger(serverLimitAfter) || serverLimitAfter < 0)
   ) {
-    throw new RangeError("Server result-set limit must be a non-negative safe integer.");
+    throw new RangeError("Server result-set limit must be -1 or a non-negative safe integer.");
   }
 
   if (browserLimit > 0 && rowCount > browserLimit) return "truncated";
@@ -124,6 +126,7 @@ export function getNodeExpansionCompleteness(
   ) {
     return "unknown";
   }
+  if (serverLimit === -1) return "complete";
   if (rowCount >= serverLimit) return "possibly-truncated";
   return "complete";
 }

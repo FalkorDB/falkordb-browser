@@ -64,6 +64,8 @@ describe("node expansion limits", () => {
     assert.equal(parseServerResultSetLimit(["RESULTSET_SIZE", "10000"]), 10000);
     assert.equal(parseServerResultSetLimit([["RESULTSET_SIZE", 2]]), 2);
     assert.equal(parseServerResultSetLimit(["RESULTSET_SIZE", 0]), 0);
+    assert.equal(parseServerResultSetLimit(["RESULTSET_SIZE", "-1"]), -1);
+    assert.equal(parseServerResultSetLimit(["RESULTSET_SIZE", -1]), -1);
   });
 
   it("does not trust a keyless cap read from a cluster or unknown server mode", () => {
@@ -75,7 +77,7 @@ describe("node expansion limits", () => {
   });
 
   it("treats unavailable or malformed server result caps as unknown", () => {
-    for (const config of [null, [], ["OTHER", "2"], ["RESULTSET_SIZE", "-1"], ["RESULTSET_SIZE", "1.5"], ["RESULTSET_SIZE", "9007199254740992"]]) {
+    for (const config of [null, [], ["OTHER", "2"], ["RESULTSET_SIZE", "-2"], ["RESULTSET_SIZE", "1.5"], ["RESULTSET_SIZE", "9007199254740992"]]) {
       assert.equal(parseServerResultSetLimit(config), null);
     }
   });
@@ -101,7 +103,12 @@ describe("node expansion limits", () => {
     assert.equal(getNodeExpansionCompleteness(1, 2, 10, null), "unknown");
   });
 
-  it("provides a warning for every incomplete expansion result", () => {
+  it("treats an unlimited server result cap as complete", () => {
+    assert.equal(getNodeExpansionCompleteness(0, 2, -1), "complete");
+    assert.equal(getNodeExpansionCompleteness(2, 2, -1, -1), "complete");
+  });
+
+  it("warns only when incompleteness is evidenced", () => {
     assert.equal(getNodeExpansionWarning("complete", 2), undefined);
     assert.deepEqual(getNodeExpansionWarning("truncated", 2), {
       title: "Expansion limited",
@@ -111,10 +118,7 @@ describe("node expansion limits", () => {
       title: "Expansion may be incomplete",
       description: "The database returned its RESULTSET_SIZE cap; additional neighbors may be hidden.",
     });
-    assert.deepEqual(getNodeExpansionWarning("unknown", 2), {
-      title: "Expansion completeness unknown",
-      description: "The database result cap could not be verified, so additional neighbors may be hidden.",
-    });
+    assert.equal(getNodeExpansionWarning("unknown", 2), undefined);
   });
 
   it("recognizes complete results below a known positive server cap", () => {
@@ -129,6 +133,8 @@ describe("node expansion limits", () => {
 
   it("does not claim completeness when the server cap changes during expansion", () => {
     assert.equal(getNodeExpansionCompleteness(2, 2, 10000, 1), "unknown");
+    assert.equal(getNodeExpansionCompleteness(2, 2, -1, 1), "unknown");
+    assert.equal(getNodeExpansionCompleteness(2, 2, 1, -1), "unknown");
   });
 
   it("rejects invalid row counts", () => {
@@ -138,7 +144,7 @@ describe("node expansion limits", () => {
 
   it("rejects invalid browser and server limits", () => {
     assert.throws(() => getNodeExpansionCompleteness(0, -1, 10), RangeError);
-    assert.throws(() => getNodeExpansionCompleteness(0, 2, -1), RangeError);
+    assert.throws(() => getNodeExpansionCompleteness(0, 2, -2), RangeError);
     assert.throws(() => getNodeExpansionCompleteness(0, 2, Number.NaN), RangeError);
     assert.throws(() => getNodeExpansionCompleteness(0, 2, 10, Number.NaN), RangeError);
   });

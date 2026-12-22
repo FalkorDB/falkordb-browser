@@ -279,6 +279,9 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
   testing. A 6.x tag has no `v` prefix; a 4.x tag does.
   In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases.
+  After the parallel smoke suite succeeds, a separate CI-only expansion check changes the
+  disposable service's `RESULTSET_SIZE` and restores and verifies it during cleanup; it is
+  not part of local smoke-test discovery.
   Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
   Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
   drift canary** tests floating releases and a pinned 4.x image.

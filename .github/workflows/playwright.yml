@@ -65,6 +65,12 @@ jobs:
           FALKORDB_URL: redis://localhost:6379
           FALKORDB_LINE: ${{ matrix.falkordb }}
           NODE_V8_COVERAGE: coverage/raw/smoke
+      - name: Verify expansion against disposable FalkorDB
+        run: node --test .github/scripts/graph-expansion-ci-check.ts
+        env:
+          FALKORDB_LINE: ${{ matrix.falkordb }}
+          FALKORDB_SERVICE_ID: ${{ job.services.falkordb.id }}
+          NODE_V8_COVERAGE: coverage/raw/smoke
       - name: Build the smoke coverage report
         if: ${{ !cancelled() }}
         run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke

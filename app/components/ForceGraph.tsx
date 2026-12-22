@@ -260,7 +260,7 @@ export default function ForceGraph({
             const elements = await graph.extend(expansionResult, true, true);
             if (!isCurrentOwner()) return true;
 
-            if (elements.length === 0 && completeness === "complete") {
+            if (elements.length === 0) {
                 toast({
                     title: `No neighbors found`,
                     description: `No neighbors found`,

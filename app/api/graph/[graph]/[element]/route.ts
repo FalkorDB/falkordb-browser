@@ -46,12 +46,13 @@ export async function GET(
             await connection.falkordb.configGet("RESULTSET_SIZE"),
             serverInfo
           );
-          if (serverLimit === null) {
-            console.warn("Could not verify the query node's RESULTSET_SIZE while expanding a node.");
-          }
           return { connection, serverLimit };
         } catch (error) {
-          console.error("Could not read RESULTSET_SIZE while expanding a node:", error);
+          if (error instanceof Error && error.message.startsWith("NOPERM")) {
+            console.warn("RESULTSET_SIZE is unavailable to this connection while expanding a node.");
+          } else {
+            console.error("Could not read RESULTSET_SIZE while expanding a node:", error);
+          }
           return null;
         }
       };
@@ -64,7 +65,7 @@ export async function GET(
       if (!Array.isArray(result.data)) {
         throw new TypeError("Node expansion query returned invalid result data.");
       }
-      const serverLimitAfter = await readServerLimit();
+      const serverLimitAfter = serverLimitBefore ? await readServerLimit() : null;
       const completeness = getNodeExpansionCompleteness(
         result.data.length,
         limit,

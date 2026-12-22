@@ -14,7 +14,8 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
 - **Node expansion**
   - Double-click a node to add its neighbors to the canvas.
   - Configure expansion row limits independently from ordinary query limits; the canvas
-    warns when results may be incomplete because of the browser or database result cap.
+    warns when truncation is detected or a known database result cap is reached. If the
+    database cap cannot be verified, truncation can go unnoticed.
 - **Element search (in-canvas search)**
   - Search nodes/edges by:
     - node properties (string prefix match),

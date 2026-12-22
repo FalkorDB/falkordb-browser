@@ -942,6 +942,54 @@ test.describe('Canvas Tests', () => {
         }
     });
 
+    test("@readwrite @readonly Node expansion handles unavailable server cap permissions", async () => {
+        const graphName = getRandomString("expand-role");
+        cleanupGraphName = graphName;
+        await apicalls.addGraph(graphName);
+        await apicalls.runQuery(graphName, `CREATE (:Hub {name:'connected'})-[:HAS]->(:Neighbor),
+            (:Hub {name:'empty'})`);
+
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        const page = await browser.getPage();
+        await browser.setPageToFullScreen();
+        await graph.selectGraphByName(graphName);
+
+        for (const [hub, expectedRows, expectedNodes] of [
+            ["connected", 1, 2],
+            ["empty", 0, 1],
+        ] as const) {
+            await graph.insertQuery(`MATCH (hub:Hub {name:'${hub}'}) RETURN hub LIMIT 1`);
+            await graph.clickRunQuery(false);
+            await page.waitForFunction(() => {
+                const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+                return data?.nodes?.length === 1;
+            });
+            await graph.clickCenterControl();
+            const [node] = await graph.readNodesScreenPositions();
+            const responsePromise = page.waitForResponse((response) => {
+                const url = new URL(response.url());
+                return response.request().method() === "GET"
+                    && url.pathname.startsWith(`/api/graph/${encodeURIComponent(graphName)}/`)
+                    && url.searchParams.has("expansionLimit");
+            });
+            await graph.elementDoubleClick(node.screenX, node.screenY);
+            const response = await responsePromise;
+            expect(response.ok()).toBe(true);
+            const body = await response.json();
+            expect(body.completeness).toBe("unknown");
+            expect(body.result.data).toHaveLength(expectedRows);
+            if (expectedRows === 0) {
+                await expect(graph.toast.filter({ hasText: "No neighbors found" })).toBeVisible();
+            } else {
+                await page.waitForFunction((count) => {
+                    const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+                    return data?.nodes?.length === count;
+                }, expectedNodes);
+            }
+            await expect(graph.toast.filter({ hasText: "Expansion completeness unknown" })).toBeHidden();
+        }
+    });
+
     test(`@admin Node expansion respects the browser result limit and reports completeness`, async () => {
         test.setTimeout(90000);
         const graphName = getRandomString("expand-limit");
@@ -952,7 +1000,8 @@ test.describe('Canvas Tests', () => {
             (at)-[:HAS]->(:Neighbor {name:'at-2'}),
             (above:Hub {name:'above'})-[:HAS]->(:Neighbor {name:'above-1'}),
             (above)-[:HAS]->(:Neighbor {name:'above-2'}),
-            (above)-[:HAS]->(:Neighbor {name:'above-3'})`);
+            (above)-[:HAS]->(:Neighbor {name:'above-3'}),
+            (:Hub {name:'empty'})`);
 
         const graph = await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
@@ -1008,9 +1057,9 @@ test.describe('Canvas Tests', () => {
             expect(after).toHaveLength(expectedNeighbors + 1);
         }
 
-        for (const [hub, completeness, title, description, expectedNodes] of [
-            ["below", "possibly-truncated", "Expansion may be incomplete", "additional neighbors may be hidden", 2],
-            ["at", "unknown", "Expansion completeness unknown", "database result cap could not be verified", 3],
+        for (const [hub, completeness, expectedNodes] of [
+            ["below", "possibly-truncated", 2],
+            ["at", "unknown", 3],
         ] as const) {
             const matchesExpansion = (url: URL) =>
                 url.pathname.startsWith(`/api/graph/${encodeURIComponent(graphName)}/`)
@@ -1029,15 +1078,40 @@ test.describe('Canvas Tests', () => {
             await graph.clickCenterControl();
             const [node] = await graph.readNodesScreenPositions();
             await graph.elementDoubleClick(node.screenX, node.screenY);
-            const warning = graph.toast.filter({ hasText: title });
-            await expect(warning).toContainText(description);
             await page.waitForFunction((count) => {
                 const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
                 return data?.nodes?.length === count;
             }, expectedNodes);
-            await warning.locator("[toast-close]").click();
+            if (completeness === "possibly-truncated") {
+                const warning = graph.toast.filter({ hasText: "Expansion may be incomplete" });
+                await expect(warning).toContainText("additional neighbors may be hidden");
+                await warning.locator("[toast-close]").click();
+            } else {
+                await expect(graph.toast.filter({ hasText: "Expansion completeness unknown" })).toBeHidden();
+            }
             await page.unroute(matchesExpansion);
         }
+
+        const matchesExpansion = (url: URL) =>
+            url.pathname.startsWith(`/api/graph/${encodeURIComponent(graphName)}/`)
+            && url.searchParams.has("expansionLimit");
+        await page.route(matchesExpansion, async (route) => {
+            const response = await route.fetch();
+            const body = await response.json();
+            await route.fulfill({ response, json: { ...body, completeness: "unknown" } });
+        });
+        await graph.insertQuery("MATCH (hub:Hub {name:'empty'}) RETURN hub LIMIT 1");
+        await graph.clickRunQuery(false);
+        await page.waitForFunction(() => {
+            const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+            return data?.nodes?.length === 1;
+        });
+        await graph.clickCenterControl();
+        const [emptyHub] = await graph.readNodesScreenPositions();
+        await graph.elementDoubleClick(emptyHub.screenX, emptyHub.screenY);
+        await expect(graph.toast.filter({ hasText: "No neighbors found" })).toBeVisible();
+        await expect(graph.toast.filter({ hasText: "Expansion completeness unknown" })).toBeHidden();
+        await page.unroute(matchesExpansion);
 
         await page.evaluate(() => localStorage.setItem("expansionLimit", "0"));
         const selectedGraphUrl = page.url();

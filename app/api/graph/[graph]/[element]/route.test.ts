@@ -153,6 +153,72 @@ test("reports a reached cap or unreliable topology and cap readings", async (t) 
     }
 });
 
+test("keeps completeness unknown when non-admin users cannot read RESULTSET_SIZE", async (t) => {
+    t.mock.method(console, "warn", () => {});
+
+    for (const [role, expectedMode] of [
+        ["Read-Write", "write"],
+        ["Read-Only", "read"],
+    ] as const) {
+        let configReads = 0;
+        let queryMode = "";
+        globalThis.__elementRouteSession = async () => ({
+            user: { role },
+            client: {
+                connection: {
+                    info: async () => "redis_mode:standalone",
+                    falkordb: {
+                        configGet: async () => {
+                            configReads++;
+                            throw new Error("NOPERM");
+                        },
+                    },
+                },
+                selectGraph: () => ({
+                    query: async () => {
+                        queryMode = "write";
+                        return { data: [] };
+                    },
+                    roQuery: async () => {
+                        queryMode = "read";
+                        return { data: [] };
+                    },
+                }),
+            },
+        });
+
+        const response = await route.GET(request("GET"), params);
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), {
+            result: { data: [] },
+            completeness: "unknown",
+        });
+        assert.equal(configReads, 1);
+        assert.equal(queryMode, expectedMode);
+    }
+});
+
+test("uses RESULTSET_SIZE when a non-admin user has graph.config permission", async () => {
+    globalThis.__elementRouteSession = async () => ({
+        user: { role: "Read-Only" },
+        client: {
+            connection: {
+                info: async () => "redis_mode:standalone",
+                falkordb: { configGet: async () => ["RESULTSET_SIZE", "1"] },
+            },
+            selectGraph: () => ({ roQuery: async () => ({ data: [1] }) }),
+        },
+    });
+
+    const response = await route.GET(request("GET"), params);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+        result: { data: [1] },
+        completeness: "possibly-truncated",
+    });
+});
+
 test("creates nodes and relationships with quoted identifiers and bound values", async () => {
     const calls = session();
     const node = await route.POST(request("POST", {
