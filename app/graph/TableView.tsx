@@ -17,12 +17,12 @@ export default function TableView() {
     const tableData = useMemo(() => {
         if (graph.Data.length === 0) return undefined;
 
-        const headers = graph.Data.reduce<string[]>((acc, row) => {
+        const headers = [...graph.Columns];
+        graph.Data.forEach((row) => {
             Object.keys(row).forEach((key) => {
-                if (!acc.includes(key)) acc.push(key);
+                if (!headers.includes(key)) headers.push(key);
             });
-            return acc;
-        }, []);
+        });
 
         return {
             headers,
@@ -34,7 +34,7 @@ export default function TableView() {
                 }))
             }))
         };
-    }, [graph.Data]);
+    }, [graph.Data, graph.Columns]);
 
     // Reset scroll position if data has changed
     useEffect(() => {
