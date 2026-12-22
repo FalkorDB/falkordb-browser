@@ -127,7 +127,14 @@ test.describe('Canvas Tests', () => {
                 };
                 const setData = c.setData.bind(c);
                 c.setData = data => {
-                    if (data.nodes.length > 500 && !c.getGraph()) {
+                    let hasTwoDRenderer = true;
+                    try {
+                        c.twoD.getGraph();
+                    } catch (error) {
+                        if (!(error instanceof Error) || !error.message.startsWith("[FalkorDBCanvas] 2D renderer is not active")) throw error;
+                        hasTwoDRenderer = false;
+                    }
+                    if (data.nodes.length > 500 && !hasTwoDRenderer) {
                         void (window as unknown as { recordUnsafeRestore: (count: number) => Promise<void> }).recordUnsafeRestore(data.nodes.length);
                     }
                     setData(data);
@@ -160,7 +167,7 @@ test.describe('Canvas Tests', () => {
             await graph.insertQuery("MATCH (n:ViewportRestore) RETURN n");
             await graph.clickRunQuery();
             await expect.poll(() => canvas().evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(15);
-            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).setViewport(viewport), savedViewport);
+            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).twoD.setViewport(viewport), savedViewport);
             await graph.addStripTab();
             await graph.renameStripTab("New tab", smallTab);
             await graph.selectGraphByName(graphName);
@@ -182,9 +189,9 @@ test.describe('Canvas Tests', () => {
                     if (dimension === "2d") await new Promise(resolve => setTimeout(resolve, 350));
                     await setDimension(dimension);
                 };
-                const setViewport = c.setViewport.bind(c);
+                const setViewport = c.twoD.setViewport.bind(c.twoD);
                 let restores = 0;
-                c.setViewport = incoming => {
+                c.twoD.setViewport = incoming => {
                     setViewport(incoming);
                     if (c.getGraphData().nodes.length === 15 && Math.round(incoming?.centerX ?? 0) === viewport.centerX) {
                         restores += 1;
@@ -196,7 +203,7 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => canvas().evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length), { timeout: 15000 }).toBe(15);
             await expect.poll(async () => Number(await canvas().getAttribute("data-saved-viewport-applied"))).toBeGreaterThanOrEqual(2);
             await expect.poll(() => canvas().evaluate(element => {
-                const viewport = (element as FalkorDBCanvas).getViewport();
+                const viewport = (element as FalkorDBCanvas).twoD.getViewport();
                 return viewport && { zoom: Math.round(viewport.zoom * 100), centerX: Math.round(viewport.centerX), centerY: Math.round(viewport.centerY) };
             })).toEqual({ zoom: 175, centerX: 123, centerY: -87 });
         } finally {

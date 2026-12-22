@@ -4,7 +4,7 @@ import type { AIProvider } from "@/lib/ai-provider-utils";
 import type { LocalProvider } from "@/lib/local-llm-utils";
 import { CanvasLayout, ConnectionInfo, ConnectionType, CustomizingRef, GraphData, GraphRef, HistoryQuery, Label, Panel, Relationship, Tab, UDFEntry, UDFEntryWithCode } from "@/lib/utils";
 import type { DiagnosticsResult } from "@/lib/cypherDiagnostics";
-import type { CanvasDimension, LayoutMode, ViewportState } from "@falkordb/canvas";
+import type { CanvasDimension, LayoutMode, TwoDViewportState } from "@falkordb/canvas";
 import type { SessionConnection } from "next-auth";
 import type { LanguageConfig } from "./EditorComponent";
 import { Graph, GraphInfo } from "../api/graph/model";
@@ -290,8 +290,8 @@ type GraphTabsContextType = {
 
 type ForceGraphContextType = {
   canvasRef: GraphRef;
-  viewport: ViewportState;
-  setViewport: Dispatch<SetStateAction<ViewportState>>;
+  viewport: TwoDViewportState;
+  setViewport: Dispatch<SetStateAction<TwoDViewportState>>;
   data: GraphData;
   setData: Dispatch<SetStateAction<GraphData>>;
   graphData: CanvasLayout | undefined;

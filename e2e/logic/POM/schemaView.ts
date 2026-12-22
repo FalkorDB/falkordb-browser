@@ -281,9 +281,9 @@ export default class SchemaView extends GraphPage {
     return this.page.evaluate(() => {
       const canvas = document.querySelector(
         '[data-testid="schemaView"] falkordb-canvas'
-      ) as { getViewport?: () => SchemaViewport | undefined } | null;
+      ) as { twoD?: { getViewport?: () => SchemaViewport | undefined } } | null;
 
-      return canvas?.getViewport?.();
+      return canvas?.twoD?.getViewport?.();
     });
   }
 
@@ -292,10 +292,10 @@ export default class SchemaView extends GraphPage {
     await this.page.evaluate((target) => {
       const canvas = document.querySelector(
         '[data-testid="schemaView"] falkordb-canvas'
-      ) as { setViewport?: (viewport: SchemaViewport) => void } | null;
+      ) as { twoD?: { setViewport?: (viewport: SchemaViewport) => void } } | null;
 
-      if (!canvas?.setViewport) throw new Error("Schema canvas is not mounted");
-      canvas.setViewport(target);
+      if (!canvas?.twoD?.setViewport) throw new Error("Schema canvas is not mounted");
+      canvas.twoD.setViewport(target);
     }, viewport);
   }
 

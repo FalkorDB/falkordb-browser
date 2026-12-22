@@ -31,8 +31,14 @@ const stubCanvas = (nodes: StubNode[], dimension: "2d" | "3d" = "2d") => {
         getGraphData: () => ({ nodes: state.nodes, links: [] }),
         setData: (data: unknown) => { state.setDataCalls += 1; state.lastSetData = data; },
         refresh: () => { state.refreshCalls += 1; },
-        // The canvas only has a 2D renderer to hand back while it shows 2D.
-        getGraph: () => (dimension === "2d" ? {} : undefined),
+        twoD: {
+            getGraph: () => {
+                if (dimension !== "2d") {
+                    throw new Error("[FalkorDBCanvas] 2D renderer is not active (current renderer: 3D)");
+                }
+                return {};
+            },
+        },
     } as unknown as FalkorDBCanvas;
 
     return { canvas, state };

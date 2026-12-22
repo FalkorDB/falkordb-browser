@@ -2,7 +2,7 @@
 
 import { Dispatch, ReactNode, SetStateAction, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
-import type { CanvasDimension, FalkorDBCanvas, LayoutMode, ViewportState, NodeShape } from "@falkordb/canvas";
+import type { CanvasDimension, FalkorDBCanvas, LayoutMode, TwoDViewportState, NodeShape } from "@falkordb/canvas";
 import { NODE_SIZE } from "@falkordb/canvas";
 import { useToast } from "@/components/ui/use-toast";
 import ForceGraph from "@/app/components/ForceGraph";
@@ -20,6 +20,7 @@ import {
     SchemaSnapshot,
     captureCanvasLayout,
     convertToCanvasData,
+    getActiveTwoDViewport,
     getActiveConnectionIdGlobal,
     getSchema,
     isAbortError,
@@ -93,7 +94,7 @@ type SchemaCache = {
     hiddenRelationships: string[];
     graphData: CanvasLayout | undefined;
     /** Undefined until the canvas has been framed once; a zeroed one would blank the view. */
-    viewport: ViewportState | undefined;
+    viewport: TwoDViewportState;
     layout: LayoutMode;
     direction: string;
     dimension: CanvasDimension;
@@ -487,7 +488,7 @@ function SchemaGraph({ cacheKey, storedMeta, selectedElements, setSelectedElemen
         const positions = canvas ? captureCanvasLayout(canvas)?.positions : undefined;
 
         if (canvas && positions?.length) {
-            if (Date.now() >= restorePendingUntilRef.current) setViewport(canvas.getViewport());
+            if (Date.now() >= restorePendingUntilRef.current) setViewport(getActiveTwoDViewport(canvas));
 
             restorePendingUntilRef.current = Date.now() + CANVAS_AUTO_ZOOM_DELAY;
             setGraphData({ data: convertToCanvasData(schemaGraph.Elements, SCHEMA_NODE_SHAPE), positions });

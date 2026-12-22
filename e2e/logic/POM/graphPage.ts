@@ -1315,12 +1315,18 @@ export default class GraphPage extends BasePage {
    */
   async getCanvasDimension(): Promise<"2d" | "3d" | null> {
     return this.page.evaluate(() => {
-      const canvas = document.querySelector("falkordb-canvas") as (HTMLElement & { getDimension(): "2d" | "3d"; getGraph(): unknown }) | null;
+      const canvas = document.querySelector("falkordb-canvas");
       if (!canvas) return null;
-      // getDimension reports a switch as soon as it is asked for; the renderer
-      // in place is what shows it has happened.
-      const drawn = canvas.getGraph() === undefined ? "3d" : "2d";
-      return canvas.getDimension() === drawn ? drawn : null;
+      const dimension = canvas.getDimension();
+      try {
+        if (dimension === "2d") canvas.twoD.getGraph();
+        else canvas.threeD.getGraph();
+        return dimension;
+      } catch (error) {
+        const renderer = dimension === "2d" ? "2D" : "3D";
+        if (error instanceof Error && error.message.startsWith(`[FalkorDBCanvas] ${renderer} renderer is not active`)) return null;
+        throw error;
+      }
     });
   }
 
