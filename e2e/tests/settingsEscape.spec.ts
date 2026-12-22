@@ -32,6 +32,22 @@ for (const save of [false, true]) {
     });
 }
 
+test("@admin Escape pressed the moment a setting changes still prompts", async ({ page }) => {
+    const settings = new SettingsBrowserPage(page);
+    await page.addInitScript(() => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v9999.0.0");
+    });
+    await page.goto(`${baseUrl}/graph`);
+    await new HeaderComponent(page).clickOnSettingsBtn();
+    await settings.expandUserExperienceSection();
+    await settings.pressEscapeWhenShowPropertyKeyPrefixChanges();
+    await settings.clickShowPropertyKeyPrefixSwitch();
+
+    await expect(settings.unsavedSettingsToast).toBeVisible();
+    await expect(page).toHaveURL(/\/settings/);
+});
+
 test.describe("@admin Leave & Save with an invalid 'Store latest interactions' value", () => {
     test.beforeEach(async ({ page }) => {
         await page.addInitScript(() => {
