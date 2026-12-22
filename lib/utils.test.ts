@@ -61,6 +61,7 @@ const {
   securedFetch,
   setActiveConnectionIdGlobal,
   supersedeGraphLists,
+  normalizeCaptionKeys,
   toUserFriendlyMessage,
 } = await import("./utils.ts");
 
@@ -2769,3 +2770,19 @@ function installMockEventSource(): {
     },
   };
 }
+
+describe("normalizeCaptionKeys", () => {
+  it("keeps stored tuples and converts the old string format", () => {
+    assert.deepEqual(normalizeCaptionKeys([["name", true], "title"]), [["name", true], ["title", false]]);
+  });
+
+  it("drops malformed entries", () => {
+    assert.deepEqual(normalizeCaptionKeys([null, 3, [], [null, true], {}, ["name", "yes"]]), [["name", false]]);
+  });
+
+  it("falls back to the defaults when nothing usable is stored", () => {
+    for (const raw of [null, {}, "name"]) {
+      assert.deepEqual(normalizeCaptionKeys(raw), [["name", false], ["title", false]]);
+    }
+  });
+});
