@@ -386,7 +386,20 @@ test.describe("@admin Graph tabs", () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "false");
+            const parseResponse = Response.prototype.json;
+            Response.prototype.json = function () {
+                const isStaleProbe = this.headers.get("x-tutorial-stale-stubs") === "1";
+                const parsed: Promise<unknown> = parseResponse.call(this);
+                if (!isStaleProbe) return parsed;
+                return parsed.then(body => {
+                    // This task runs after the provider's JSON-await continuation.
+                    window.setTimeout(() => window.dispatchEvent(new Event("tutorial-stale-stubs-handled")), 0);
+                    return body;
+                });
+            };
+        });
         let releaseStaleList!: () => void;
         const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
         let releaseStaleStubs!: () => void;
@@ -412,7 +425,10 @@ test.describe("@admin Graph tabs", () => {
             if (staleGraphResponseReleased && !staleStubsReleased) {
                 heldStaleStubs += 1;
                 await staleStubsGate;
-                await route.fulfill({ json: { stubs: [] } });
+                await route.fulfill({
+                    json: { stubs: [] },
+                    headers: { "x-tutorial-stale-stubs": "1" },
+                });
                 staleStubsFulfilled += 1;
                 return;
             }
@@ -454,9 +470,15 @@ test.describe("@admin Graph tabs", () => {
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
             await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
             const heldStaleStubCount = heldStaleStubs;
+            const browserStaleStubsHandled = page.evaluate(() => new Promise<void>(resolve => {
+                window.addEventListener("tutorial-stale-stubs-handled", () => resolve(), { once: true });
+            }));
             staleStubsReleased = true;
             releaseStaleStubs();
-            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            await Promise.all([
+                expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount),
+                browserStaleStubsHandled,
+            ]);
             await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 

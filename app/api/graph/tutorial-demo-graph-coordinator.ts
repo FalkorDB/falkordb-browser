@@ -30,6 +30,48 @@ const coordinatorSchema = nodeSchema.extend({
 type Endpoint = { host: string; port: number; tls: boolean; ca?: string };
 export type TutorialDemoGraphCoordinator = z.infer<typeof coordinatorSchema>;
 
+export async function connectCoordinatorWithTimeout<T>(
+    connect: () => Promise<T>,
+    abort: () => void,
+    timeoutMs = 5_000,
+): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    let aborted = false;
+    const abortOnce = () => {
+        if (aborted) return;
+        aborted = true;
+        abort();
+    };
+    const timeoutError = new Error("Tutorial demo graph coordinator connection timed out");
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            timedOut = true;
+            try {
+                abortOnce();
+            } catch (error) {
+                reject(new AggregateError([timeoutError, error], "Failed to abort timed out coordinator connection"));
+                return;
+            }
+            reject(timeoutError);
+        }, timeoutMs);
+    });
+    try {
+        return await Promise.race([connect(), timeout]);
+    } catch (error) {
+        if (!timedOut) {
+            try {
+                abortOnce();
+            } catch (abortError) {
+                throw new AggregateError([error, abortError], "Failed to abort coordinator connection");
+            }
+        }
+        throw error;
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
+}
+
 export async function createCoordinatorCommandClient(
     config: TutorialDemoGraphCoordinator,
     open: (config: TutorialDemoGraphCoordinator) => Promise<TutorialDemoGraphLockClient & { close(): Promise<void> }>,
@@ -171,12 +213,7 @@ export async function acquireCoordinatedTutorialDemoGraphLocks(
                 socket: { ...options.socket, connectTimeout: 5_000, reconnectStrategy: false },
             });
             redis.on("error", () => console.error("Tutorial demo graph coordinator connection error"));
-            try {
-                await redis.connect();
-            } catch (error) {
-                if (redis.isOpen) redis.destroy();
-                throw error;
-            }
+            await connectCoordinatorWithTimeout(() => redis.connect(), () => redis.destroy());
             const abort = () => { if (redis.isOpen) redis.destroy(); };
             return { connection: Promise.resolve(redis), abort, async close() { abort(); } };
         }),

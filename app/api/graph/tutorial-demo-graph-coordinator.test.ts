@@ -3,6 +3,7 @@ import test from "node:test";
 import {
     acquireCoordinatedTutorialDemoGraphLocks,
     buildCoordinatorConnectionOptions,
+    connectCoordinatorWithTimeout,
     createCoordinatorCommandClient,
     resolveTutorialDemoGraphCoordinator,
     withTutorialDemoGraphLocks,
@@ -171,6 +172,71 @@ test("aborts and closes the dedicated coordinator when a lock command stalls", a
     await assert.rejects(result, TutorialDemoGraphLockUnavailableError);
     assert.equal(aborted, 1);
     assert.equal(closed, 1);
+});
+
+test("aborts a coordinator connection whose handshake exceeds the deadline", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let aborted = 0;
+    let settled = false;
+    const connection = connectCoordinatorWithTimeout(
+        () => new Promise<never>(() => {}),
+        () => { aborted += 1; },
+    );
+    void connection.then(() => { settled = true; }, () => { settled = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(settled, true);
+    await assert.rejects(connection, /connection timed out/);
+    assert.equal(aborted, 1);
+});
+
+test("clears the coordinator handshake deadline after a successful connection", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let aborted = 0;
+    assert.equal(await connectCoordinatorWithTimeout(async () => "connected", () => { aborted += 1; }), "connected");
+    t.mock.timers.tick(5_000);
+    assert.equal(aborted, 0);
+});
+
+test("aborts a coordinator connection that fails before its deadline", async () => {
+    let aborted = 0;
+    await assert.rejects(
+        connectCoordinatorWithTimeout(async () => { throw new Error("handshake failed"); }, () => { aborted += 1; }),
+        /handshake failed/,
+    );
+    assert.equal(aborted, 1);
+});
+
+test("preserves timeout and abort errors when timed-out connection cleanup fails", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const cleanupError = new Error("destroy failed");
+    const connection = connectCoordinatorWithTimeout(
+        () => new Promise<never>(() => {}),
+        () => { throw cleanupError; },
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+    await assert.rejects(connection, (error: unknown) =>
+        error instanceof AggregateError
+        && error.errors[0] instanceof Error
+        && error.errors[0].message.includes("connection timed out")
+        && error.errors[1] === cleanupError,
+    );
+});
+
+test("preserves connection and abort errors when failed connection cleanup fails", async () => {
+    const connectionError = new Error("handshake failed");
+    const cleanupError = new Error("destroy failed");
+    await assert.rejects(
+        connectCoordinatorWithTimeout(
+            async () => { throw connectionError; },
+            () => { throw cleanupError; },
+        ),
+        (error: unknown) => error instanceof AggregateError
+            && error.errors[0] === connectionError
+            && error.errors[1] === cleanupError,
+    );
 });
 
 test("does not connect a coordinator for an ordinary graph", async () => {
