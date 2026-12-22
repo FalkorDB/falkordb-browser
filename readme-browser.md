@@ -1,5 +1,6 @@
 # FalkorDB Browser — Features
 FalkorDB Browser is a web UI for exploring, querying, and managing FalkorDB graphs.
+It supports FalkorDB 4.x and 6.x deployments on Redis or Valkey.
 It allows a developer to interact with graphs loaded to FaklorDB, explore how specific queries behave and review the current data model.
 
 

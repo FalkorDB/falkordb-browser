@@ -5,20 +5,7 @@ permissions:
 on:
   push:
     branches: [ main, staging ]
-    paths-ignore:
-      - '**/*.md'
-      - 'LICENSE.txt'
-      - 'helm/**'
-      - '.github/workflows/helm-chart.yml'
-      - '.github/dependabot.yml'
   pull_request:
-    branches: [ main, staging ]
-    paths-ignore:
-      - '**/*.md'
-      - 'LICENSE.txt'
-      - 'helm/**'
-      - '.github/workflows/helm-chart.yml'
-      - '.github/dependabot.yml'
   workflow_call:
     secrets:
       RUN_BROWSER_TESTS:
@@ -33,8 +20,75 @@ concurrency:
 
 env:
   ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY || 'a3f5d8c2b7e4f1a0c9d6e8b2f5a7c3d1e9f2a4b8c6d3e7f1a5b9c2d8e4f0a6b3' }}
+  # Pinned server images for steps that start containers. Job `services` cannot
+  # read `env`, so the smoke and shard services repeat these tags as literals
+  # (as does drift-canary.yml for 4.x): bump every copy together.
+  FALKORDB_4X_IMAGE: falkordb/falkordb:v4.22.5
+  FALKORDB_6X_IMAGE: falkordb/falkordb:6.2.1
 
 jobs:
+  smoke-tests:
+    name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        falkordb: [4, 6]
+    services:
+      falkordb:
+        image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --progress=false
+      - name: Verify FalkorDB server line
+        run: node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6379
+      - name: Run smoke tests against FalkorDB
+        run: npm run test:smoke
+        env:
+          FALKORDB_SMOKE: "1"
+          FALKORDB_URL: redis://localhost:6379
+          FALKORDB_LINE: ${{ matrix.falkordb }}
+          NODE_V8_COVERAGE: coverage/raw/smoke
+      - name: Build the smoke coverage report
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke
+      - name: Upload coverage reports to Codecov
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/smoke/codecov.json
+          disable_search: true
+          flags: smoke
+          name: smoke-${{ matrix.falkordb }}x
+          fail_ci_if_error: false
+      - name: Keep the coverage report
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-smoke-${{ matrix.falkordb }}x
+          path: coverage/smoke/
+          retention-days: 3
+          if-no-files-found: ignore
+          overwrite: true
+
   setup-and-build:
     name: Setup, cache dependencies, and build
     runs-on: ubuntu-latest
@@ -109,7 +163,7 @@ jobs:
           if-no-files-found: error
 
   test-shards:
-    name: Run tests (shard ${{ matrix.shard }}/6)
+    name: Run tests (FalkorDB ${{ matrix.falkordb }}.x, shard ${{ matrix.shard }}/6)
     needs: setup-and-build
     timeout-minutes: 60
     runs-on: ubuntu-latest
@@ -117,17 +171,18 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
+        falkordb: [4, 6]
 
     services:
       falkordb:
-        image: falkordb/falkordb:v4.18.10
+        image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
         ports:
           - 6379:6379
         # Shared IMPORT_FOLDER so Load CSV (file:// mode) can hand files to the DB.
         volumes:
           - /tmp/fdb-import:/var/lib/FalkorDB/import
       falkordb-pat:
-        image: falkordb/falkordb:v4.18.10
+        image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
         ports:
           - 6380:6379
 
@@ -164,6 +219,10 @@ jobs:
           echo "Waiting for FalkorDB PAT (port 6380)..."
           timeout 60s bash -c 'until echo PING | nc -w 2 localhost 6380 | grep -q PONG; do sleep 1; done'
           echo "FalkorDB PAT (port 6380) is ready"
+      - name: Verify FalkorDB server line
+        run: |
+          node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6379
+          node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6380
       - name: Start ACL persistence fixture
         run: |
           acl_dir="$RUNNER_TEMP/falkordb-reauth-acl"
@@ -177,8 +236,9 @@ jobs:
           docker run --detach --rm --name falkordb-reauth-acl --publish 6381:6379 \
             --volume "$acl_dir:/var/lib/falkordb/data" \
             --env REDIS_ARGS="/var/lib/falkordb/data/redis.conf" \
-            falkordb/falkordb:v4.18.10
+            ${{ matrix.falkordb == 4 && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
           timeout 60s bash -c 'until echo PING | nc -w 2 localhost 6381 | grep -q PONG; do sleep 1; done'
+          node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6381
           aclfile="$(docker exec falkordb-reauth-acl redis-cli --raw CONFIG GET aclfile | tail -n 1)"
           if [ "$aclfile" != "/var/lib/falkordb/data/users.acl" ]; then
             echo "::error::ACL persistence fixture loaded unexpected aclfile: $aclfile"
@@ -189,6 +249,7 @@ jobs:
       - name: Run Playwright tests (shard ${{ matrix.shard }} of 6)
         env:
           OPENAI_TOKEN: ${{ secrets.OPENAI_TOKEN }}
+          FALKORDB_LINE: ${{ matrix.falkordb }}
         run: |
           # Shared IMPORT_FOLDER for Load CSV file:// mode. The falkordb service
           # bind-mounts /tmp/fdb-import (created by Docker as root); make it
@@ -211,7 +272,8 @@ jobs:
           # 3 parallel workers exceed the default 200 req/min per API path.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           status=0
           npx playwright test \
@@ -259,14 +321,7 @@ jobs:
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -282,7 +337,7 @@ jobs:
           files: ./coverage/e2e/codecov.json
           disable_search: true
           flags: e2e
-          name: e2e-shard-${{ matrix.shard }}
+          name: e2e-${{ matrix.falkordb }}x-shard-${{ matrix.shard }}
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
@@ -292,7 +347,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-e2e-shard-${{ matrix.shard }}
+          name: coverage-e2e-${{ matrix.falkordb }}x-shard-${{ matrix.shard }}
           path: coverage/e2e/
           retention-days: 3
           if-no-files-found: ignore
@@ -301,7 +356,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-results-shard-${{ matrix.shard }}-${{ github.run_id }}
+          name: playwright-results-${{ matrix.falkordb }}x-shard-${{ matrix.shard }}-${{ github.run_id }}
           path: |
             test-results/
             !test-results/**/trace.zip
@@ -311,7 +366,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-shard-${{ matrix.shard }}-${{ github.run_id }}
+          name: playwright-report-${{ matrix.falkordb }}x-shard-${{ matrix.shard }}-${{ github.run_id }}
           path: |
             playwright-report/
             !playwright-report/**/*.zip
@@ -321,25 +376,29 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nextjs-logs-shard-${{ matrix.shard }}-${{ github.run_id }}
+          name: nextjs-logs-${{ matrix.falkordb }}x-shard-${{ matrix.shard }}-${{ github.run_id }}
           path: nextjs.log
           retention-days: 3
           if-no-files-found: ignore
 
   run-stateless-tests:
-    name: Run stateless tests
+    name: Run stateless tests (FalkorDB ${{ matrix.falkordb }}.x)
     needs: setup-and-build
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        falkordb: [4, 6]
 
     # A FalkorDB of its own: the tests count the server's connections to it.
     services:
       falkordb:
-        image: falkordb/falkordb:v4.18.10
+        image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
         ports:
           - 6379:6379
       falkordb-pat:
-        image: falkordb/falkordb:v4.18.10
+        image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
         ports:
           - 6380:6379
 
@@ -372,8 +431,13 @@ jobs:
         run: |
           timeout 60s bash -c 'until echo PING | nc -w 2 localhost 6379 | grep -q PONG; do sleep 1; done'
           timeout 60s bash -c 'until echo PING | nc -w 2 localhost 6380 | grep -q PONG; do sleep 1; done'
+      - name: Verify FalkorDB server line
+        run: |
+          node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6379
+          node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6380
       - name: Run stateless tests
         run: |
+          export FALKORDB_LINE=${{ matrix.falkordb }}
           export SERVER_STATE=stateless
           export NEXTAUTH_URL="http://localhost:3000/"
           export NEXTAUTH_SECRET=SECRET
@@ -383,20 +447,14 @@ jobs:
           export PAT_FALKORDB_USERNAME=default
           export PAT_FALKORDB_GRAPH_NAME=token_management
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --project="[Stateless] - Chromium" --workers=1 --reporter=dot,list,html
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -412,7 +470,7 @@ jobs:
           files: ./coverage/e2e/codecov.json
           disable_search: true
           flags: e2e
-          name: e2e-stateless
+          name: e2e-${{ matrix.falkordb }}x-stateless
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
@@ -422,7 +480,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-e2e-stateless
+          name: coverage-e2e-${{ matrix.falkordb }}x-stateless
           path: coverage/e2e/
           retention-days: 3
           if-no-files-found: ignore
@@ -431,7 +489,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-results-stateless-${{ github.run_id }}
+          name: playwright-results-stateless-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             test-results/
             !test-results/**/trace.zip
@@ -441,7 +499,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-stateless-${{ github.run_id }}
+          name: playwright-report-stateless-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             playwright-report/
             !playwright-report/**/*.zip
@@ -451,16 +509,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nextjs-logs-stateless-${{ github.run_id }}
+          name: nextjs-logs-stateless-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: nextjs.log
           retention-days: 3
           if-no-files-found: ignore
 
   run-tls-tests:
-    name: Run TLS tests
+    name: Run TLS tests (FalkorDB ${{ matrix.falkordb }}.x)
     needs: setup-and-build
     timeout-minutes: 60
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        falkordb: [4, 6]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -491,24 +553,26 @@ jobs:
         run: |
           mkdir -p tls
           # Start container in background and wait for certificate generation
-          CONTAINER_ID=$(docker run --rm -d -e TLS=1 -v $(pwd)/tls:/var/lib/falkordb/tls falkordb/falkordb:v4.18.10)
+          CONTAINER_ID=$(docker run --rm -d -e TLS=1 -v $(pwd)/tls:/var/lib/falkordb/tls ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }})
           echo "Started certificate generation container: $CONTAINER_ID"
           
-          # Wait for certificates to be generated (look for "Ready to accept connections tls")
-          timeout 300 bash -c '
+          # Both lines log this once the certificates and DH parameters exist;
+          # DH generation alone can take tens of seconds.
+          if ! timeout 300 bash -c '
             while ! docker logs '"$CONTAINER_ID"' 2>&1 | grep -q "Ready to accept connections tls"; do
               echo "Waiting for certificate generation..."
               sleep 5
             done
-          ' || true
-          
-          # Stop the container gracefully once certificates are ready
-          echo "Certificates generated, stopping container..."
-          docker stop $CONTAINER_ID || true
+          '; then
+            echo "Certificate generation did not finish:"
+            docker logs "$CONTAINER_ID" 2>&1 | tail -50 || true
+            exit 1
+          fi
+          docker stop "$CONTAINER_ID"
 
-          # The container writes the private keys as root with mode 600, so the
-          # browser under test cannot read client.key when the mTLS test uploads
-          # it. The FalkorDB container still reads them as root.
+          # The container writes the private keys with mode 600 under a container
+          # user, so the browser under test cannot read client.key when the mTLS
+          # test uploads it. Both 4.22.5 and 6.2.1 still start with runner-owned keys.
           sudo chown -R "$(id -u):$(id -g)" tls
 
           echo "Generated certificates:"
@@ -542,7 +606,7 @@ jobs:
             -v $(pwd)/redis.conf:/var/lib/falkordb/data/redis.conf \
             -e REDIS_ARGS="/var/lib/falkordb/data/redis.conf" \
             -v $(pwd)/tls:/var/lib/falkordb/tls \
-            falkordb/falkordb:v4.18.10
+            ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
           echo "Container started with ID: $(docker ps -q -f name=falkordb-tls)"
       - name: Start FalkorDB with mutual TLS
         run: |
@@ -550,17 +614,20 @@ jobs:
             -v $(pwd)/redis-mtls.conf:/var/lib/falkordb/data/redis.conf \
             -e REDIS_ARGS="/var/lib/falkordb/data/redis.conf" \
             -v $(pwd)/tls:/var/lib/falkordb/tls \
-            falkordb/falkordb:v4.18.10
+            ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
       - name: Wait for FalkorDB TLS and mutual TLS to be ready
         run: |
-          echo "Checking TLS container status:"
-          docker ps -a --filter name=falkordb-tls
-          if docker ps --filter name=falkordb-tls --filter status=running | grep -q falkordb-tls; then
-            echo "Container is running successfully"
-            echo "Container logs:"
-            docker logs falkordb-tls
+          if timeout 60 bash -c '
+            until docker exec falkordb-tls redis-cli --tls \
+                --cacert /var/lib/falkordb/tls/ca.crt \
+                --cert /var/lib/falkordb/tls/client.crt \
+                --key /var/lib/falkordb/tls/client.key PING 2>/dev/null | grep -qx PONG; do
+              sleep 1
+            done
+          '; then
+            echo "FalkorDB answers mTLS PING"
           else
-            echo "Container failed to start or exited. Full container details:"
+            echo "FalkorDB TLS did not become ready. Full container details:"
             docker ps -a --filter name=falkordb-tls
             echo "Getting logs from container (even if exited):"
             docker logs falkordb-tls 2>&1 || echo "No logs available"
@@ -605,10 +672,12 @@ jobs:
       - name: Run TLS tests
         env:
           SKIP_SERVER_IDENTITY_CHECK: "true"
+          FALKORDB_LINE: ${{ matrix.falkordb }}
           E2E_AUTH_SERVER_LOG: nextjs.log
         run: |
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --workers=1 --reporter=dot,list,html --project="[TLS - Chromium]" --project="[TLS - Firefox]"
       - name: Cleanup TLS certificates
@@ -627,14 +696,7 @@ jobs:
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -650,7 +712,7 @@ jobs:
           files: ./coverage/e2e/codecov.json
           disable_search: true
           flags: e2e
-          name: e2e-tls
+          name: e2e-${{ matrix.falkordb }}x-tls
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
@@ -660,7 +722,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-e2e-tls
+          name: coverage-e2e-${{ matrix.falkordb }}x-tls
           path: coverage/e2e/
           retention-days: 3
           if-no-files-found: ignore
@@ -669,7 +731,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-results-tls-${{ github.run_id }}
+          name: playwright-results-tls-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             test-results/
             !test-results/**/trace.zip
@@ -679,7 +741,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-tls-${{ github.run_id }}
+          name: playwright-report-tls-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             playwright-report/
             !playwright-report/**/*.zip
@@ -689,16 +751,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nextjs-logs-tls-${{ github.run_id }}
+          name: nextjs-logs-tls-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: nextjs.log
           retention-days: 3
           if-no-files-found: ignore
 
   run-cluster-tests:
-    name: Run cluster tests
+    name: Run cluster tests (FalkorDB ${{ matrix.falkordb }}.x)
     needs: setup-and-build
     timeout-minutes: 60
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        falkordb: [4, 6]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -725,80 +791,46 @@ jobs:
         with:
           name: nextjs-build-${{ github.run_id }}
           path: .next/
-      - name: Start FalkorDB cluster nodes
+      - name: Start a FalkorDB cluster
         run: |
-          echo "Starting 3 FalkorDB cluster nodes..."
-          
-          # Start node1 on port 6380
-          docker run -d \
-            --name node1 \
-            -p 6380:6379 \
-            -e BROWSER=0 \
-            -e "REDIS_ARGS=--protected-mode no" \
-            falkordb/falkordb:v4.18.10
-          
-          # Start node2 on port 6381  
-          docker run -d \
-            --name node2 \
-            -p 6381:6379 \
-            -e BROWSER=0 \
-            -e "REDIS_ARGS=--protected-mode no" \
-            falkordb/falkordb:v4.18.10
-          
-          # Start node3 on port 6382
-          docker run -d \
-            --name node3 \
-            -p 6382:6379 \
-            -e BROWSER=0 \
-            -e "REDIS_ARGS=--protected-mode no" \
-            falkordb/falkordb:v4.18.10
-            
-          echo "All cluster nodes started"
-      - name: Wait for cluster nodes to be ready
-        run: |
-          echo "Waiting for cluster nodes to initialize..."
-          sleep 30
-          
-          echo "Checking cluster node connectivity:"
-          
-          # Check each port with timeout and retry
-          for port in 6380 6381 6382; do
-            echo "Testing connection to localhost:$port..."
-            max_attempts=10
-            attempt=1
-            
-            while [ $attempt -le $max_attempts ]; do
-              if nc -zv localhost $port 2>/dev/null; then
-                echo "Port $port is accessible (attempt $attempt)"
-                break
-              else
-                echo "Port $port not ready yet (attempt $attempt/$max_attempts)"
-                if [ $attempt -eq $max_attempts ]; then
-                  echo "Port $port failed to become accessible after $max_attempts attempts"
-                  docker logs node$((port - 6379)) || echo "Failed to get logs for node$((port - 6379))"
-                  exit 1
-                fi
-                sleep 3
-              fi
-              attempt=$((attempt + 1))
-            done
+          # Three masters on 6380-6382. Host networking makes the addresses the
+          # nodes advertise (and return in MOVED redirects) reachable from the app.
+          for i in 1 2 3; do
+            port=$((6379 + i))
+            docker run -d --name node$i --network host -e BROWSER=0 \
+              -e "REDIS_ARGS=--port $port --bind 127.0.0.1 --protected-mode no --cluster-enabled yes --cluster-config-file nodes-$port.conf --cluster-node-timeout 5000" \
+              ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
           done
-          
-          echo "All cluster nodes are accessible!"
-          
-          # Show container status
-          echo "Container status:"
-          docker ps --filter "name=node[1-3]"
-          
-          # Show brief logs for each node
-          for i in {1..3}; do
-            echo "--- Node$i logs (last 5 lines) ---"
-            docker logs node$i 2>&1 | tail -5 || echo "No logs available for node$i"
+          for i in 1 2 3; do
+            port=$((6379 + i))
+            if ! timeout 60s bash -c "until docker exec node$i redis-cli -p $port PING 2>/dev/null | grep -qx PONG; do sleep 1; done"; then
+              echo "::error::node$i did not start"
+              docker logs --tail 50 node$i
+              exit 1
+            fi
           done
+          docker exec node1 redis-cli --cluster create 127.0.0.1:6380 127.0.0.1:6381 127.0.0.1:6382 \
+            --cluster-replicas 0 --cluster-yes
+          for i in 1 2 3; do
+            port=$((6379 + i))
+            if ! timeout 60s bash -c "until docker exec node$i redis-cli -p $port CLUSTER INFO | grep -q '^cluster_state:ok'; do sleep 1; done"; then
+              echo "::error::node$i never reached cluster_state:ok"
+              docker exec node$i redis-cli -p $port CLUSTER INFO
+              exit 1
+            fi
+          done
+          docker exec node1 redis-cli -p 6380 CLUSTER NODES
+      - name: Verify FalkorDB server line
+        run: node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6380
       - name: Run cluster tests
         run: |
+          export FALKORDB_LINE=${{ matrix.falkordb }}
+          # 4 parallel workers in two browsers share one client IP and exceed the
+          # default 200 req/min on /api/auth/session; a 429 there signs the page out.
+          export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" npm start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --grep "@cluster" --workers=4 --reporter=dot,list,html
       - name: Cleanup cluster
@@ -812,14 +844,7 @@ jobs:
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |
-          # The server writes its V8 coverage as it exits. Only ours: the FalkorDB
-          # service containers run a next-server of their own, as root.
-          if ! pkill -TERM -u "$(id -u)" -f "[n]ext-server"; then
-            echo "::error::Found no Next.js server to stop: the e2e report would have no server coverage"
-            exit 1
-          fi
-          timeout 60s bash -c 'while pgrep -u "$(id -u)" -f "[n]ext-server" > /dev/null; do sleep 1; done'
-          # npm writes V8 coverage too, so look for the server's own.
+          node .github/scripts/stop-e2e-server.mjs "$RUNNER_TEMP/e2e-server.pid"
           if ! grep -qsF '/.next/server/' coverage/raw/e2e/coverage-*.json; then
             echo "::error::The Next.js server wrote no V8 coverage"
             exit 1
@@ -835,7 +860,7 @@ jobs:
           files: ./coverage/e2e/codecov.json
           disable_search: true
           flags: e2e
-          name: e2e-cluster
+          name: e2e-${{ matrix.falkordb }}x-cluster
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
@@ -845,7 +870,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-e2e-cluster
+          name: coverage-e2e-${{ matrix.falkordb }}x-cluster
           path: coverage/e2e/
           retention-days: 3
           if-no-files-found: ignore
@@ -854,7 +879,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-results-cluster-${{ github.run_id }}
+          name: playwright-results-cluster-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             test-results/
             !test-results/**/trace.zip
@@ -864,7 +889,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-cluster-${{ github.run_id }}
+          name: playwright-report-cluster-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             playwright-report/
             !playwright-report/**/*.zip
@@ -874,16 +899,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nextjs-logs-cluster-${{ github.run_id }}
+          name: nextjs-logs-cluster-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: nextjs.log
           retention-days: 3
           if-no-files-found: ignore
 
   run-smoke-docker-tests:
-    name: Run smoke tests against local docker build
+    name: Run smoke tests against local docker build (FalkorDB ${{ matrix.falkordb }}.x)
     needs: setup-and-build
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        falkordb: [4, 6]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -922,7 +951,7 @@ jobs:
         run: |
           docker run -d --name falkordb-core -p 6379:6379 \
             -e "REDIS_ARGS=--protected-mode no" \
-            falkordb/falkordb:v4.18.10
+            ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
       - name: Start locally-built browser container
         run: |
           # A random per-run secret: the entrypoint refuses to start on a
@@ -938,8 +967,11 @@ jobs:
           timeout 60s bash -c 'while !</dev/tcp/localhost/6379; do sleep 1; done'
           echo "Waiting for locally-built browser container on :3000..."
           timeout 90s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
+      - name: Verify FalkorDB server line
+        run: node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6379
       - name: Run smoke Playwright tests against local docker build
         run: |
+          export FALKORDB_LINE=${{ matrix.falkordb }}
           PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/shipped-image \
             npx playwright test \
             --project="[Smoke] - Chromium" \
@@ -995,14 +1027,14 @@ jobs:
           files: ./coverage/e2e/codecov.json
           disable_search: true
           flags: e2e
-          name: e2e-docker
+          name: e2e-${{ matrix.falkordb }}x-docker
           fail_ci_if_error: false
       - name: Keep the coverage report
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-e2e-docker
+          name: coverage-e2e-${{ matrix.falkordb }}x-docker
           path: coverage/e2e/
           retention-days: 3
           if-no-files-found: ignore
@@ -1013,6 +1045,7 @@ jobs:
           mkdir -p docker-logs
           docker logs falkordb-browser > docker-logs/falkordb-browser.log 2>&1 || true
           docker logs falkordb-core > docker-logs/falkordb-core.log 2>&1 || true
+
           if docker inspect falkordb-browser-coverage > /dev/null 2>&1; then
             docker logs falkordb-browser-coverage > docker-logs/falkordb-browser-coverage.log 2>&1 || true
           fi
@@ -1029,7 +1062,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-results-smoke-docker-${{ github.run_id }}
+          name: playwright-results-smoke-docker-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             test-results/
             !test-results/**/trace.zip
@@ -1039,7 +1072,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-smoke-docker-${{ github.run_id }}
+          name: playwright-report-smoke-docker-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: |
             playwright-report/
             !playwright-report/**/*.zip
@@ -1049,7 +1082,28 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: docker-logs-smoke-${{ github.run_id }}
+          name: docker-logs-smoke-${{ matrix.falkordb }}x-${{ github.run_id }}
           path: docker-logs/
           retention-days: 3
           if-no-files-found: ignore
+
+  server-matrix-result:
+    name: server-matrix result
+    if: ${{ always() }}
+    needs:
+      - smoke-tests
+      - test-shards
+      - run-stateless-tests
+      - run-tls-tests
+      - run-cluster-tests
+      - run-smoke-docker-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every server leg succeeds
+        run: |
+          test '${{ needs.smoke-tests.result }}' = 'success'
+          test '${{ needs.test-shards.result }}' = 'success'
+          test '${{ needs.run-stateless-tests.result }}' = 'success'
+          test '${{ needs.run-tls-tests.result }}' = 'success'
+          test '${{ needs.run-cluster-tests.result }}' = 'success'
+          test '${{ needs.run-smoke-docker-tests.result }}' = 'success'
