@@ -620,6 +620,8 @@ it("shows actionable tutorial lock errors verbatim", () => {
     assert.equal(result.description, message);
     assert.equal(result.rawMessage, undefined);
   }
+  const unavailable = "Tutorial graph operations are temporarily unavailable";
+  assert.equal(toUserFriendlyMessage(unavailable, 503).description, unavailable);
 });
 
 describe("toUserFriendlyMessage syntax errors", () => {

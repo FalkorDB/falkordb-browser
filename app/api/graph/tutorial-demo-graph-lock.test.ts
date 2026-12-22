@@ -141,7 +141,23 @@ test("fails a stalled acquisition without waiting indefinitely for the Redis rep
   assert.deepEqual(commands.map(([name]) => name), ["SET"]);
 });
 
+test("reports a stalled acquisition whose connection cannot be aborted", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const abortError = new Error("destroy failed");
+  const { client } = fakeClient(() => new Promise(() => {}));
+  const acquisition = acquireTutorialDemoGraphLocks({ ...client, abort() { throw abortError; } }, [demoOne]);
+  const rejected = assert.rejects(acquisition, (error: unknown) =>
+    error instanceof TutorialDemoGraphLockUnavailableError
+    && /Failed to abort/.test(error.message)
+    && error.cause === abortError);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  await rejected;
+});
+
 test("release finishes when a periodic renewal never replies", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
   t.mock.method(performance, "now", () => Date.now());
   let renewals = 0;
@@ -159,11 +175,13 @@ test("release finishes when a periodic renewal never replies", async (t) => {
   t.mock.timers.tick(5_000);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(settled, true);
-  await assert.rejects(release, TutorialDemoGraphLockUnavailableError);
+  await release;
+  assert.equal(logged.mock.callCount(), 1);
   assert.ok(commands.some(([command, script]) => command === "EVAL" && script.includes("DEL")));
 });
 
-test("fails a stalled release without waiting indefinitely for the Redis reply", async (t) => {
+test("logs a stalled release without waiting indefinitely for the Redis reply", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
   t.mock.method(performance, "now", () => Date.now());
   const { client } = fakeClient(args =>
@@ -177,7 +195,8 @@ test("fails a stalled release without waiting indefinitely for the Redis reply",
   t.mock.timers.tick(5_000);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(settled, true);
-  await assert.rejects(release, TutorialDemoGraphLockUnavailableError);
+  await release;
+  assert.equal(logged.mock.callCount(), 1);
 });
 
 test("does not release a lock after another token takes ownership", async () => {
@@ -262,6 +281,45 @@ test("rejects a lease when the initial renewal response arrives after its deadli
   assert.ok(outcome.error instanceof TutorialDemoGraphLockConflictError);
   assert.equal(outcome.error.reason, "lease-expired");
   assert.ok(commands.some(([command, script]) => command === "EVAL" && script.includes("DEL")));
+});
+
+test("a failed renewal is retried while the lease still holds", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const logged = t.mock.method(console, "error", () => {});
+  let renewals = 0;
+  const { client } = fakeClient(args => {
+    if (args[0] === "SET") return "OK";
+    if (args[1].includes("PEXPIRE") && ++renewals === 2) throw new Error("Socket closed unexpectedly");
+    return 1;
+  });
+  const lease = await acquireTutorialDemoGraphLocks(client, [demoOne]);
+  for (let tick = 0; tick < 4; tick += 1) {
+    t.mock.timers.tick(10_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.doesNotThrow(() => lease.assertOwned());
+  }
+  assert.equal(logged.mock.callCount(), 1);
+  await lease.release();
+});
+
+test("a lock won just before the deadline still gets a full renewal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  let finishRenewal!: (result: number) => void;
+  const { client } = fakeClient(args => {
+    if (args[0] === "SET") return Date.now() >= 4_900 ? "OK" : null;
+    return args[1].includes("PEXPIRE") ? new Promise<number>(resolve => { finishRenewal = resolve; }) : 1;
+  });
+  const acquisition = acquireTutorialDemoGraphLocks(client, [demoOne]);
+  for (let elapsed = 0; elapsed < 4_900; elapsed += 100) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(100);
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(300);
+  finishRenewal(1);
+  await (await acquisition).release();
 });
 
 test("rejects a periodic renewal that completes after its original lease deadline", async (t) => {
@@ -369,14 +427,16 @@ test("reports a rejected connection and unexpected acquisition or renewal replie
   }
 });
 
-test("reports a failed release and still attempts cleanup of every lock", async () => {
+test("logs a failed release and still attempts cleanup of every lock", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
   const { client, commands } = fakeClient(args => {
     if (args[0] === "SET") return "OK";
     if (args[1].includes("PEXPIRE")) return 1;
     return args[3] === lockTwo ? "invalid" : 1;
   });
   const lease = await acquireTutorialDemoGraphLocks(client, [demoOne, demoTwo]);
-  await assert.rejects(lease.release(), TutorialDemoGraphLockUnavailableError);
+  await lease.release();
+  assert.equal(logged.mock.callCount(), 1);
   assert.deepEqual(
     commands.filter(([command, script]) => command === "EVAL" && script.includes("DEL")).map(args => args[3]),
     [lockTwo, lockOne],

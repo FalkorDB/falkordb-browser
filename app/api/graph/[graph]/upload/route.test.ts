@@ -169,6 +169,7 @@ test("keeps the staged batch for retry when tutorial lock acquisition is contend
   });
   Object.assign(fixture.session.client, {
     connection: Promise.resolve({
+      duplicate(): object { return { ...this, isOpen: true, on() {}, async connect() {}, destroy() {} }; },
       async sendCommand(args: string[]) {
         return args[0] === "SET" ? (contended ? null : "OK") : 1;
       },

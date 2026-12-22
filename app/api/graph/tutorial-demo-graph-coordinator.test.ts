@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
 import test from "node:test";
 import {
     acquireCoordinatedTutorialDemoGraphLocks,
@@ -12,6 +14,87 @@ import { TutorialDemoGraphLockUnavailableError } from "./tutorial-demo-graph-loc
 
 const endpoint = { host: "database.example", port: 6379, tls: true, ca: "Y2E=" };
 const coordinator = { ...endpoint, username: "lock-user", password: "lock-password" };
+
+type SocketOverrides = { url?: string; socket: { host: string; port: number; reconnectStrategy: unknown } };
+
+/** A user client whose lock connections answer with `handle`; the user's own connection must stay unused. */
+function userClient(handle: (args: string[], node: string) => unknown, socket: object = { host: "user.example", port: 6379 }) {
+    const opened: SocketOverrides[] = [];
+    let destroyed = 0;
+    const client = {
+        connection: Promise.resolve({
+            options: { url: "redis://user:secret@user.example:6379", socket },
+            sendCommand() { throw new Error("lock command sent on the user's own connection"); },
+            duplicate(overrides: object) {
+                const options = overrides as SocketOverrides;
+                opened.push(options);
+                return {
+                    isOpen: true,
+                    on() {},
+                    async connect() {},
+                    destroy() { destroyed += 1; },
+                    async sendCommand(args: string[]) { return handle(args, options.socket.host); },
+                };
+            },
+        }),
+    };
+    return { client, opened, destroyed: () => destroyed };
+}
+const granted = (args: string[]) => args[0] === "SET" ? "OK" : 1;
+const unusedUser = userClient(() => { throw new Error("unexpected user command"); }).client;
+
+test("locks on a connection of its own opened from the user's, and closes it", async () => {
+    const commands: string[][] = [];
+    const { client, opened, destroyed } = userClient(args => { commands.push(args); return granted(args); });
+    assert.equal(await withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"], async () => "ran"), "ran");
+    assert.deepEqual(commands.map(([name]) => name), ["SET", "EVAL", "EVAL"]);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].url, undefined);
+    assert.deepEqual(opened[0].socket, { host: "user.example", port: 6379, connectTimeout: 5_000, reconnectStrategy: false });
+    assert.equal(destroyed(), 1);
+});
+
+test("follows a cluster redirect with the user's connection settings", async () => {
+    const calls: string[] = [];
+    const { client, opened, destroyed } = userClient((args, node) => {
+        calls.push(`${node}:${args[0]}`);
+        if (node === "user.example") throw new Error("MOVED 123 owner.example:7000");
+        return granted(args);
+    }, { host: "user.example", port: 6379, tls: true });
+    await withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"], async () => undefined);
+    assert.deepEqual(calls.slice(0, 2), ["user.example:SET", "owner.example:SET"]);
+    assert.equal(opened.length, 2);
+    assert.deepEqual(opened[1].socket, {
+        host: "owner.example", port: 7000, tls: true, connectTimeout: 5_000, reconnectStrategy: false,
+    });
+    assert.equal(destroyed(), 2);
+});
+
+test("names the server's refusal without its message", async () => {
+    const { client } = userClient(() => { throw new Error("NOPERM User secret-name has no permissions to run the 'set' command"); });
+    await assert.rejects(
+        withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"], async () => undefined),
+        (error: unknown) => error instanceof TutorialDemoGraphLockUnavailableError
+            && error.message.includes("(NOPERM)") && !error.message.includes("secret-name"),
+    );
+    const refused = { connection: Promise.reject(Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" })) };
+    await assert.rejects(
+        withTutorialDemoGraphLocks(refused, endpoint, ["tutorial-social-demo-a1"], async () => undefined),
+        /\(ECONNREFUSED\)/,
+    );
+});
+
+test("keeps the operation's own outcome when the lock cannot be released", async t => {
+    const logged = t.mock.method(console, "error", () => {});
+    const { client } = userClient(args => {
+        if (args[0] === "EVAL" && args[1].includes("DEL")) throw new Error("Socket closed unexpectedly");
+        return granted(args);
+    });
+    assert.equal(await withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"], async () => "applied"), "applied");
+    await assert.rejects(withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"],
+        async () => { throw new Error("syntax error"); }), /syntax error/);
+    assert.equal(logged.mock.callCount(), 2);
+});
 
 test("selects only the coordinator for the exact endpoint and TLS trust identity", () => {
     const config = JSON.stringify([coordinator]);
@@ -80,7 +163,7 @@ test("uses and closes the matched coordinator while leaving the user connection 
         }),
     });
     const lease = await acquireCoordinatedTutorialDemoGraphLocks(
-        makeClient(userCommands), endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        userClient(args => { userCommands.push(args); return granted(args); }).client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async config => {
             assert.deepEqual(config, coordinator);
             return { ...makeClient(coordinatorCommands), async close() { closed++; } };
@@ -106,7 +189,7 @@ test("reads coordinator configuration from the environment by default", async ()
     let connected = false;
     try {
         const lease = await acquireCoordinatedTutorialDemoGraphLocks(
-            client, endpoint, ["tutorial-social-demo-a1"], undefined,
+            unusedUser, endpoint, ["tutorial-social-demo-a1"], undefined,
             async () => { connected = true; return client; },
         );
         try {
@@ -122,10 +205,7 @@ test("reads coordinator configuration from the environment by default", async ()
 
 test("uses the user's connection for an unmatched endpoint without sending coordinator credentials", async () => {
     const commands: string[][] = [];
-    const user = { connection: Promise.resolve({ async sendCommand(args: string[]) {
-        commands.push(args);
-        return args[0] === "SET" ? "OK" : 1;
-    } }) };
+    const user = userClient(args => { commands.push(args); return granted(args); }).client;
     const lease = await acquireCoordinatedTutorialDemoGraphLocks(
         user, { ...endpoint, host: "other.example" }, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async () => { throw new Error("unexpected coordinator connection"); },
@@ -143,7 +223,7 @@ test("closes the coordinator and fails closed if lock acquisition fails", async 
         throw new Error("access denied");
     } }) };
     await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
-        client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
+        unusedUser, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async () => ({ ...client, async close() { closed++; } }),
     ), TutorialDemoGraphLockUnavailableError);
     assert.equal(closed, 1);
@@ -154,7 +234,7 @@ test("aborts and closes the dedicated coordinator when a lock command stalls", a
     t.mock.method(performance, "now", () => Date.now());
     let aborted = 0;
     let closed = 0;
-    const user = { connection: Promise.resolve({ async sendCommand() { return "unused"; } }) };
+    const user = unusedUser;
     const result = acquireCoordinatedTutorialDemoGraphLocks(
         user, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async () => ({
@@ -240,9 +320,7 @@ test("preserves connection and abort errors when failed connection cleanup fails
 });
 
 test("does not connect a coordinator for an ordinary graph", async () => {
-    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
-        throw new Error("unexpected lock command");
-    } }) };
+    const client = unusedUser;
     const lease = await acquireCoordinatedTutorialDemoGraphLocks(
         client, endpoint, ["ordinary-graph"], "invalid configuration",
         async () => { throw new Error("unexpected coordinator connection"); },
@@ -265,9 +343,7 @@ test("does not use a lock connection for an ordinary graph", async () => {
 });
 
 test("fails closed when the coordinator connection or configuration is invalid", async () => {
-    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
-        throw new Error("unexpected user command");
-    } }) };
+    const client = unusedUser;
     const connect = async (): Promise<never> => { throw new Error("connection failed"); };
     await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
         client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]), connect,
@@ -278,9 +354,7 @@ test("fails closed when the coordinator connection or configuration is invalid",
 });
 
 test("does not expose coordinator credentials when connecting fails", async () => {
-    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
-        throw new Error("unexpected user command");
-    } }) };
+    const client = unusedUser;
     await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
         client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async () => { throw new Error(`AUTH failed for ${coordinator.password}`); },
@@ -295,9 +369,7 @@ test("does not expose coordinator credentials when connecting fails", async () =
 test("refuses a TLS coordinator when the user connection skips server identity verification", async () => {
     const previous = process.env.SKIP_SERVER_IDENTITY_CHECK;
     process.env.SKIP_SERVER_IDENTITY_CHECK = "true";
-    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
-        throw new Error("unexpected user command");
-    } }) };
+    const client = unusedUser;
     try {
         await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
             client, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
@@ -310,7 +382,8 @@ test("refuses a TLS coordinator when the user connection skips server identity v
     }
 });
 
-test("reports coordinator close failures on both acquisition and release paths", async () => {
+test("reports a coordinator close failure while acquiring, but only logs one after the operation", async t => {
+    const logged = t.mock.method(console, "error", () => {});
     const makeClient = (failCommands: boolean) => ({
         connection: Promise.resolve({ async sendCommand(args: string[]) {
             if (failCommands) throw new Error("command failed");
@@ -318,7 +391,7 @@ test("reports coordinator close failures on both acquisition and release paths",
         } }),
         async close(): Promise<never> { throw new Error("close failed"); },
     });
-    const user = makeClient(false);
+    const user = unusedUser;
     await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
         user, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async () => makeClient(true),
@@ -327,15 +400,16 @@ test("reports coordinator close failures on both acquisition and release paths",
         user, endpoint, ["tutorial-social-demo-a1"], JSON.stringify([coordinator]),
         async () => makeClient(false),
     );
-    await assert.rejects(lease.release(), TutorialDemoGraphLockUnavailableError);
+    await lease.release();
+    assert.equal(logged.mock.callCount(), 1);
 });
 
 test("holds the tutorial lock around a graph operation and releases it after failure", async () => {
     const commands: string[] = [];
-    const client = { connection: Promise.resolve({ async sendCommand(args: string[]) {
+    const { client } = userClient(args => {
         commands.push(args[0] === "SET" ? "acquire" : args[1].includes("PEXPIRE") ? "renew" : "release");
-        return args[0] === "SET" ? "OK" : 1;
-    } }) };
+        return granted(args);
+    });
     await assert.rejects(withTutorialDemoGraphLocks(client, endpoint, ["tutorial-social-demo-a1"], async () => {
         commands.push("query");
         throw new Error("query failed");
@@ -344,9 +418,7 @@ test("holds the tutorial lock around a graph operation and releases it after fai
 });
 
 test("does not use a lock connection for an ordinary graph operation", async () => {
-    const client = { connection: Promise.resolve({ async sendCommand(): Promise<never> {
-        throw new Error("unexpected lock command");
-    } }) };
+    const client = unusedUser;
     const result = await withTutorialDemoGraphLocks(client, endpoint, ["ordinary-graph"], async () => "result");
     assert.equal(result, "result");
 });
@@ -510,4 +582,76 @@ test("does not expose credentials in coordinator command or redirected connectio
             await client.close();
         }
     }
+});
+
+test("closes a redirected connection that finishes opening after the lock was aborted", async () => {
+    const cluster = { ...coordinator, nodes: [{ host: "node.example", port: 7000 }] };
+    let finishOpening = () => {};
+    const events: string[] = [];
+    const client = await createCoordinatorCommandClient(cluster, async node => {
+        if (node.host === "node.example") await new Promise<void>(resolve => { finishOpening = resolve; });
+        return {
+            connection: Promise.resolve({ async sendCommand() {
+                events.push(`${node.host} command`);
+                throw new Error("MOVED 123 node.example:7000");
+            } }),
+            abort() { events.push(`${node.host} abort`); },
+            async close() { events.push(`${node.host} close`); },
+        };
+    });
+    const command = (await client.connection).sendCommand(["SET"]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    client.abort?.();
+    finishOpening();
+    await assert.rejects(command, /connection was aborted/);
+    assert.deepEqual(events, [
+        "database.example command", "database.example abort", "node.example abort", "node.example close",
+    ]);
+});
+
+test("gives up on nodes that keep redirecting to each other", async () => {
+    const cluster = { ...coordinator, nodes: [{ host: "node.example", port: 7000 }] };
+    let commands = 0;
+    const client = await createCoordinatorCommandClient(cluster, async node => ({
+        connection: Promise.resolve({ async sendCommand() {
+            commands += 1;
+            throw new Error(node.host === "node.example" ? "MOVED 123 database.example:6379" : "MOVED 123 node.example:7000");
+        } }),
+        async close() {},
+    }));
+    await assert.rejects((await client.connection).sendCommand(["SET"]), /Too many .* redirects/);
+    assert.equal(commands, 9);
+});
+
+test("aborts and closes every node even when one of them fails to", async () => {
+    const cluster = { ...coordinator, nodes: [{ host: "node.example", port: 7000 }] };
+    const events: string[] = [];
+    const client = await createCoordinatorCommandClient(cluster, async node => ({
+        connection: Promise.resolve({ async sendCommand() {
+            if (node.host !== "node.example") throw new Error("MOVED 123 node.example:7000");
+            return "OK";
+        } }),
+        abort() { events.push(`abort ${node.host}`); if (node.host !== "node.example") throw new Error("abort failed"); },
+        async close() { events.push(`close ${node.host}`); if (node.host !== "node.example") throw new Error("close failed"); },
+    }));
+    assert.equal(await (await client.connection).sendCommand(["SET"]), "OK");
+    await assert.rejects(client.close(), /Failed to close/);
+    assert.throws(() => client.abort?.(), AggregateError);
+    assert.deepEqual(events, [
+        "close database.example", "close node.example", "abort database.example", "abort node.example",
+    ]);
+});
+
+test("reports an unreachable coordinator without falling back to the user's connection", async () => {
+    const server = createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, "close");
+    const local = { host: "127.0.0.1", port, tls: false };
+    await assert.rejects(acquireCoordinatedTutorialDemoGraphLocks(
+        unusedUser, local, ["tutorial-social-demo-a1"],
+        JSON.stringify([{ ...local, username: "lock-user", password: "lock-password" }]),
+    ), (error: unknown) => error instanceof TutorialDemoGraphLockUnavailableError
+        && error.message.includes("(ECONNREFUSED)") && !error.message.includes("lock-password"));
 });

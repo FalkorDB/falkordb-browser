@@ -124,7 +124,7 @@ export async function acquireTutorialDemoGraphLocks(
 
     lastRenewedAt = now();
     lastRenewedWallAt = Date.now();
-    for (const lock of locks) await renewLock(command, lock, Math.max(1, deadline - now()));
+    await renewLocks(command, locks);
     if (leaseExpired()) {
       throw new TutorialDemoGraphLockConflictError(
         "Tutorial demo graph lock lease expired before it could be renewed",
@@ -138,7 +138,7 @@ export async function acquireTutorialDemoGraphLocks(
     throw error;
   }
 
-  let failure: Error | undefined;
+  let failure: TutorialDemoGraphLockConflictError | undefined;
   let renewalTask: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (failure || renewalTask) return;
@@ -156,8 +156,13 @@ export async function acquireTutorialDemoGraphLocks(
         }
       })
       .catch(error => {
-        failure = error instanceof Error ? error : new TutorialDemoGraphLockUnavailableError();
-        clearInterval(timer);
+        if (error instanceof TutorialDemoGraphLockConflictError) {
+          failure = error;
+          clearInterval(timer);
+          return;
+        }
+        // The lease still holds until it expires, so a failed command is retried on the next tick.
+        console.error("Could not renew a tutorial demo graph lock", error);
       })
       .finally(() => { renewalTask = undefined; });
   }, RENEW_INTERVAL_MS);
@@ -176,8 +181,10 @@ export async function acquireTutorialDemoGraphLocks(
       clearInterval(timer);
       await renewalTask;
       const releaseError = await releaseLocks(command, locks);
-      if (releaseError) throw releaseError;
       if (failure) throw failure;
+      if (releaseError instanceof TutorialDemoGraphLockConflictError) throw releaseError;
+      // The operation already ran under a valid lease: failing it now would invite a duplicate retry.
+      if (releaseError) console.error("Could not release a tutorial demo graph lock; it expires on its own", releaseError);
     },
   };
 }
@@ -192,12 +199,10 @@ async function renewLocks(
 async function renewLock(
   command: LockCommand,
   lock: { key: string; token: string },
-  timeout?: number,
 ): Promise<void> {
   const result = await command(
     ["EVAL", RENEW_SCRIPT, "1", lock.key, lock.token, String(LEASE_MS)],
     "renew",
-    timeout,
   );
   if (String(result) === "0") throw new TutorialDemoGraphLockConflictError();
   if (String(result) !== "1") {

@@ -108,6 +108,7 @@ function harness(options: {
                             if (options.expireError) throw options.expireError;
                             return options.expireResult ?? 1;
                         },
+                        duplicate(): object { return { ...this, isOpen: true, on() {}, async connect() {}, destroy() {} }; },
                         async sendCommand(args: string[]) {
                             lockCommands.push([...args]);
                             if (options.lockCommandError) throw options.lockCommandError;

@@ -27,8 +27,30 @@ const coordinatorSchema = nodeSchema.extend({
             === 1 + (entry.nodes?.length ?? 0),
 );
 
-type Endpoint = { host: string; port: number; tls: boolean; ca?: string };
 export type TutorialDemoGraphCoordinator = z.infer<typeof coordinatorSchema>;
+type Endpoint = { host: string; port: number; tls: boolean; ca?: string };
+type Node = { host: string; port: number };
+type LockConnection = TutorialDemoGraphLockClient & { close(): Promise<void> };
+type RedisConnection = {
+    isOpen: boolean;
+    on(event: "error", listener: () => void): unknown;
+    connect(): Promise<unknown>;
+    destroy(): void;
+    sendCommand(args: string[]): Promise<unknown>;
+};
+/** The part of the signed-in user's FalkorDB client that a lock connection is opened from. */
+export type TutorialDemoGraphUserClient = {
+    connection: Promise<{
+        options?: { url?: string; socket?: object };
+        duplicate(overrides: object): RedisConnection;
+    }>;
+};
+
+// The server's error code (WRONGPASS, NOPERM) or Node's (ECONNREFUSED); the full message could carry credentials.
+function errorCode(error: unknown): string {
+    const { code, message } = error as Error & { code?: unknown };
+    return typeof code === "string" ? code : /^[A-Z]+\b/.exec(message)?.[0] ?? "unknown error";
+}
 
 export async function connectCoordinatorWithTimeout<T>(
     connect: () => Promise<T>,
@@ -74,17 +96,27 @@ export async function connectCoordinatorWithTimeout<T>(
 
 export async function createCoordinatorCommandClient(
     config: TutorialDemoGraphCoordinator,
-    open: (config: TutorialDemoGraphCoordinator) => Promise<TutorialDemoGraphLockClient & { close(): Promise<void> }>,
-): Promise<TutorialDemoGraphLockClient & { close(): Promise<void> }> {
+    open: (config: TutorialDemoGraphCoordinator) => Promise<LockConnection>,
+): Promise<LockConnection> {
     const nodes = [config, ...(config.nodes ?? []).map(node => ({
         ...config, ...node, ca: node.ca ?? config.ca,
     }))];
-    const clients = new Map<string, TutorialDemoGraphLockClient & { close(): Promise<void> }>();
+    return createRedirectingClient(config, open, target =>
+        nodes.find(node => node.host === target.host && node.port === target.port));
+}
+
+/** A lock client that follows cluster redirects to the nodes `resolveNode` accepts. */
+async function createRedirectingClient<N extends Node>(
+    config: N,
+    open: (node: N) => Promise<LockConnection>,
+    resolveNode: (target: Node) => N | undefined,
+): Promise<LockConnection> {
+    const clients = new Map<string, LockConnection>();
     let aborted = false;
     const assertActive = () => {
         if (aborted) throw new TutorialDemoGraphLockUnavailableError("Tutorial graph coordinator connection was aborted");
     };
-    const key = (node: { host: string; port: number }) => JSON.stringify([node.host, node.port]);
+    const key = (node: Node) => JSON.stringify([node.host, node.port]);
     const first = await open(config);
     clients.set(key(config), first);
 
@@ -99,8 +131,8 @@ export async function createCoordinatorCommandClient(
                     if (!client) {
                         try {
                             client = await open(current);
-                        } catch {
-                            throw new TutorialDemoGraphLockUnavailableError("Failed to connect to an allowlisted coordinator node");
+                        } catch (error) {
+                            throw new TutorialDemoGraphLockUnavailableError(`Failed to connect to a redirected lock node (${errorCode(error)})`);
                         }
                         if (aborted) {
                             client.abort?.();
@@ -127,10 +159,10 @@ export async function createCoordinatorCommandClient(
                             ? /^(MOVED|ASK) (\d+) (.+):(\d+)$/.exec(error.message)
                             : null;
                         if (!redirect || Number(redirect[2]) > 16383) {
-                            throw new TutorialDemoGraphLockUnavailableError("Tutorial graph coordinator command failed");
+                            throw new TutorialDemoGraphLockUnavailableError(`Tutorial graph lock command failed (${errorCode(error)})`);
                         }
                         const host = redirect[3].replace(/^\[(.*)\]$/, "$1");
-                        const target = nodes.find(node => node.host === host && node.port === Number(redirect[4]));
+                        const target = resolveNode({ host, port: Number(redirect[4]) });
                         if (!target) throw new TutorialDemoGraphLockUnavailableError("Cluster redirect is not in the coordinator allowlist");
                         current = target;
                         asking = redirect[1] === "ASK";
@@ -165,8 +197,34 @@ export async function createCoordinatorCommandClient(
     };
 }
 
+async function openLockConnection(redis: RedisConnection): Promise<LockConnection> {
+    redis.on("error", () => console.error("Tutorial demo graph lock connection error"));
+    await connectCoordinatorWithTimeout(() => redis.connect(), () => redis.destroy());
+    const abort = () => { if (redis.isOpen) redis.destroy(); };
+    return { connection: Promise.resolve(redis), abort, async close() { abort(); } };
+}
+
+/**
+ * Opens a lock connection with the user's own credentials. It cannot be the user's connection itself:
+ * the server answers nothing else on a connection while a graph query runs on it, so a long write would
+ * block its own lease renewal. On a cluster it follows redirects, as the user's client does for queries.
+ */
+export async function connectUserLockClient(client: TutorialDemoGraphUserClient): Promise<LockConnection> {
+    const user = await client.connection;
+    // The URL is already merged into the socket options, and would override a redirected host and port.
+    const { socket } = user.options ?? {};
+    return createRedirectingClient<Node>(
+        { host: "localhost", port: 6379, ...socket },
+        ({ host, port }) => openLockConnection(user.duplicate({
+            url: undefined,
+            socket: { ...socket, host, port, connectTimeout: 5_000, reconnectStrategy: false },
+        })),
+        target => ({ host: target.host, port: target.port }),
+    );
+}
+
 export async function withTutorialDemoGraphLocks<T>(
-    client: TutorialDemoGraphLockClient,
+    client: TutorialDemoGraphUserClient,
     endpoint: Endpoint,
     graphNames: readonly string[],
     operation: (assertOwned: () => void) => Promise<T>,
@@ -200,22 +258,18 @@ export function buildCoordinatorConnectionOptions(config: TutorialDemoGraphCoord
 }
 
 export async function acquireCoordinatedTutorialDemoGraphLocks(
-    client: TutorialDemoGraphLockClient,
+    client: TutorialDemoGraphUserClient,
     endpoint: Endpoint,
     graphNames: readonly string[],
     configuration: string | undefined = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS,
-    connect: (config: TutorialDemoGraphCoordinator) => Promise<TutorialDemoGraphLockClient & { close(): Promise<void> }> =
+    connect: (config: TutorialDemoGraphCoordinator) => Promise<LockConnection> =
         config => createCoordinatorCommandClient(config, async node => {
             const { createClient } = await import("@redis/client");
             const options = buildCoordinatorConnectionOptions(node);
-            const redis = createClient({
+            return openLockConnection(createClient({
                 ...options,
                 socket: { ...options.socket, connectTimeout: 5_000, reconnectStrategy: false },
-            });
-            redis.on("error", () => console.error("Tutorial demo graph coordinator connection error"));
-            await connectCoordinatorWithTimeout(() => redis.connect(), () => redis.destroy());
-            const abort = () => { if (redis.isOpen) redis.destroy(); };
-            return { connection: Promise.resolve(redis), abort, async close() { abort(); } };
+            }));
         }),
 ): Promise<TutorialDemoGraphLockLease> {
     if (!graphNames.some(isTutorialDemoGraphName)) {
@@ -227,18 +281,17 @@ export async function acquireCoordinatedTutorialDemoGraphLocks(
     } catch (error) {
         throw new TutorialDemoGraphLockUnavailableError("Invalid tutorial demo graph coordinator configuration", { cause: error });
     }
-    if (!config) return acquireTutorialDemoGraphLocks(client, graphNames);
-    if (config.tls && process.env.SKIP_SERVER_IDENTITY_CHECK === "true") {
+    if (config?.tls && process.env.SKIP_SERVER_IDENTITY_CHECK === "true") {
         throw new TutorialDemoGraphLockUnavailableError(
             "Tutorial demo graph coordinator requires server identity verification",
         );
     }
 
-    let coordinator: TutorialDemoGraphLockClient & { close(): Promise<void> };
+    let coordinator: LockConnection;
     try {
-        coordinator = await connect(config);
-    } catch {
-        throw new TutorialDemoGraphLockUnavailableError("Failed to connect to the tutorial demo graph lock service");
+        coordinator = config ? await connect(config) : await connectUserLockClient(client);
+    } catch (error) {
+        throw new TutorialDemoGraphLockUnavailableError(`Failed to connect to the tutorial demo graph lock service (${errorCode(error)})`);
     }
     let lease: TutorialDemoGraphLockLease;
     try {
@@ -256,20 +309,12 @@ export async function acquireCoordinatedTutorialDemoGraphLocks(
     return {
         assertOwned: () => lease.assertOwned(),
         async release() {
-            let releaseError: unknown;
             try {
                 await lease.release();
-            } catch (error) {
-                releaseError = error;
+            } finally {
+                // The operation is over, so a connection that will not close must not replace its result.
+                await coordinator.close().catch(error => console.error("Failed to close the tutorial demo graph lock service", error));
             }
-            try {
-                await coordinator.close();
-            } catch (error) {
-                throw new TutorialDemoGraphLockUnavailableError("Failed to close the tutorial demo graph lock service", {
-                    cause: releaseError ? new AggregateError([releaseError, error]) : error,
-                });
-            }
-            if (releaseError) throw releaseError;
         },
     };
 }

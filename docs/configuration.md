@@ -118,8 +118,9 @@ Redis URL schemes default to port 6379; the FalkorDB URL aliases and legacy
 ## Tutorial graph locking
 
 Tutorial graph operations use short-lived database locks to coordinate Browser
-instances. By default the signed-in user's connection must be allowed to execute
-the lock commands. Administrators may instead set the server-side
+instances. By default the Browser opens a short-lived extra connection with the
+signed-in user's credentials for each operation, so that user must be allowed to
+execute the lock commands. On a cluster it follows redirects like any query. Administrators may instead set the server-side
 `TUTORIAL_DEMO_GRAPH_COORDINATORS` environment variable to a JSON array of
 dedicated lock accounts. This value contains credentials: supply it through a
 secret manager, never commit it, and use the same configuration on every Browser
@@ -157,7 +158,7 @@ Each entry identifies the database endpoint and supplies its lock account:
 ```
 
 The host, port, TLS flag and optional base64-encoded CA must exactly match the
-signed-in connection. An unmatched endpoint uses that user's connection, not a
+signed-in connection. An unmatched endpoint uses that user's credentials, not a
 different coordinator; lock failures are reported rather than bypassed. For
 TLS, `ca` is optional and Node's normal trust store applies when omitted.
 Optional `cert` and `key` fields are base64-encoded client PEMs and must be
