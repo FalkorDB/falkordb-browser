@@ -177,6 +177,37 @@ describe("maskCommentsAndStrings", () => {
     assert.ok(!maskCommentsAndStrings("RETURN 'foo' bar").includes("foo"));
     assert.ok(maskCommentsAndStrings("RETURN 'foo' bar").includes("bar"));
   });
+  it("masks an unclosed comment or string to the end of the text", () => {
+    assert.equal(maskCommentsAndStrings("RETURN a /* b\nc"), "RETURN a     \n ");
+    assert.equal(maskCommentsAndStrings("RETURN 'a b"), "RETURN     ");
+    assert.equal(maskCommentsAndStrings('RETURN "a b'), "RETURN     ");
+  });
+  it("masks an unclosed string that ends in a lone backslash", () => {
+    assert.equal(maskCommentsAndStrings("RETURN 'a\\"), "RETURN    ");
+    assert.equal(maskCommentsAndStrings('RETURN "a\\'), "RETURN    ");
+    assert.equal(maskCommentsAndStrings("RETURN 'a\\' b' c"), "RETURN         c");
+  });
+  it("masks backtick identifiers whole, so comment or quote markers inside start nothing", () => {
+    assert.equal(maskCommentsAndStrings("MATCH (`a/*b`) RETURN `it's`, c"), "MATCH (      ) RETURN       , c");
+    assert.equal(maskCommentsAndStrings("RETURN 1 AS `a``/*b`, c // x"), "RETURN 1 AS         , c     ");
+    assert.equal(maskCommentsAndStrings("RETURN `a\n/* b"), "RETURN   \n    ");
+  });
+  it("keeps backtick identifiers visible when asked", () => {
+    const query = "MATCH (`a/*b`) RETURN `it's`, c // x";
+    assert.equal(maskCommentsAndStrings(query, true), "MATCH (`a/*b`) RETURN `it's`, c     ");
+  });
+  it("stays linear on many unclosed comment openers or escaped quotes", () => {
+    // Was quadratic: each unclosed /* or ' rescanned the rest of the text.
+    const comments = `RETURN \`${"/* ".repeat(20000)}\` AS x, ${"/* ".repeat(20000)}`;
+    assert.equal(maskCommentsAndStrings(comments, true).trimEnd(), `RETURN \`${"/* ".repeat(20000)}\` AS x,`);
+    // One unclosed string of escaped quotes that ends in a lone backslash.
+    const quotes = `RETURN '${"\\'".repeat(20000)}\\`;
+    assert.equal(maskCommentsAndStrings(quotes).trim(), "RETURN");
+  });
+  it("finds no variables, functions or labels inside a backtick alias", () => {
+    assert.deepEqual(extractVariableCandidates("MATCH (n) RETURN 1 AS `(m) [r] x AS y`"), ["n"]);
+    assert.deepEqual(extractFunctionArgIdents("RETURN 1 AS `id(nod)`"), []);
+  });
 });
 
 describe("suggestionNameForError", () => {
