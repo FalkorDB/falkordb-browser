@@ -196,6 +196,38 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
   });
 
+  test(`@admin An unreadable processing response does not restage the batch on retry`, async () => {
+    graphName = getRandomString("uploadUnreadableResponse");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    const processingPayloads: Array<{ fileId: string }> = [];
+    let uploadCalls = 0;
+    await page.route("**/api/upload", async route => {
+      uploadCalls += 1;
+      await route.fulfill({ json: { id: `staged-${uploadCalls}` } });
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, async route => {
+      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
+      if (processingPayloads.length === 1) {
+        await route.fulfill({ status: 200, contentType: "application/json", body: "{" });
+        return;
+      }
+      await route.fulfill({ status: 404, json: { message: "Uploaded file not found." } });
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    const retry = page.waitForResponse(response =>
+      response.request().method() === "POST"
+      && new URL(response.url()).pathname === `/api/graph/${graphName}/upload`);
+    await graph.submitUpload();
+    expect((await retry).status()).toBe(404);
+    expect(uploadCalls).toBe(1);
+    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
   test(`@admin Canceling an uncertain Cypher batch deletes its staged file`, async () => {
     graphName = getRandomString("uploadAbandoned");
     await apiCall.addGraph(graphName);
