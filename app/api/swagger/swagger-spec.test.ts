@@ -54,6 +54,12 @@ describe("AI assistance OpenAPI documentation", () => {
 });
 
 describe("Tutorial graph write OpenAPI documentation", () => {
+  it("places the event stream description in the schema", () => {
+    const stream = swaggerSpec.paths["/api/graph/{graph}"].post.responses["200"].content["text/event-stream"];
+    assert.equal(stream.schema.description, "Query errors use an error event with {message,status}.");
+    assert.equal(Object.hasOwn(stream, "description"), false);
+  });
+
   it("documents batch upload and element creation requests", () => {
     const upload = swaggerSpec.paths["/api/graph/{graph}/upload"].post;
     const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;

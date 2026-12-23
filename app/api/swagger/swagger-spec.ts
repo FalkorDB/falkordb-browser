@@ -942,9 +942,8 @@ const swaggerSpec = {
             description: "Query returns a Server-Sent Events stream; graph checks return JSON",
             content: {
               "text/event-stream": {
-                schema: { type: "string" },
-                example: 'event: result\ndata: {"data":[{"value":1}]}\n\n',
-                description: "Query errors use an error event with {message,status}."
+                schema: { type: "string", description: "Query errors use an error event with {message,status}." },
+                example: 'event: result\ndata: {"data":[{"value":1}]}\n\n'
               },
               "application/json": {
                 schema: {
