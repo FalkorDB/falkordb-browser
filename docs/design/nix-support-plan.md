@@ -96,7 +96,10 @@ writable defaults, following `docker-entrypoint.sh`:
   explicit values win; otherwise values saved by an earlier run in `$STATE/secrets.env`
   (`0600`) are used, and missing ones are generated and saved, all under `flock` on
   `$STATE/secrets.lock` (released before node starts) so concurrent first starts cannot save
-  two different sets. A well-known placeholder stops the start. The wrapper keeps **its
+  two different sets. Only complete 64-hex values are read back, and a save rewrites the
+  file through a synced temporary file and `mv`, so a write cut short (e.g. a full disk)
+  leaves no partial record for a later key to be appended onto. A well-known placeholder
+  stops the start. The wrapper keeps **its
   own copy** of the placeholder list (decision: keep the Docker path untouched), so there
   are three hand-synced copies: the wrapper,
   `docker-entrypoint.sh` and Helm's `falkordb-browser.wellKnownSecrets`. Each names the
@@ -159,10 +162,11 @@ while.
   modes, reuse across starts, explicit values winning, `NEXTAUTH_SECRET` precedence, every
   placeholder rejected for both names before the server starts, default and overridden
   state directory, a relative or symlinked state directory giving the right absolute
-  paths, eight concurrent first starts agreeing on one set of secrets, node not inheriting
-  the lock and getting the caller's umask, bind address and port, an exported `HOSTNAME` being ignored, a read-only state
-  directory, and the three placeholder lists matching. Checked to fail when the wrapper is
-  broken.
+  paths, eight concurrent first starts agreeing on one set of secrets, a partial saved
+  record being replaced rather than extended, node not inheriting the lock and getting the
+  caller's umask, bind address and port, an exported `HOSTNAME` being ignored, a read-only
+  state directory, and the three placeholder lists matching. Checked to fail when the
+  wrapper is broken.
 - `nix/smoke.sh` in `nix.yml`; checked to fail clearly with no server and with no database.
 - `installCheckPhase`: the native `text-to-cypher` addon loads.
 - Verified locally on NixOS: `nix flake check`; `nix run` + `nix/smoke.sh` against FalkorDB
