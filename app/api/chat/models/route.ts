@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TextToCypher } from "@falkordb/text-to-cypher";
 import { detectProviderFromApiKey, getProviderDisplayName, prefixProviderModels, type AIProvider } from "@/lib/ai-provider-utils";
-import { normalizeLocalEndpoint, normalizeLocalProvider, type LocalProvider } from "@/lib/local-llm-utils";
+import { normalizeLocalEndpoint, normalizeLocalProvider, isRedirectResponse, LOCAL_ENDPOINT_REDIRECT_MESSAGE, type LocalProvider } from "@/lib/local-llm-utils";
 import { getClient } from "../../auth/[...nextauth]/options";
 import { buildFalkorDBConnection, getCorsHeaders, corsPreflight } from "../../utils";
 
@@ -208,6 +208,9 @@ const fetchLocalModels = async (
     try {
         response = await fetchProviderModels(LOCAL_PROVIDER_LABELS[provider], targetUrl, {
             method: "GET",
+            // Do not follow a redirect off the loopback endpoint (normalizeLocalEndpoint only
+            // checks the first URL, so following would allow an SSRF pivot).
+            redirect: "manual",
         }, abortSignal);
     } catch (error) {
         if (error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError) {
@@ -217,6 +220,9 @@ const fetchLocalModels = async (
         throw new ModelFetchConnectionError(LOCAL_PROVIDER_LABELS[provider], baseUrl);
     }
 
+    if (isRedirectResponse(response)) {
+        throw new Error(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+    }
     if (!response.ok) {
         throw new Error(`Could not load local ${LOCAL_PROVIDER_LABELS[provider]} models (${response.status}). Check that the local server is running.`);
     }

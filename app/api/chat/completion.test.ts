@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { requestAiCompletion } from "./completion.ts";
 import { buildOptimizeMessages, parseOptimizeResponse } from "../../../lib/aiOptimize.ts";
 import { buildFixMessages, parseFixResponse } from "../../../lib/aiFix.ts";
+import { LOCAL_ENDPOINT_REDIRECT_MESSAGE } from "../../../lib/local-llm-utils.ts";
 
 const originalQuery = "UNWIND $rows AS row MATCH (a:Attribute {entityId: row.entityId}) WHERE a.refType <> '' MATCH (t:Entity {uniqueId: a.value}) MERGE (a)-[:REFERENCES]->(t) RETURN count(a) AS linked";
 const optimizedQuery = "UNWIND $rows AS row MATCH (a:Attribute {entityId: row.entityId}) WHERE a.refType <> '' WITH a MATCH (t:Entity {uniqueId: a.value}) MERGE (a)-[:REFERENCES]->(t) RETURN count(a) AS linked";
@@ -96,11 +97,25 @@ describe("shared AI completion transport", () => {
         assert.equal(body.temperature, 0);
         assert.deepEqual(body.messages, input.messages);
         assert.equal(body.input, undefined);
+        assert.equal(init.redirect, config.target.source === "local" ? "manual" : "follow");
         return Response.json({ choices: [{ message: { content: "reply" } }] });
       });
       assert.deepEqual(await requestAiCompletion({ ...input, ...config }), { ok: true, reply: "reply" });
     });
   }
+
+  it("refuses a redirect off a local endpoint instead of following it", async (t) => {
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      assert.equal(init.redirect, "manual");
+      return new Response(null, { status: 307, headers: { Location: "http://169.254.169.254/" } });
+    });
+    const result = await requestAiCompletion({
+      ...input,
+      target: { source: "local", localProvider: "ollama", localEndpoint: "http://localhost:11434" },
+      model: "ollama::m",
+    });
+    assert.deepEqual(result, { ok: false, error: LOCAL_ENDPOINT_REDIRECT_MESSAGE, status: 502 });
+  });
 
   for (const example of [
     { status: 401, error: {}, expected: /API key/ },
