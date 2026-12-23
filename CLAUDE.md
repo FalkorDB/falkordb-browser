@@ -11,3 +11,6 @@ here; add only what is specific to Claude Code.
 - Before declaring a PR ready, follow "A PR is ready only when" in the imported file.
 - Path-specific rules live in `.github/instructions/*.instructions.md`; read the one matching
   the files you are editing (tests, API routes, e2e).
+- On NixOS, or wherever `node` is not on `PATH`, use the `nix-dev` skill to run commands.
+  Use `nix-maintain` when changing or debugging `flake.nix`, `nix/` or the Nix CI
+  (`.claude/skills/`).
