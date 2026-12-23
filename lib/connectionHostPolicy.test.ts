@@ -38,6 +38,15 @@ describe("parseAllowedHosts", () => {
         assert.deepEqual(parseAllowedHosts("fe80::1"), [{ host: "fe80::1", port: null }]);
     });
 
+    it("canonicalizes an expanded IPv6 literal to its compressed form", () => {
+        assert.deepEqual(parseAllowedHosts("[0:0:0:0:0:0:0:1]:6379"), [{ host: "::1", port: 6379 }]);
+        assert.deepEqual(parseAllowedHosts("[2001:0db8:0000:0000:0000:0000:0000:0001]"), [{ host: "2001:db8::1", port: null }]);
+    });
+
+    it("keeps a colon-bearing value that is not a valid IPv6 literal as-is", () => {
+        assert.deepEqual(parseAllowedHosts("[gg::1]"), [{ host: "gg::1", port: null }]);
+    });
+
     it("throws on an invalid explicit port instead of allowing any port", () => {
         for (const value of ["host:99999", "host:0", "host:abc", "host:", "[::1]:0", "[::1]:", "db.one, host:70000"]) {
             assert.throws(() => parseAllowedHosts(value), /the port must be an integer between 1 and 65535/, value);
@@ -65,6 +74,14 @@ describe("isDestinationAllowed", () => {
         // A URL's IPv6 hostname arrives bracketed; the entry is stored unbracketed.
         const allowed = parseAllowedHosts("[::1]:6379");
         assert.equal(isDestinationAllowed({ host: "[::1]", port: 6379 }, allowed), true);
+    });
+
+    it("matches an expanded IPv6 entry against both the URL and discrete forms of that address", () => {
+        // An expanded entry must accept the compressed hostname a URL login yields ([::1]) and
+        // an expanded host from discrete credentials.
+        const allowed = parseAllowedHosts("[0:0:0:0:0:0:0:1]:6379");
+        assert.equal(isDestinationAllowed(destinationFromCredentials({ url: "falkor://[0:0:0:0:0:0:0:1]:6379" }), allowed), true);
+        assert.equal(isDestinationAllowed(destinationFromCredentials({ host: "0:0:0:0:0:0:0:1", port: "6379" }), allowed), true);
     });
 
     it("requires the port to match when the entry fixes one", () => {

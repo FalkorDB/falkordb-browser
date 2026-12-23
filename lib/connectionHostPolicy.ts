@@ -16,9 +16,20 @@ export type AllowedEntry = { host: string; port: number | null };
 
 export const DEFAULT_FALKORDB_PORT = 6379;
 
-/** Lower-cases, trims, and strips the brackets from a `[::1]`-style IPv6 host. */
+/**
+ * Lower-cases, trims, strips the brackets from a `[::1]`-style host, and canonicalises an
+ * IPv6 literal the way `new URL()` does, so an expanded entry (`0:0:0:0:0:0:0:1`) matches the
+ * compressed hostname (`::1`) a URL login arrives with. A colon-bearing value that is not a
+ * valid IPv6 literal is kept as-is (it then matches nothing).
+ */
 function normalizeHost(host: string): string {
-    return host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+    const stripped = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+    if (!stripped.includes(":")) return stripped;
+    try {
+        return new URL(`http://[${stripped}]`).hostname.replace(/^\[(.*)\]$/, "$1");
+    } catch {
+        return stripped;
+    }
 }
 
 // A mistake in the allowlist must never widen it, so every malformed entry is an error
