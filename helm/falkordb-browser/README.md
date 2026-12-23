@@ -142,6 +142,7 @@ The following table lists the configurable parameters of the FalkorDB Browser ch
 | `env.cypher` | Enable text-to-cypher feature | `"1"` |
 | `env.allowedOrigins` | `ALLOWED_ORIGINS`: comma-separated extra browser origins (e.g. a separate frontend) allowed to call the API with the session cookie. The `env.nextauthUrl` origin (unless `auto`) is always allowed; while this is empty, the request's own origin is allowed too. Empty is not emitted. | `""` |
 | `env.trustProxyHeaders` | `TRUST_PROXY_HEADERS`: set `"true"` only when the ingress/proxy overwrites `X-Forwarded-Host` and `X-Forwarded-Proto`; used to derive the request origin when `env.nextauthUrl` is `auto`. Empty is not emitted. | `""` |
+| `env.allowedHosts` | `FALKORDB_ALLOWED_HOSTS`: comma-separated allowlist of database destinations (`host` or `host:port`) the server may connect to. The unauthenticated credentials/token route takes the host from the request, so on an exposed deployment set this to the databases users should reach; every other destination is refused and looks unreachable. Empty is not emitted (unrestricted). Include `connection.host` when `connection.enabled`. | `""` |
 | `persistence.enabled` | Enable persistence for API tokens | `false` |
 | `persistence.size` | Size of persistent volume | `1Gi` |
 | `persistence.accessMode` | Access mode for persistent volume | `ReadWriteOnce` |

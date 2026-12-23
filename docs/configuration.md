@@ -62,6 +62,21 @@ show a separate error; no preliminary database probe is made. The former
 have been removed. Normal login still accepts user-supplied database addresses,
 so deployments should restrict outbound network access as appropriate.
 
+`POST /api/auth/tokens/credentials` is reachable **without an application
+session** (it exists so a CLI or external caller can exchange database
+credentials for a token) and takes the destination host and port from the
+request. On a public or shared deployment that is an SSRF/pivot surface: the
+server will connect wherever the caller points it. Set `FALKORDB_ALLOWED_HOSTS`
+to a comma-separated allowlist of `host` or `host:port` entries (an entry with
+no port allows any port on that host) to restrict every connection the server
+makes on a user's behalf — the credentials route, URL login and reconnect. A
+destination that is not on the list is refused with the same error as an
+unreachable host, so the response does not reveal which internal ports are open.
+Leaving it **unset** keeps the current behaviour (any address), which suits
+self-hosted and development use where the server is trusted to reach arbitrary
+databases. When you also configure a [preconfigured connection](#start-already-connected-preconfigured-connection),
+include its host in the allowlist.
+
 Session connections must have an active stored connection record. Removing the
 last connection requires a fresh login; old sessions without a connection ID
 must also sign in again instead of reconnecting from cookie fields.

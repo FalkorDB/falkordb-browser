@@ -49,6 +49,7 @@ import {
 import { authCredentials } from "../../validate-body";
 import { classifyLoginError } from "@/lib/login-errors";
 import aclGetUser from "@/lib/aclGetUser";
+import { parseAllowedHosts, isDestinationAllowed, destinationFromCredentials } from "@/lib/connectionHostPolicy";
 
 class DatabaseCredentialsSignin extends CredentialsSignin {
   constructor(error: unknown) {
@@ -218,6 +219,15 @@ export async function newClient(
         password: credentials.password ?? undefined,
         username: credentials.username ?? undefined,
       };
+  }
+
+  // Opt-in destination allowlist. The credentials route is unauthenticated and takes the
+  // host/port from the request, so without this an operator's server could be used to reach
+  // any database it can see (SSRF/pivot). Unset => unchanged. The rejection is thrown like a
+  // connection failure so a blocked host is indistinguishable from an unreachable one.
+  const allowedHosts = parseAllowedHosts(process.env.FALKORDB_ALLOWED_HOSTS);
+  if (allowedHosts !== null && !isDestinationAllowed(destinationFromCredentials(credentials), allowedHosts)) {
+    throw new Error("Invalid credentials or connection failed");
   }
 
   const client = await FalkorDB.connect(connectionOptions);

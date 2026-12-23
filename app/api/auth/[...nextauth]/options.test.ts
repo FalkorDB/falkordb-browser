@@ -107,6 +107,7 @@ const connectionBindingUrl = new URL("../../../../lib/connectionBinding.ts", imp
 const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const loginErrorsUrl = new URL("../../../../lib/login-errors.ts", import.meta.url).href;
 const reauthenticationHandoffUrl = new URL("../../../../lib/reauthentication-handoff.ts", import.meta.url).href;
+const connectionHostPolicyUrl = new URL("../../../../lib/connectionHostPolicy.ts", import.meta.url).href;
 
 globalThis.__optionsTest = {
     clients: [],
@@ -147,6 +148,7 @@ const hooks = registerHooks({
             if (specifier === "../../validate-body") return nextResolve(validateBodyUrl, context);
             if (specifier === "@/lib/login-errors") return nextResolve(loginErrorsUrl, context);
             if (specifier === "@/lib/reauthentication-handoff") return nextResolve(reauthenticationHandoffUrl, context);
+            if (specifier === "@/lib/connectionHostPolicy") return nextResolve(connectionHostPolicyUrl, context);
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         return nextResolve(specifier, context);
@@ -250,6 +252,34 @@ test("newClient validates credentials before opening a client", async () => {
         tls: "true",
     }, "invalid"), /Client certificate and client key must be provided together/);
     assert.equal(current.clients.length, 0);
+});
+
+test("newClient enforces FALKORDB_ALLOWED_HOSTS before opening a client", async () => {
+    const current = reset();
+    const previous = process.env.FALKORDB_ALLOWED_HOSTS;
+    process.env.FALKORDB_ALLOWED_HOSTS = "allowed.example:6379";
+    try {
+        // A host not on the list is refused, with the same message as an unreachable one,
+        // and no connection is opened.
+        await assert.rejects(
+            options.newClient({ host: "internal.example", port: "6379" }, "blocked"),
+            /Invalid credentials or connection failed/
+        );
+        // The URL form is checked too.
+        await assert.rejects(
+            options.newClient({ url: "falkor://169.254.169.254:6379" }, "blocked-url"),
+            /Invalid credentials or connection failed/
+        );
+        assert.equal(current.clients.length, 0);
+
+        // An allowlisted host connects.
+        const result = await options.newClient({ host: "allowed.example", port: "6379" }, "allowed");
+        assert.equal(result.role, "Admin");
+        assert.equal(current.clients.length, 1);
+    } finally {
+        if (previous === undefined) delete process.env.FALKORDB_ALLOWED_HOSTS;
+        else process.env.FALKORDB_ALLOWED_HOSTS = previous;
+    }
 });
 
 test("newClient surfaces connection failures and non-NOPERM ACL failures", async () => {
