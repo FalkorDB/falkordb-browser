@@ -23,7 +23,7 @@ if [ ! -w "$state_dir" ]; then
   exit 1
 fi
 # Absolute, because node runs from its store directory (see API_TOKEN_STORAGE_PATH below).
-state_dir=$(realpath -s -- "$state_dir")
+state_dir=$(realpath -- "$state_dir")
 secrets_file=$state_dir/secrets.env
 
 # Two first starts sharing the state directory must not save different secrets, so the

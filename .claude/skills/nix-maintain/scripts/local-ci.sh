@@ -55,9 +55,13 @@ for _ in $(seq 60); do
 done
 
 echo "== start the built server on 127.0.0.1:$port and smoke-test it"
-FALKORDB_BROWSER_STATE_DIR="$work/state" PORT="$port" "$work/result/bin/falkordb-browser" >"$work/server.log" 2>&1 &
+# Unset the token-storage overrides so the smoke token lands in the throwaway state dir, not
+# in the caller's token file or token database.
+env -u API_TOKEN_STORAGE_PATH -u API_TOKEN_FALKORDB_URL -u PAT_FALKORDB_HOST \
+  FALKORDB_BROWSER_STATE_DIR="$work/state" PORT="$port" \
+  "$work/result/bin/falkordb-browser" >"$work/server.log" 2>&1 &
 server_pid=$!
-if ! FALKORDB_PORT="$falkordb_port" bash nix/smoke.sh "http://127.0.0.1:$port"; then
+if ! FALKORDB_HOST=127.0.0.1 FALKORDB_PORT="$falkordb_port" bash nix/smoke.sh "http://127.0.0.1:$port"; then
   echo "== server log" >&2
   cat "$work/server.log" >&2
   exit 1

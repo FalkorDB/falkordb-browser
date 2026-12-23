@@ -11,7 +11,7 @@ nothing installed but Nix:
 | Task | Command |
 | --- | --- |
 | Dev environment (Node 24, npm, git, jq, gh, curl, openssl) | `nix develop`, or `direnv allow` once (`.envrc`) |
-| Dev mode, unit / lint / type-check / smoke | inside it: `npm ci`, `npm run dev`, `npm run test:coverage`, `npm run lint`, `npx tsc --noEmit`, `npm run test:smoke` |
+| Dev mode, unit / lint / type-check / smoke | inside it: `npm ci`, `npm run dev`, `npm run test:coverage`, `npm run lint`, `npx tsc --noEmit`, `FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke` |
 | Playwright e2e | `nix run .#e2e -- npx playwright install chromium firefox`, then `nix run .#e2e -- npm run test:e2e` (`nix run .#e2e` alone opens a shell) |
 | Build the production server | `nix build` → `./result/bin/falkordb-browser` |
 | Run in prod mode | `nix run` (or `nix run github:FalkorDB/falkordb-browser/staging`) |
@@ -156,16 +156,17 @@ while.
 - `nix/wrapper-test.sh` (`checks.wrapper`): empty-as-unset, generation, `0700`/`0600`
   modes, reuse across starts, explicit values winning, `NEXTAUTH_SECRET` precedence, every
   placeholder rejected for both names before the server starts, default and overridden
-  state directory, a relative state directory giving absolute paths, eight concurrent first
-  starts agreeing on one set of secrets, node not inheriting the lock, bind address and
-  port, an exported `HOSTNAME` being ignored, a read-only state directory, and the three
-  placeholder lists matching. Checked to fail when the wrapper is broken.
+  state directory, a relative or symlinked state directory giving the right absolute
+  paths, eight concurrent first starts agreeing on one set of secrets, node not inheriting
+  the lock, bind address and port, an exported `HOSTNAME` being ignored, a read-only state
+  directory, and the three placeholder lists matching. Checked to fail when the wrapper is
+  broken.
 - `nix/smoke.sh` in `nix.yml`; checked to fail clearly with no server and with no database.
 - `installCheckPhase`: the native `text-to-cypher` addon loads.
 - Verified locally on NixOS: `nix flake check`; `nix run` + `nix/smoke.sh` against FalkorDB
   6.2.1; in `nix develop`, `npm ci`, `npm run lint`, `npx tsc --noEmit`,
-  `npm run test:coverage` and `FALKORDB_LINE=6 npm run test:smoke`, and `npm run dev`
-  serving `/` and `/docs`; in `nix run .#e2e`, Playwright installing and launching Chromium
+  `npm run test:coverage` and `FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke`, and
+  `npm run dev` serving `/` and `/docs`; in `nix run .#e2e`, Playwright installing and launching Chromium
   and Firefox and `loginForm.spec.ts` passing against the Nix-built server.
 
 ## Decisions and findings

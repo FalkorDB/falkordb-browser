@@ -55,8 +55,8 @@ test('package diagnostic warns on no matches and fails on apk errors', () => {
     writeFileSync(path.join(dir, 'docker'), '#!/bin/sh\nshift 5\nexec /bin/sh "$@"\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'cat'), '#!/bin/sh\necho 3.23.8\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'apk'), '#!/bin/sh\nprintf "%s\\n" "$APK_OUTPUT"\nexit "${APK_STATUS:-0}"\n', { mode: 0o755 });
-    writeFileSync(path.join(dir, 'grep'), `#!/bin/sh\nif [ -n "$GREP_STATUS" ]; then exit "$GREP_STATUS"; fi\nexec '${grep}' "$@"\n`, { mode: 0o755 });
-    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+    writeFileSync(path.join(dir, 'grep'), `#!/bin/sh\nif [ -n "$GREP_STATUS" ]; then exit "$GREP_STATUS"; fi\nexec "$REAL_GREP" "$@"\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, REAL_GREP: grep };
     const run = (extra) => spawnSync('sh', ['-e', '-c', diagnostic], { encoding: 'utf8', env: { ...env, ...extra } });
     const matched = run({ APK_OUTPUT: 'busybox-1.37.0-r31 x86_64 [installed]' });
     assert.equal(matched.status, 0);

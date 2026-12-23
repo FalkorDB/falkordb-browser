@@ -12,6 +12,8 @@ falkordb_port=${FALKORDB_PORT:-6379}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# A server that accepts a connection and never answers must not hang the test.
+curl() { command curl --connect-timeout 5 --max-time 30 "$@"; }
 step() { echo "smoke: $*"; }
 fail() {
   echo "smoke: FAIL: $*" >&2
@@ -20,8 +22,9 @@ fail() {
 
 step "waiting for $base"
 ready=false
-for _ in $(seq 60); do
-  if curl -sf -o /dev/null "$base/"; then
+deadline=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  if curl -sf --max-time 5 -o /dev/null "$base/"; then
     ready=true
     break
   fi

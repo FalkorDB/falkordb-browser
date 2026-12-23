@@ -5,7 +5,8 @@
 # Also runs as `nix build .#checks.<system>.wrapper` (part of `nix flake check`).
 set -euo pipefail
 
-tmp=$(mktemp -d)
+# Physical path: the wrapper resolves symlinks in the state directory.
+tmp=$(realpath "$(mktemp -d)")
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
@@ -73,6 +74,12 @@ out=$(run FALKORDB_BROWSER_STATE_DIR="$state")
 out=$(cd "$tmp" && run FALKORDB_BROWSER_STATE_DIR=./relative)
 [ "$(value_of API_TOKEN_STORAGE_PATH "$out")" = "$(cd "$tmp" && pwd -P)/relative/api_tokens.json" ] \
   || fail "a relative state directory gives relative runtime paths"
+# `..` after a symlink is the parent of its target, as for mkdir.
+mkdir -p "$tmp/target/child" "$tmp/caller"
+ln -s "$tmp/target/child" "$tmp/caller/link"
+out=$(run FALKORDB_BROWSER_STATE_DIR="$tmp/caller/link/../state4") || true
+[ "$(value_of API_TOKEN_STORAGE_PATH "$out")" = "$tmp/target/state4/api_tokens.json" ] \
+  || fail "a state directory path through a symlink and .. resolves to another directory"
 
 # Concurrent first starts sharing a state directory must agree on one set of secrets.
 for i in 1 2 3 4 5 6 7 8; do

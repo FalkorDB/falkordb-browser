@@ -15,8 +15,9 @@ browsers) cannot run outside an FHS environment. Everything below works with onl
 command -v node || echo "no node"; test -e /etc/NIXOS && echo NixOS; command -v nix
 ```
 
-If `node` is on PATH, run the usual commands directly and ignore this skill. Otherwise use
-the wrapper below.
+If `node` is on PATH, run the usual Node commands directly; otherwise use the wrapper below.
+Either way, on NixOS run Playwright through `nix run .#e2e` (see "Playwright e2e"): a `node`
+on PATH (e.g. from `nix develop`) does not give the browsers their FHS environment.
 
 ## Run any Node command
 

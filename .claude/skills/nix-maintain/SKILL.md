@@ -65,9 +65,11 @@ Get the full log: `nix log .#falkordb-browser` or `nix build -L .#falkordb-brows
   ```bash
   d=$(mktemp -d); cp package.json package-lock.json .npmrc "$d"; cd "$d"
   nix shell nixpkgs#nodejs_24 -c sh -c \
-    'HOME=$PWD/h npm ci --offline --ignore-scripts --dry-run --loglevel=silly 2>&1 | grep -E "placeDep|ENOTCACHED" | head'
+    'HOME=$PWD/h npm ci --offline --ignore-scripts --dry-run --loglevel=silly >log 2>&1;
+     echo "npm exit $?"; grep -E "placeDep|ENOTCACHED" log | head'
   ```
-  No output means the lockfile installs offline. Otherwise the `placeDep … want: <range>`
+  `npm exit 0` means the lockfile installs offline; on any other status read `log` (the
+  filter can miss the cause). Usually the `placeDep … want: <range>`
   line names the edge. Fix `overrides` in `package.json` until
   that passes. Then check, online, that `npm install --package-lock-only` leaves
   `package-lock.json` unchanged, so the installed tree is the same.
