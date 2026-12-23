@@ -135,6 +135,17 @@ describe("getCypherErrorHint — disambiguates near-miss wordings", () => {
     );
   });
 
+  it("does not read CALL or FOREACH inside a backtick identifier as a clause", () => {
+    assert.equal(
+      getCypherErrorHint("Unknown function 'db.nope'", { query: "RETURN 1 AS `CALL db.nope(`, db.nope()" })?.id,
+      "unknown-function",
+    );
+    assert.notEqual(
+      getCypherErrorHint("Invalid input 'RETURN': expected ')'", { query: "RETURN `FOREACH (x | RETURN` AS y, foo(RETURN" })?.id,
+      "foreach-non-updating",
+    );
+  });
+
   it("does not attribute an outer WITH alias error to an unrelated CALL", () => {
     const query = "WITH 1 + 1 CALL { RETURN 1 AS y } RETURN y";
     const message = `WITH clause projections must be aliased, errCtx: ${query}, pos 10`;

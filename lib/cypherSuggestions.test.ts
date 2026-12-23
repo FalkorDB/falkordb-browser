@@ -177,6 +177,25 @@ describe("maskCommentsAndStrings", () => {
     assert.ok(!maskCommentsAndStrings("RETURN 'foo' bar").includes("foo"));
     assert.ok(maskCommentsAndStrings("RETURN 'foo' bar").includes("bar"));
   });
+  it("masks an unclosed comment or string to the end of the text", () => {
+    assert.equal(maskCommentsAndStrings("RETURN a /* b\nc"), "RETURN a     \n ");
+    assert.equal(maskCommentsAndStrings("RETURN 'a b"), "RETURN     ");
+    assert.equal(maskCommentsAndStrings('RETURN "a b'), "RETURN     ");
+  });
+  it("keeps backtick identifiers, and comment or quote markers inside them, as they are", () => {
+    const query = "MATCH (`a/*b`) RETURN `it's`, c";
+    assert.equal(maskCommentsAndStrings(query), query);
+    assert.equal(maskCommentsAndStrings("RETURN 1 AS `a``/*b`, c // x"), "RETURN 1 AS `a``/*b`, c     ");
+    assert.equal(maskCommentsAndStrings("RETURN `a /* b"), "RETURN `a /* b");
+  });
+  it("masks backtick identifiers when asked", () => {
+    assert.equal(maskCommentsAndStrings("RETURN 1 AS `x\ny`, c", true), "RETURN 1 AS   \n  , c");
+  });
+  it("stays linear on many unclosed comment openers", () => {
+    // Was quadratic: each unclosed /* rescanned the rest of the text.
+    const query = `RETURN \`${"/* ".repeat(20000)}\` AS x, ${"/* ".repeat(20000)}`;
+    assert.equal(maskCommentsAndStrings(query).trimEnd(), `RETURN \`${"/* ".repeat(20000)}\` AS x,`);
+  });
 });
 
 describe("suggestionNameForError", () => {

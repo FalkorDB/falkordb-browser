@@ -79,11 +79,14 @@ export function closestMatch(target: string, candidates: string[]): string | und
 
 /** Masks comments and quoted strings with spaces of the **same length** (newlines kept),
  *  so character offsets and line structure are preserved. Used to avoid matching
- *  identifiers inside comments/strings while keeping positions accurate. */
-export function maskCommentsAndStrings(query: string): string {
+ *  identifiers inside comments/strings while keeping positions accurate.
+ *  Backtick-quoted identifiers are skipped whole, so a `/*` or quote inside one starts
+ *  nothing; they stay visible unless `maskQuotedIdentifiers` is set. An unclosed comment,
+ *  string or identifier runs to the end of the text, which also keeps the scan linear. */
+export function maskCommentsAndStrings(query: string, maskQuotedIdentifiers = false): string {
   return query.replace(
-    /\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g,
-    match => match.replace(/[^\n]/g, " ")
+    /`(?:``|[^`])*(?:`|$)|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|'(?:\\.|[^'\\])*(?:'|$)|"(?:\\.|[^"\\])*(?:"|$)/g,
+    match => (match.startsWith("`") && !maskQuotedIdentifiers ? match : match.replace(/[^\n]/g, " "))
   );
 }
 
