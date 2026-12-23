@@ -47,12 +47,15 @@ test('a cache filter inside build-args is not a build action input', () => {
 test('package diagnostic warns on no matches and fails on apk errors', () => {
   const workflow = load(readFileSync(new URL('../workflows/nextjs.yml', import.meta.url), 'utf8'));
   const diagnostic = workflow.jobs['security-scan'].steps.find((step) => step.name === 'Show installed Alpine package versions').run;
+  // The real grep, found before the stubs shadow it: not every system has /bin/grep (NixOS).
+  const grep = spawnSync('sh', ['-c', 'command -v grep'], { encoding: 'utf8' }).stdout.trim();
+  assert.ok(grep, 'grep is on PATH');
   const dir = mkdtempSync(path.join(tmpdir(), 'docker-package-diagnostic-'));
   try {
     writeFileSync(path.join(dir, 'docker'), '#!/bin/sh\nshift 5\nexec /bin/sh "$@"\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'cat'), '#!/bin/sh\necho 3.23.8\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'apk'), '#!/bin/sh\nprintf "%s\\n" "$APK_OUTPUT"\nexit "${APK_STATUS:-0}"\n', { mode: 0o755 });
-    writeFileSync(path.join(dir, 'grep'), '#!/bin/sh\nif [ -n "$GREP_STATUS" ]; then exit "$GREP_STATUS"; fi\nexec /bin/grep "$@"\n', { mode: 0o755 });
+    writeFileSync(path.join(dir, 'grep'), `#!/bin/sh\nif [ -n "$GREP_STATUS" ]; then exit "$GREP_STATUS"; fi\nexec '${grep}' "$@"\n`, { mode: 0o755 });
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
     const run = (extra) => spawnSync('sh', ['-e', '-c', diagnostic], { encoding: 'utf8', env: { ...env, ...extra } });
     const matched = run({ APK_OUTPUT: 'busybox-1.37.0-r31 x86_64 [installed]' });
