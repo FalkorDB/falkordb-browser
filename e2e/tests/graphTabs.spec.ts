@@ -458,7 +458,7 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            await route.fulfill({ json: { ...session, ...(route.request().method() === "POST" ? { connectionUpdateAccepted: true } : {}) } });
         });
         await page.route("**/api/graph", async route => {
             graphLists += 1;
@@ -547,7 +547,7 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            await route.fulfill({ json: { ...session, ...(route.request().method() === "POST" ? { connectionUpdateAccepted: true } : {}) } });
         });
         await page.route("**/api/graph", route => route.fulfill({ json: { opts: [graphOne, graphTwo] } }));
         await page.route(`**/api/graph/${createdGraph}`, async route => {
@@ -681,7 +681,7 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            await route.fulfill({ json: { ...session, ...(route.request().method() === "POST" ? { connectionUpdateAccepted: true } : {}) } });
         });
         const demoOptions = page.locator('[data-testid^="selectGraphtutorial-social-"][data-testid$="Button"]');
         try {
@@ -728,12 +728,18 @@ test.describe("@admin Graph tabs", () => {
         await page.route("**/api/connections", async route => {
             await discoveryGate;
             discovered = true;
-            await route.fulfill({ json: { connections: [connections[0]] } });
+            await route.fulfill({
+                json: { connections: [connections[0], { ...connections[0], id: "other-session-connection" }] },
+            });
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
             await route.fulfill({
-                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection" },
+                json: {
+                    ...session,
+                    activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection",
+                    ...(route.request().method() === "POST" ? { connectionUpdateAccepted: true } : {}),
+                },
             });
         });
         await page.route("**/api/graph", async route => {
@@ -1137,12 +1143,18 @@ test.describe("@admin Graph tabs", () => {
         await page.route("**/api/connections", async route => {
             await discoveryGate;
             discovered = true;
-            await route.fulfill({ json: { connections: [connections[0]] } });
+            await route.fulfill({
+                json: { connections: [connections[0], { ...connections[0], id: "other-session-connection" }] },
+            });
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
             await route.fulfill({
-                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection" },
+                json: {
+                    ...session,
+                    activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection",
+                    ...(route.request().method() === "POST" ? { connectionUpdateAccepted: true } : {}),
+                },
             });
         });
         await page.route("**/api/graph", async route => {

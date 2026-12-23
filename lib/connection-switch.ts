@@ -25,6 +25,7 @@ export function createConnectionSwitchGate(dispatch: ReturnType<typeof createCon
   return {
     get pending() { return pending.size; },
     begin() {
+      if (confirmed !== null) pending.delete(confirmed);
       ticket += 1;
       pending.add(ticket);
       confirmed = null;

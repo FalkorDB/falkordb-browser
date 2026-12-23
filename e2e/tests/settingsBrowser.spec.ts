@@ -365,7 +365,7 @@ test.describe('@browser Browser Settings tests', () => {
         }
     });
 
-    test("@readwrite models reload after a rejected connection switch rolls back", async () => {
+    test("@readwrite models reload only after a rejected connection switch is verified", async () => {
         const settings = await browser.createNewPage(SettingsBrowserPage);
         const page = await browser.getPage();
         const sessionResponse = await page.request.get(`${urls.localHost}/api/auth/session`);
@@ -391,15 +391,18 @@ test.describe('@browser Browser Settings tests', () => {
         await page.route("**/api/connections", route => route.fulfill({ json: { connections: [first, second] } }));
         await page.route("**/api/auth/csrf", route => route.fulfill({ json: { csrfToken: "rejected-test-csrf" } }));
         await page.route("**/api/auth/session", async route => {
+            let connectionUpdateAccepted: boolean | undefined;
             if (route.request().method() === "POST") {
                 const body = route.request().postDataJSON() as { data?: { activeConnectionId?: string } };
                 if (body.data?.activeConnectionId === second.id) markSwitchRequested();
+                if (body.data?.activeConnectionId) connectionUpdateAccepted = body.data.activeConnectionId === first.id;
             }
-            // The session never adopts `second`, so the switch is rejected and rolls back.
+            // The session never adopts `second`, so only an explicit retry of `first` is accepted.
             await route.fulfill({ json: {
                 ...session,
                 activeConnectionId: first.id,
                 user: { ...session.user, host: first.host, port: first.port },
+                ...(connectionUpdateAccepted === undefined ? {} : { connectionUpdateAccepted }),
             } });
         });
         await page.addInitScript(id => localStorage.setItem("lastActiveConnectionId", id), first.id);
@@ -431,6 +434,9 @@ test.describe('@browser Browser Settings tests', () => {
             await connections.selectConnectionById(second.id);
             await switchRequested;
             release();
+            await expect(connections.errorToast("Connection unavailable")).toBeVisible();
+            await settings.expectModelAbsent("stale-model");
+            await connections.selectConnectionById(first.id);
             await expect(settings.modelsStatusMessage).toHaveText(LOCAL_MODELS_LOADED);
             await settings.expectModelAbsent("stale-model");
         } finally {

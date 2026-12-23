@@ -1,4 +1,5 @@
 import { expect, test } from "../infra/coverage";
+import urls from "../config/urls.json";
 import ChatComponent from "../logic/POM/chatComponent";
 import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent";
 import GraphPage from "../logic/POM/graphPage";
@@ -32,7 +33,7 @@ async function notifySessionChanged(page: Page, trigger: "signout" | "getSession
 
 for (const invalidation of ["invalid-session", "empty-discovery"] as const) {
   test(`@admin ${invalidation} in another tab waits for a pending password change`, async ({ page }, testInfo) => {
-    const origin = new URL(testInfo.project.use.baseURL!).origin;
+    const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
     const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
     const database = { host: initial.user.host, port: initial.user.port };
     await login(page, origin, database);
@@ -113,7 +114,7 @@ for (const invalidation of ["invalid-session", "empty-discovery"] as const) {
 }
 
 test("@admin a popup does not inherit the reauthentication target after automatic logout fails", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
   await login(page, origin, { host: initial.user.host, port: initial.user.port });
   const id: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
@@ -196,7 +197,7 @@ test("@admin a popup does not inherit the reauthentication target after automati
 
 for (const outcome of ["confirmed", "unknown", "failed", "other-user"] as const) {
   test(`@admin a ${outcome} password change finishing after a switch preserves the new session`, async ({ page }, testInfo) => {
-    const origin = new URL(testInfo.project.use.baseURL!).origin;
+    const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
     const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
     const connection = { host: initial.user.host, port: initial.user.port };
     await login(page, origin, connection);
@@ -287,7 +288,7 @@ for (const outcome of ["confirmed", "unknown", "failed", "other-user"] as const)
 }
 
 test("@admin an unacknowledged switch blocks queries until explicitly recovered", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const session = await page.request.get(`${origin}/api/auth/session`);
   expect(session.ok()).toBe(true);
   const { user } = await session.json();
@@ -359,6 +360,7 @@ test("@admin an unacknowledged switch blocks queries until explicitly recovered"
     expect((await retry).ok()).toBe(true);
     await manager.openDropdown();
     await expect(manager.activeMarkerForId(replacementId)).toHaveCount(1);
+    await manager.closeDropdown();
     await expect.poll(() => udfOwners).toContain(replacementId);
     await graph.selectGraphByName(graphName);
     await graph.insertQuery("RETURN 1");
@@ -380,7 +382,7 @@ test("@admin an unacknowledged switch blocks queries until explicitly recovered"
 });
 
 test("@admin Chat does not dispatch during an unresolved connection switch", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const session = await page.request.get(`${origin}/api/auth/session`);
   expect(session.ok()).toBe(true);
   const { user } = await session.json();
@@ -453,7 +455,7 @@ test("@admin Chat does not dispatch during an unresolved connection switch", asy
 });
 
 test("@admin Chat discards a response when a connection switch starts", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const session = await page.request.get(`${origin}/api/auth/session`);
   expect(session.ok()).toBe(true);
   const { user } = await session.json();
@@ -534,7 +536,7 @@ test("@admin Chat discards a response when a connection switch starts", async ({
 });
 
 test("@admin an overlapping switch stays blocked until the older update settles and a retry succeeds", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const session = await page.request.get(`${origin}/api/auth/session`);
   expect(session.ok()).toBe(true);
   const { user } = await session.json();
@@ -603,6 +605,7 @@ test("@admin an overlapping switch stays blocked until the older update settles 
     expect((await retry).ok()).toBe(true);
     await manager.openDropdown();
     await expect(manager.activeMarkerForId(ids[1])).toHaveCount(1);
+    await manager.closeDropdown();
     await graph.selectGraphByName(graphName);
     await graph.insertQuery("RETURN 1");
     await expect(graph.editorRun).toBeEnabled();
@@ -626,7 +629,7 @@ test("@admin an overlapping switch stays blocked until the older update settles 
 
 for (const switchConnection of [false, true]) {
   test(`@admin Chat invalidation ${switchConnection ? "after switching preserves the new connection" : "signs out its current connection"}`, async ({ page }, testInfo) => {
-    const origin = new URL(testInfo.project.use.baseURL!).origin;
+    const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
     const session = await page.request.get(`${origin}/api/auth/session`);
     expect(session.ok()).toBe(true);
     const { user } = await session.json();
@@ -736,7 +739,7 @@ for (const [available, staleList] of [
   [false, "nonempty"],
 ] as const) {
   test(`@admin stale ${staleList} discovery reconciles a changed session when its connection is ${available ? "available" : "missing"}`, async ({ page }, testInfo) => {
-    const origin = new URL(testInfo.project.use.baseURL!).origin;
+    const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
     const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
     const connection = { host: initial.user.host, port: initial.user.port };
     await login(page, origin, connection);
@@ -897,8 +900,376 @@ for (const [available, staleList] of [
   });
 }
 
+for (const savedDifferent of [false, true]) {
+test(`@admin an unconfirmed ${savedDifferent ? "different" : "same"}-connection bootstrap stays blocked until retry`, async ({ page }, testInfo) => {
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
+  const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
+  const connection = { host: initial.user.host, port: initial.user.port };
+  await login(page, origin, connection);
+  const session = await (await page.request.get(`${origin}/api/auth/session`)).json();
+  const added = await page.request.post(`${origin}/api/connections`, {
+    headers: { Origin: origin },
+    data: { ...connection, username: "default", password: "", tls: false },
+  });
+  expect(added.status(), await added.text()).toBe(201);
+  const replacementId: string = (await added.json()).connection.id;
+  const targetId: string = savedDifferent ? replacementId : session.activeConnectionId;
+  const manager = new ConnectionManagerComponent(page);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let intercepted = false;
+  try {
+    await page.addInitScript(id => {
+      localStorage.setItem("tutorial", "false");
+      localStorage.setItem("whatsNewSeen", "v999.0.0");
+      localStorage.setItem("lastActiveConnectionId", id);
+    }, targetId);
+    await page.route("**/api/auth/session", async route => {
+      if (route.request().method() !== "POST" || intercepted) return route.fallback();
+      intercepted = true;
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ json: { ...session, connectionUpdateAccepted: false } });
+    });
+    await page.goto(`${origin}/graph`, { waitUntil: "domcontentloaded" });
+    await started.promise;
+    if (savedDifferent) {
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForId(targetId)).toHaveCount(0);
+      await manager.closeDropdown();
+    }
+    release.resolve();
+    await expect(manager.errorToast("Connection unavailable")).toBeVisible();
+    await manager.selectConnectionById(targetId);
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(targetId)).toHaveCount(1);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    const removed = await page.request.delete(`${origin}/api/connections/${replacementId}`, { headers: { Origin: origin } });
+    expect(removed.ok(), await removed.text()).toBe(true);
+    expect((await manager.signOutSession()).ok()).toBe(true);
+  }
+});
+}
+
+test("@admin a new login waits for an older bootstrap and resumes discovery", async ({ page }, testInfo) => {
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
+  const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
+  const connection = { host: initial.user.host, port: initial.user.port };
+  await login(page, origin, connection);
+  const oldId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+  const manager = new ConnectionManagerComponent(page);
+  const bootstrapStarted = Promise.withResolvers<void>();
+  const releaseBootstrap = Promise.withResolvers<void>();
+  const navigationReached = Promise.withResolvers<void>();
+  const releaseNavigation = Promise.withResolvers<void>();
+  let intercepted = false;
+  try {
+    await page.addInitScript(id => {
+      localStorage.setItem("tutorial", "false");
+      localStorage.setItem("whatsNewSeen", "v999.0.0");
+      localStorage.setItem("lastActiveConnectionId", id);
+    }, oldId);
+    await page.route("**/api/auth/session", async route => {
+      if (route.request().method() !== "POST" || intercepted) return route.fallback();
+      intercepted = true;
+      bootstrapStarted.resolve();
+      await releaseBootstrap.promise;
+      await route.abort("failed");
+    });
+    await page.route(url => url.origin === origin && url.pathname === "/login", async route => {
+      navigationReached.resolve();
+      await releaseNavigation.promise;
+      await route.continue();
+    });
+    await page.goto(`${origin}/graph`, { waitUntil: "domcontentloaded" });
+    await bootstrapStarted.promise;
+    expect((await manager.signOutSession()).ok()).toBe(true);
+    await notifySessionChanged(page, "signout");
+    await Promise.race([navigationReached.promise, page.waitForURL(/\/login/)]);
+    await login(page, origin, connection);
+    const newId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+    expect(newId).not.toBe(oldId);
+    await notifySessionChanged(page, "getSession");
+    await expect(manager.errorToast("Connection unavailable")).toBeVisible();
+    releaseBootstrap.resolve();
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(newId)).toHaveCount(1);
+  } finally {
+    releaseBootstrap.resolve();
+    releaseNavigation.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    expect((await manager.signOutSession()).ok()).toBe(true);
+  }
+});
+
+test("@admin a successful old bootstrap response requires a fresh sign-in", async ({ page }, testInfo) => {
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
+  const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
+  const connection = { host: initial.user.host, port: initial.user.port };
+  await login(page, origin, connection);
+  const oldId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+  const oldCookies = await page.context().cookies();
+  const manager = new ConnectionManagerComponent(page);
+  const bootstrapStarted = Promise.withResolvers<void>();
+  const releaseBootstrap = Promise.withResolvers<void>();
+  let newCookies: typeof oldCookies = [];
+  let intercepted = false;
+  try {
+    await page.addInitScript(id => {
+      localStorage.setItem("tutorial", "false");
+      localStorage.setItem("whatsNewSeen", "v999.0.0");
+      localStorage.setItem("lastActiveConnectionId", id);
+    }, oldId);
+    await page.route("**/api/auth/session", async route => {
+      if (route.request().method() !== "POST" || intercepted) return route.fallback();
+      intercepted = true;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      bootstrapStarted.resolve();
+      await releaseBootstrap.promise;
+      await route.fulfill({ response });
+    });
+    await page.goto(`${origin}/graph`, { waitUntil: "domcontentloaded" });
+    await bootstrapStarted.promise;
+    await login(page, origin, connection);
+    const newId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+    expect(newId).not.toBe(oldId);
+    newCookies = await page.context().cookies();
+    await notifySessionChanged(page, "getSession");
+    await expect(manager.errorToast("Connection unavailable")).toBeVisible();
+    const delivered = page.waitForResponse(response => response.url().endsWith("/api/auth/session") && response.request().method() === "POST");
+    releaseBootstrap.resolve();
+    await delivered;
+    const loginPage = new LoginPage(page);
+    await expect(loginPage.sessionChangedMessage).toBeVisible();
+    await loginPage.fillHost(connection.host);
+    await loginPage.fillPort(String(connection.port));
+    await loginPage.fillUsername("default");
+    await loginPage.clickConnect();
+    await page.waitForURL(url => url.pathname === "/graph");
+    const reauthenticatedId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+    expect(reauthenticatedId).not.toBe(oldId);
+    expect(reauthenticatedId).not.toBe(newId);
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(reauthenticatedId)).toHaveCount(1);
+  } finally {
+    releaseBootstrap.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    expect((await manager.signOutSession()).ok()).toBe(true);
+    for (const cookies of [oldCookies, newCookies]) {
+      if (cookies.length === 0) continue;
+      await page.context().clearCookies();
+      await page.context().addCookies(cookies);
+      expect((await manager.signOutSession()).ok()).toBe(true);
+    }
+  }
+});
+
+test("@admin a pending same-connection bootstrap cannot be overtaken by a manual switch", async ({ page }, testInfo) => {
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
+  const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
+  const connection = { host: initial.user.host, port: initial.user.port };
+  await login(page, origin, connection);
+  const originalId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+  const added = await page.request.post(`${origin}/api/connections`, {
+    headers: { Origin: origin },
+    data: { ...connection, username: "default", password: "", tls: false },
+  });
+  expect(added.status(), await added.text()).toBe(201);
+  const replacementId: string = (await added.json()).connection.id;
+  const manager = new ConnectionManagerComponent(page);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let intercepted = false;
+  try {
+    await page.addInitScript(id => {
+      localStorage.setItem("tutorial", "false");
+      localStorage.setItem("whatsNewSeen", "v999.0.0");
+      localStorage.setItem("lastActiveConnectionId", id);
+    }, originalId);
+    await page.route("**/api/auth/session", async route => {
+      if (route.request().method() !== "POST" || intercepted) return route.fallback();
+      intercepted = true;
+      started.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    await page.goto(`${origin}/graph`, { waitUntil: "domcontentloaded" });
+    await started.promise;
+    const refreshed = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "GET");
+    await notifySessionChanged(page, "getSession");
+    await refreshed;
+    await manager.selectConnectionById(replacementId);
+    await expect(manager.errorToast("Connection unavailable")).toBeVisible();
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(replacementId)).toHaveCount(0);
+    await manager.closeDropdown();
+    const bootstrapResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "POST"
+      && response.request().postDataJSON().data?.activeConnectionId === originalId);
+    release.resolve();
+    await bootstrapResponse;
+    await manager.openDropdown();
+    await manager.retryConnectionVerification();
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(originalId)).toHaveCount(1);
+    await manager.selectConnectionById(replacementId);
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(replacementId)).toHaveCount(1);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    const removed = await page.request.delete(`${origin}/api/connections/${replacementId}`, { headers: { Origin: origin } });
+    expect(removed.ok(), await removed.text()).toBe(true);
+    expect((await manager.signOutSession()).ok()).toBe(true);
+  }
+});
+
+test("@admin a connection switch succeeds when its saved preference cannot be written", async ({ page }, testInfo) => {
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
+  const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
+  const connection = { host: initial.user.host, port: initial.user.port };
+  await login(page, origin, connection);
+  const originalId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+  const added = await page.request.post(`${origin}/api/connections`, {
+    headers: { Origin: origin },
+    data: { ...connection, username: "default", password: "", tls: false },
+  });
+  expect(added.status(), await added.text()).toBe(201);
+  const replacementId: string = (await added.json()).connection.id;
+  const manager = new ConnectionManagerComponent(page);
+  try {
+    await page.addInitScript(id => {
+      localStorage.setItem("tutorial", "false");
+      localStorage.setItem("whatsNewSeen", "v999.0.0");
+      localStorage.setItem("lastActiveConnectionId", id);
+    }, originalId);
+    await page.goto(`${origin}/graph`);
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(originalId)).toHaveCount(1);
+    await page.evaluate(() => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "lastActiveConnectionId") {
+          throw new DOMException("Storage unavailable", "QuotaExceededError");
+        }
+        return setItem.call(this, key, value);
+      };
+    });
+    await manager.selectConnectionById(replacementId);
+    await expect(page.getByText("Connection preference unavailable", { exact: true })).toBeVisible();
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForId(replacementId)).toHaveCount(1);
+  } finally {
+    const removed = await page.request.delete(`${origin}/api/connections/${replacementId}`, { headers: { Origin: origin } });
+    expect(removed.ok(), await removed.text()).toBe(true);
+    expect((await manager.signOutSession()).ok()).toBe(true);
+  }
+});
+
+for (const discoveryFirst of [false, true]) {
+  test(`@admin discovery ${discoveryFirst ? "before" : "after"} a failed switch can recover the session connection`, async ({ page }, testInfo) => {
+    const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
+    const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
+    const connection = { host: initial.user.host, port: initial.user.port };
+    await login(page, origin, connection);
+    const originalId: string = (await (await page.request.get(`${origin}/api/auth/session`)).json()).activeConnectionId;
+    const ids: string[] = [];
+    const switchStarted = Promise.withResolvers<void>();
+    const releaseSwitch = Promise.withResolvers<void>();
+    const discoveryStarted = Promise.withResolvers<void>();
+    const releaseDiscovery = Promise.withResolvers<void>();
+    const manager = new ConnectionManagerComponent(page);
+    let updatedSession: object = {};
+    let heldSwitch = false;
+    const configOwners: (string | null)[] = [];
+    try {
+      for (const host of [connection.host, connection.host === "localhost" ? "127.0.0.1" : "localhost"]) {
+        const added = await page.request.post(`${origin}/api/connections`, {
+          headers: { Origin: origin },
+          data: { ...connection, host, username: "default", password: "", tls: false },
+        });
+        expect(added.status(), await added.text()).toBe(201);
+        ids.push((await added.json()).connection.id);
+      }
+      await page.addInitScript(id => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v999.0.0");
+        localStorage.setItem("lastActiveConnectionId", id);
+      }, originalId);
+      await page.goto(`${origin}/graph`);
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForId(originalId)).toHaveCount(1);
+      await page.route("**/api/connections", async route => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const response = await route.fetch();
+        discoveryStarted.resolve();
+        await releaseDiscovery.promise;
+        await route.fulfill({ response });
+      });
+      await page.route("**/api/auth/session", async route => {
+        if (route.request().method() !== "POST" || heldSwitch) return route.fallback();
+        heldSwitch = true;
+        switchStarted.resolve();
+        await releaseSwitch.promise;
+        await route.fulfill({ json: { ...updatedSession, connectionUpdateAccepted: false } });
+      });
+      const switching = manager.waitForSessionUpdate();
+      await manager.selectConnectionById(ids[0]);
+      await switchStarted.promise;
+      const csrf = await (await page.request.get(`${origin}/api/auth/csrf`)).json();
+      const update = await page.request.post(`${origin}/api/auth/session`, {
+        headers: { Origin: origin },
+        data: { csrfToken: csrf.csrfToken, data: { activeConnectionId: ids[1] } },
+      });
+      expect(update.ok(), await update.text()).toBe(true);
+      updatedSession = await update.json();
+      await notifySessionChanged(page, "getSession");
+      await discoveryStarted.promise;
+      if (discoveryFirst) {
+        const discovery = page.waitForResponse(response => new URL(response.url()).pathname === "/api/connections");
+        releaseDiscovery.resolve();
+        await discovery;
+      }
+      releaseSwitch.resolve();
+      expect((await switching).ok()).toBe(true);
+      await expect(page.getByText("The connection switch could not be confirmed.", { exact: true })).toBeVisible();
+      if (discoveryFirst) {
+        await manager.openDropdown();
+        await manager.retryConnectionVerification();
+      } else {
+        releaseDiscovery.resolve();
+      }
+      await expect.poll(async () => (await (await manager.getSession()).json()).activeConnectionId).toBe(ids[1]);
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForId(ids[1])).toHaveCount(1);
+      await manager.closeDropdown();
+      page.on("request", request => {
+        if (new URL(request.url()).pathname === "/api/graph/config") {
+          configOwners.push(request.headers()["x-connection-id"] ?? null);
+        }
+      });
+      await new HeaderComponent(page).openSettings();
+      await new SettingsTabsPage(page).clickConfigurationsTab();
+      await expect.poll(() => configOwners).toContain(ids[1]);
+    } finally {
+      releaseSwitch.resolve();
+      releaseDiscovery.resolve();
+      await page.unrouteAll({ behavior: "wait" });
+      for (const id of ids) {
+        const removed = await page.request.delete(`${origin}/api/connections/${id}`, { headers: { Origin: origin } });
+        expect(removed.ok(), await removed.text()).toBe(true);
+      }
+      expect((await manager.signOutSession()).ok()).toBe(true);
+    }
+  });
+}
+
 test("@admin an older switch cannot reopen dispatch after another tab changes the session", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
   const connection = { host: initial.user.host, port: initial.user.port };
   await login(page, origin, connection);
@@ -967,7 +1338,7 @@ test("@admin an older switch cannot reopen dispatch after another tab changes th
 });
 
 test("@admin a stale bootstrap update cannot reopen dispatch after another tab changes the session", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
   const connection = { host: initial.user.host, port: initial.user.port };
   await login(page, origin, connection);
@@ -1032,7 +1403,7 @@ test("@admin a stale bootstrap update cannot reopen dispatch after another tab c
 });
 
 test("@admin manual password logout clears results before another user signs in", async ({ page, playwright }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const initial = await (await page.request.get(`${origin}/api/auth/session`)).json();
   const connection = { host: initial.user.host, port: initial.user.port };
   await login(page, origin, connection);
@@ -1128,7 +1499,7 @@ test("@admin manual password logout clears results before another user signs in"
 });
 
 test("@admin logout clears graph results before navigation completes", async ({ page, playwright }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const admin = await playwright.request.newContext({
     baseURL: origin,
     extraHTTPHeaders: { Origin: origin },
@@ -1183,7 +1554,7 @@ test("@admin logout clears graph results before navigation completes", async ({ 
 });
 
 test("@admin an old unpinned invalidation cannot sign out a later login", async ({ page }, testInfo) => {
-  const origin = new URL(testInfo.project.use.baseURL!).origin;
+  const origin = new URL(testInfo.project.use.baseURL ?? urls.localHost).origin;
   const session = await page.request.get(`${origin}/api/auth/session`);
   expect(session.ok()).toBe(true);
   const { user } = await session.json();

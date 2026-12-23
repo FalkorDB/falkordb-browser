@@ -252,6 +252,11 @@ export default function LoginPage() {
                     {lookupError}
                   </p>
                 )}
+                {searchParams.get("sessionChanged") === "true" && (
+                  <p className="text-sm text-center text-amber-600" data-testid="sessionChangedMessage">
+                    Your session changed while an earlier connection update was finishing. Please sign in again.
+                  </p>
+                )}
                 {passwordChangeNotice === "password-unknown" && (
                   <p className="text-sm text-center text-amber-600" data-testid="passwordChangeUnknownMessage">
                     Your password change could not be confirmed. Try your new password and, if necessary, your old password.

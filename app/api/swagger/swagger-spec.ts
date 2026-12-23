@@ -3252,7 +3252,7 @@ const swaggerSpec = {
                       properties: {
                         message: {
                           type: "string",
-                          example: "Password changed. Sign in again with your new password."
+                          example: "User role updated"
                         },
                         requiresReauthentication: { type: "boolean", enum: [true] },
                         aclSaveStatus: {

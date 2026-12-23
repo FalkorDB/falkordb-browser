@@ -20,9 +20,11 @@ If a password-change response arrives after connection ownership changes, the cl
 
 If automatic sign-out fails and another tab later ends the session, only the initiating tab's in-memory redirect may restore its reauthentication target. A popup can inherit session storage from its opener, so inherited storage alone must not trigger this redirect.
 
+On logout, outstanding password-change invalidation deferrals and their cross-tab markers are retired. A late release from the previous session cannot discard or unblock a newer session's invalidation.
+
 For reauthentication, the route stores the active connection's TLS material in a five-minute server-side handoff record and returns only its opaque reference in an HttpOnly cookie. Credentials authorization applies the handoff only on an exact host, port, username, and TLS match, and consumes it only after successful authentication; failed sign-in retains it for retry.
 
-Newly supplied TLS files take precedence over the handoff: a CA can be replaced independently, while the client certificate and key must be supplied together. If neither member of the pair is supplied, the saved pair is reused. Reauthentication exposes separate controls to omit the saved CA or saved client pair; these controls do not prevent explicitly uploaded replacements from being used.
+Newly supplied TLS files take precedence over the handoff: a CA can be replaced independently, while the client certificate and key must be supplied together. If neither member of the pair is supplied, the saved pair is reused.
 
 Password-change notices live in one-time `sessionStorage`, not query parameters. If session storage is blocked, a short-lived, same-site cookie carries only the non-secret ACL persistence status. If neither mechanism works, the user sees the warning before manually signing out. The editing tab retains a validated login target only in memory for automatic or manual sign-out and deferred invalidation; the login form consumes it after client navigation without exposing endpoint details in the browser URL or copyable storage. Any legacy stored target is removed when a new one is set, with cleanup failures logged. Reloading loses this prefill. Sign-out confirmation compares the callback path and query so a differing configured auth origin does not cause a false failure.
 
@@ -39,9 +41,9 @@ Unit tests cover password validation, ACL result classification, endpoint matchi
 
 - A database error reply for ACL SAVE is reported as `failed`; transport and client errors are `unknown` because the server may have completed the operation. An error reply does not guarantee that no disk state changed.
 - If the entire browser-facing PATCH response is lost, its handoff cookie cannot reach the browser; this case requires a separate pre-mutation handoff.
-- Expired handoff records remain unusable after five minutes. Opportunistic cleanup deletes
-  their records and encrypted TLS keys, including handoffs previously marked inactive in
-  FalkorDB token storage; no background scheduler is added.
+- Expired handoff records remain unusable after five minutes. FalkorDB token storage's
+  opportunistic cleanup marks active expired records inactive; it retains records and
+  encrypted TLS keys, including those already inactive. No background scheduler is added.
 - Passwords, TLS data, and handoff references must remain out of URLs and JavaScript-visible state.
 
 ## Proposed follow-up: connection preservation and lost responses

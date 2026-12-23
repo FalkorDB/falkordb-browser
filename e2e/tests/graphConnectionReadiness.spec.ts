@@ -5,19 +5,17 @@ import GraphPage from "../logic/POM/graphPage";
 import NavBarComponent from "../logic/POM/headerComponent";
 import urls from "../config/urls.json";
 
-test("@admin overlapping sync for the same connection preserves the graph list", async ({ page }) => {
+test("@admin a session refresh during bootstrap restores the graph list after verification", async ({ page }) => {
   await page.addInitScript(initializeLocalStorage());
   const graph = new GraphPage(page);
   const navBar = new NavBarComponent(page);
-  // A fixed list, so the header count can show it survived the overlapping sync
+  // A fixed list, so the header count can show it survived the session refresh
   // (the shared database's real list changes under parallel tests).
   const graphNames = ["readiness-a", "readiness-b"];
   let releaseDiscovery!: () => void;
   const discoveryReleased = new Promise<void>(resolve => { releaseDiscovery = resolve; });
-  let releaseSecondDiscovery!: () => void;
-  const firstGraphStarted = new Promise<void>(resolve => { releaseSecondDiscovery = resolve; });
   let releaseGraphs!: () => void;
-  const secondUpdateStarted = new Promise<void>(resolve => { releaseGraphs = resolve; });
+  const graphsReleased = new Promise<void>(resolve => { releaseGraphs = resolve; });
   let releaseUpdates!: () => void;
   const updatesReleased = new Promise<void>(resolve => { releaseUpdates = resolve; });
   let connections = 0;
@@ -27,7 +25,6 @@ test("@admin overlapping sync for the same connection preserves the graph list",
   await page.route("**/api/connections", async route => {
     connections += 1;
     if (connections === 1) await discoveryReleased;
-    if (connections === 2) await firstGraphStarted;
     await route.continue();
   });
   await page.route("**/api/graph", async route => {
@@ -36,15 +33,13 @@ test("@admin overlapping sync for the same connection preserves the graph list",
       return;
     }
     graphRequests += 1;
-    releaseSecondDiscovery();
-    await secondUpdateStarted;
+    await graphsReleased;
     await route.fulfill({ json: { opts: graphNames } });
   });
   await page.route("**/api/graph/stubs", route => route.fulfill({ json: { stubs: [] } }));
   await page.route("**/api/auth/session", async route => {
     if (route.request().method() === "POST") {
       updates += 1;
-      if (updates === 2) releaseGraphs();
       await updatesReleased;
     }
     await route.continue();
@@ -56,20 +51,25 @@ test("@admin overlapping sync for the same connection preserves the graph list",
     releaseDiscovery();
     await expect.poll(() => updates).toBe(1);
     await expect(graph.memoryLoadingIndicator).toBeVisible();
+    const refreshedSession = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "GET");
     await page.evaluate(() => {
       const channel = new BroadcastChannel("next-auth");
       channel.postMessage({ event: "session", data: { trigger: "getSession" } });
       channel.close();
     });
-    await expect.poll(() => updates).toBe(2);
+    await refreshedSession;
+    releaseGraphs();
+    await expect(graph.graphPage).toHaveAttribute("aria-busy", "true");
+    releaseUpdates();
     await expect.poll(() => graphRequests).toBeGreaterThan(0);
     await expect(graph.graphPage).toHaveAttribute("data-graph-names-ready", "true");
     await navBar.waitForGraphsCountValue();
     await expect.poll(() => navBar.getGraphsCountValue()).toBe(graphNames.length);
-    expect(connections).toBeGreaterThanOrEqual(2);
+    expect(connections).toBe(1);
+    expect(updates).toBe(1);
   } finally {
     releaseDiscovery();
-    releaseSecondDiscovery();
     releaseGraphs();
     releaseUpdates();
   }

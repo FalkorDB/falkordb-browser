@@ -55,7 +55,7 @@ behind a mobile shell.
   OpenAPI reference served at `/docs`.
   Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password.
   If the database response is lost, the change may or may not have succeeded: try the new password, then the old password if necessary.
-  Existing TLS files are temporarily reused unless you opt out; newly uploaded files take precedence, and a client certificate and key must be uploaded together.
+  Existing TLS files are temporarily reused; newly uploaded files take precedence, and a client certificate and key must be uploaded together.
   If the browser blocks both session storage and cookies, the persistence warning is shown before you sign out manually.
 
 See the [feature overview](readme-browser.md) for every page, panel and workflow.

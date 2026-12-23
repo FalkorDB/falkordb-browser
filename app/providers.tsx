@@ -671,7 +671,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const sessionSyncedRef = useRef(false);
   const observedSessionConnectionRef = useRef<string | null | undefined>(undefined);
   const discoveryPinPendingRef = useRef<string | null>(null);
-  const discoveryRecoveryRef = useRef<{ id: string | null; owner: symbol; epoch: number; supersededPin: string | null } | null>(null);
+  const discoveryRecoveryRef = useRef<{ id: string | null; userId: string; owner: symbol; epoch: number; supersededPin: string | null; resumeAfterBootstrap?: boolean } | null>(null);
   const confirmedDiscoveryRef = useRef<{ id: string; epoch: number; owner: symbol } | null>(null);
   const [discoveryFailed, setDiscoveryFailed] = useState(false);
   const [discoveryRetryVersion, setDiscoveryRetryVersion] = useState(0);
@@ -687,9 +687,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const optionsSeqRef = useRef(0);
   // loadingOwnerRef: the querySeq that currently owns the isQueryLoading spinner.
   const loadingOwnerRef = useRef<number | null>(null);
-  // Connection-switch gate. `pendingSwitches` counts in-flight switches (graph ops
-  // are rejected while > 0); `switchTicket` is monotonic so a completing switch
-  // can tell whether it is still the latest (out-of-order completions are ignored).
+  // Every in-flight session update holds dispatch, including bootstrap.
   const [connectionSwitchGate] = useState(() => createConnectionSwitchGate(connectionDispatchGate));
   const confirmedSwitchRef = useRef<{ ticket: number; id: string; epoch: number } | null>(null);
   const failedSwitchOriginRef = useRef<string | null>(null);
@@ -2314,12 +2312,18 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     observedSessionConnectionRef.current = id;
     const existing = discoveryRecoveryRef.current;
     const pendingSwitchTarget = connectionSwitchGate.pending > 0 ? getActiveConnectionIdGlobal() : null;
+    const priorLoginBootstrap = previous === undefined && discoveryPinPendingRef.current !== null
+      && discoveryPinPendingRef.current !== id;
     if (id !== null && existing?.supersededPin === id) {
       setDiscoveryFailed(true);
+      if (existing.userId !== sessionData.user.id) {
+        router.push("/login?signedOut=true&sessionChanged=true");
+        return;
+      }
       toast({ title: "Connection unavailable", description: "An earlier connection update completed after the session changed. Retry connection verification.", variant: "destructive" });
       return;
     }
-    if (previous === undefined || previous === id || (discoveryPinPendingRef.current !== null && discoveryPinPendingRef.current === id)
+    if ((!priorLoginBootstrap && previous === undefined) || previous === id || (discoveryPinPendingRef.current !== null && discoveryPinPendingRef.current === id)
       || (pendingSwitchTarget !== null && pendingSwitchTarget === id)
       || (switchPending && !existing && connectionSwitchGate.pending === 0)) return;
 
@@ -2332,7 +2336,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     bumpContextGen();
     setActiveConnectionIdGlobal(null);
     discoveryRecoveryRef.current = {
-      id, owner, epoch: getConnectionEpoch(), supersededPin: discoveryPinPendingRef.current ?? pendingSwitchTarget,
+      id, userId: sessionData.user.id, owner, epoch: getConnectionEpoch(), supersededPin: discoveryPinPendingRef.current ?? pendingSwitchTarget,
+      resumeAfterBootstrap: priorLoginBootstrap || existing?.resumeAfterBootstrap,
     };
     setActiveConnectionId(null);
     setConnectionType("Standalone");
@@ -2342,12 +2347,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     setSupportsOffload(false);
     setOffloadStubs(null);
     setSwitchPending(true);
-    setDiscoveryFailed(pendingSwitchTarget !== null);
+    setDiscoveryFailed(pendingSwitchTarget !== null || priorLoginBootstrap);
     if (pendingSwitchTarget !== null) {
       toast({ title: "Connection unavailable", description: "The session changed during a connection update. Retry connection verification after the update finishes.", variant: "destructive" });
     }
     setDiscoveryRetryVersion(version => version + 1);
-  }, [status, sessionData?.activeConnectionId, sessionData?.user, connectionSwitchGate, switchPending, bumpContextGen, toast]);
+  }, [status, sessionData?.activeConnectionId, sessionData?.user, connectionSwitchGate, switchPending, bumpContextGen, toast, router]);
 
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {
@@ -2410,14 +2415,16 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // the server declined the switch, so the prefix still describes the other
     // connection.
     const pinAndSync = async (id: string) => {
+      if (connectionSwitchGate.pending > 0) return false;
       const pin = classifyConnectionPin(getActiveConnectionIdGlobal(), sessionConnectionIdRef.current, id);
+      const switching = pin === "changed";
+      const ticket = beginConnectionSwitch();
       // null → B bumps no epoch, so a tab query or graph list read under the
       // session's connection could otherwise commit into B's state once the prefix moves.
       if (pin === "changed") {
-        bumpContextGen();
         supersedeGraphLists();
       }
-      setActiveConnectionId(id);
+      if (!switching) setActiveConnectionId(id);
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
       // Capture the JWT identity before updateSession can adopt a different id.
@@ -2428,18 +2435,35 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       try {
         discoveryPinPendingRef.current = id;
         await switchSessionConnection(updateSessionRef.current, id);
+        if (!isLatestSwitch(ticket)) {
+          endConnectionSwitch(ticket);
+          return false;
+        }
+        if (!confirmConnectionSwitch(ticket, id)) {
+          throw new Error("The bootstrap connection could not be confirmed");
+        }
+        return true;
       } catch (error) {
         // Undo only our own pin. A switch started during the await has already
         // moved the id on and is waiting for the reset effect to release its
         // gate slot; clearing the id here makes that effect see A→null→B, and
         // it skips both transitions, so the gate never reopens.
-        if (getConnectionEpoch() === pinnedEpoch) {
-          setActiveConnectionId(null);
-          setActiveConnectionIdGlobal(null);
+        if (isLatestSwitch(ticket) && getConnectionEpoch() === pinnedEpoch && getActiveConnectionIdGlobal() === id) {
+          failConnectionSwitch(ticket);
+          if (isLatestSwitch(ticket)) {
+            toast({ title: "Connection unavailable", description: "The active connection could not be confirmed. Retry connection verification.", variant: "destructive" });
+          }
+        } else {
+          endConnectionSwitch(ticket);
         }
         throw error;
       } finally {
-        if (discoveryPinPendingRef.current === id) discoveryPinPendingRef.current = null;
+        if (discoveryPinPendingRef.current === id) {
+          discoveryPinPendingRef.current = null;
+          if (discoveryRecoveryRef.current?.resumeAfterBootstrap) {
+            setDiscoveryRetryVersion(version => version + 1);
+          }
+        }
       }
     };
 
@@ -2469,7 +2493,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
             bumpContextGen();
             setActiveConnectionIdGlobal(null);
             discoveryRecoveryRef.current = {
-              id: sessionId, owner, epoch: getConnectionEpoch(), supersededPin: discoveryPinPendingRef.current,
+              id: sessionId, userId: sessionData.user.id, owner, epoch: getConnectionEpoch(), supersededPin: discoveryPinPendingRef.current,
             };
             setActiveConnectionId(null);
             setSwitchPending(true);
@@ -2487,7 +2511,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
             // up the full connection details from Token DB.
             if (!cancelled && target) {
               if (discoveryPinPendingRef.current) return;
-              await pinAndSync(target);
+              if (!await pinAndSync(target)) return;
             }
 
           } else {
@@ -2506,7 +2530,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     })();
 
     return () => { cancelled = true; };
-  }, [status, sessionData?.activeConnectionId, discoveryRetryVersion, toast, bumpContextGen, connectionSwitchGate]);
+  }, [status, sessionData?.activeConnectionId, sessionData?.user.id, discoveryRetryVersion, toast, bumpContextGen, connectionSwitchGate, beginConnectionSwitch, confirmConnectionSwitch, endConnectionSwitch, failConnectionSwitch, isLatestSwitch]);
 
   useEffect(() => {
     if (timeoutInitKey === null) {
@@ -2691,12 +2715,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     if (status !== "authenticated" || !prefixReady || !connectionScope) return undefined;
 
-    // `switchPending` only covers switches that went through
-    // `beginConnectionSwitch`. The bootstrap restore does not -- it moves the
-    // global connection id straight to the stored one -- so it opens the same
-    // window with the flag false: requests are already tagged with connection
-    // B while the session, and with it `connectionScope`, still names A.
-    // Compare the two ids directly so this load waits for them to agree.
+    // Compare the pinned and session identities before using connection-scoped
+    // credentials, including while same-connection bootstrap is settling.
     // A null global is not a disagreement: requests then carry no
     // `X-Connection-Id` and the server resolves the same identity from the JWT.
     // Whichever way the disagreement resolves -- the session catching up, or
@@ -3047,10 +3067,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         && discovery.id === getActiveConnectionIdGlobal()
         && discovery.id === sessionConnectionIdRef.current
         && discovery.epoch === getConnectionEpoch()
+        && connectionSwitchGate.pending === 0
         && discoveryRecoveryRef.current?.owner === discovery.owner) {
         if (failedSwitchOriginRef.current === discovery.id) renewMountedCanvasSessions(discovery.epoch);
         failedSwitchOriginRef.current = null;
         connectionDispatchGate.release(discovery.owner);
+        connectionSwitchGate.invalidate();
         discoveryRecoveryRef.current = null;
         confirmedDiscoveryRef.current = null;
         setSwitchPending(false);

@@ -38,6 +38,20 @@ hold is released only after the verified ID and epoch are committed to the UI.
 The same fail-closed behavior applies when the session connection is missing on
 initial discovery after a reload.
 
+When bootstrap restores a saved connection different from the session's current
+connection, it holds dispatch and does not publish the saved ID as active until
+the session update is confirmed. An unconfirmed bootstrap, including a failed
+same-connection update, remains blocked until the user verifies a connection.
+Same-connection bootstrap also holds dispatch until the session update is
+confirmed, so a newer login cannot make an old connection read sign it out.
+If a new login begins while an earlier login's bootstrap is still in flight,
+dispatch remains blocked and discovery resumes after the older update settles.
+If the earlier update returns a session belonging to the previous login, its
+response may have replaced the newer HttpOnly cookie. The provider sends the
+user to a fresh sign-in instead of signing out a potentially newer session.
+Storage errors during a manual switch are reported without preventing session
+verification; the selected connection may not be restored after a reload.
+
 `lib/utils.ts`
 - `_activeConnectionId` — injected as `X-Connection-Id` by `securedFetch`, `uploadFileWithProgress`,
   `getSSEGraphResult`, `getMetaStats`, `getMemoryUsage`. A request **snapshots** it **synchronously
@@ -266,7 +280,10 @@ The session update callback returns `connectionUpdateAccepted` only for an expli
 update, after verifying the requested record. Connection-manager switches require this
 acknowledgement and retain the dispatch hold on an unconfirmed update. A newer switch also cannot
 release the hold while an older switch is still in flight; it requires an explicit retry. A matching
-connection ID alone must not be treated as proof that an update was accepted.
+connection ID alone must not be treated as proof that an update was accepted. A previously confirmed
+switch is retired when a newer switch starts, even if its React reset effect has not yet run.
+When discovery confirms the session connection after all switches settle, its commit releases both
+the discovery hold and any failed-switch hold; it must not invalidate an in-flight switch.
 When a switch fails, retain the previous graph state but hide and disable its canvas while the
 connection remains unverified. If a later explicitly confirmed switch returns to that same
 connection, renew the mounted canvas sessions for the confirmed epoch before releasing the

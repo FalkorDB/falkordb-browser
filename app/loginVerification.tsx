@@ -33,7 +33,8 @@ export default function LoginVerification({ children }: { children: React.ReactN
         const hasConnectionParams = hostParam !== null || portParam !== null || usernameParam !== null || tls !== null;
         const differentConnectionParams = hasConnectionParams && (hostParam !== data?.user.host || portParam !== String(data?.user.port) || usernameParam !== data?.user.username || tls !== String(data?.user.tls));
 
-        if (((url === "/login" || url === "/") && !differentConnectionParams) && status === "authenticated") {
+        const requiresFreshSignIn = url === "/login" && searchParams.get("sessionChanged") === "true";
+        if (((url === "/login" || url === "/") && !differentConnectionParams && !requiresFreshSignIn) && status === "authenticated") {
             router.push("/graph");
         } else if (status === "unauthenticated" && url !== "/login") {
             router.push("/login");

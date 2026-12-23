@@ -38,6 +38,19 @@ export default function ConnectionManager() {
   const [removeTarget, setRemoveTarget] = useState<{ conn: SessionConnection; isLast: boolean } | null>(null);
   const [removing, setRemoving] = useState(false);
 
+  const saveLastActiveConnection = useCallback((id: string) => {
+    try {
+      localStorage.setItem("lastActiveConnectionId", id);
+    } catch (error) {
+      console.error("Failed to save the last active connection:", error);
+      toast({
+        title: "Connection preference unavailable",
+        description: "The selected connection may not be restored after a reload.",
+        variant: "warning",
+      });
+    }
+  }, [toast]);
+
   const handleSelect = useCallback(async (connId: string) => {
     // Clicking the already-active connection is a no-op (avoids a stuck gate).
     if (connId === activeConnectionId) return;
@@ -49,12 +62,12 @@ export default function ConnectionManager() {
     // that fire DURING the updateSession await use the correct connection and
     // don't fall back to Token DB which might pick the wrong entry.
     setActiveConnectionIdGlobal(connId);
-    localStorage.setItem("lastActiveConnectionId", connId);
     // Update the JWT so session.user.role is correct before React effects
     // (graph-list reload, query execution) fire. The JWT callback looks up
     // the connection details from Token DB. An unconfirmed update leaves the
     // server's active connection unknown, so keep dispatch blocked.
     try {
+      saveLastActiveConnection(connId);
       await switchSessionConnection(updateSession, connId);
     } catch (error) {
       failConnectionSwitch(ticket);
@@ -75,7 +88,7 @@ export default function ConnectionManager() {
       failConnectionSwitch(ticket);
       if (isLatestSwitch(ticket)) toast({ title: "Connection unavailable", description: "The connection switch could not be confirmed. Try again.", variant: "destructive" });
     }
-  }, [activeConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch, toast]);
+  }, [activeConnectionId, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch, saveLastActiveConnection, toast]);
 
   // Determine whether the user only has one connection. The session always
   // has at least one (the primary), so we treat an empty additionalConnections
@@ -118,8 +131,8 @@ export default function ConnectionManager() {
           const newActive = remaining[remaining.length - 1].id;
           const ticket = beginConnectionSwitch();
           setActiveConnectionIdGlobal(newActive);
-          localStorage.setItem("lastActiveConnectionId", newActive);
           try {
+            saveLastActiveConnection(newActive);
             await switchSessionConnection(updateSession, newActive);
           } catch (error) {
             failConnectionSwitch(ticket);
@@ -154,7 +167,7 @@ export default function ConnectionManager() {
     } finally {
       setRemoving(false);
     }
-  }, [removeTarget, toast, additionalConnections, setAdditionalConnections, activeConnectionId, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch]);
+  }, [removeTarget, toast, additionalConnections, setAdditionalConnections, activeConnectionId, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch, saveLastActiveConnection]);
 
   const handleAddConnection = useCallback(async (credentials: LoginFormCredentials) => {
     const result = await securedFetch("/api/connections", {
@@ -179,8 +192,8 @@ export default function ConnectionManager() {
       // Auto-switch to the newly added connection
       const ticket = beginConnectionSwitch();
       setActiveConnectionIdGlobal(newConn.id);
-      localStorage.setItem("lastActiveConnectionId", newConn.id);
       try {
+        saveLastActiveConnection(newConn.id);
         await switchSessionConnection(updateSession, newConn.id);
       } catch (error) {
         failConnectionSwitch(ticket);
@@ -204,7 +217,7 @@ export default function ConnectionManager() {
     } else {
       throw await connectionResponseError(result);
     }
-  }, [toast, setAdditionalConnections, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch]);
+  }, [toast, setAdditionalConnections, setIndicator, updateSession, beginConnectionSwitch, endConnectionSwitch, confirmConnectionSwitch, failConnectionSwitch, isLatestSwitch, saveLastActiveConnection]);
 
   const activeConn = additionalConnections.find(c => c.id === activeConnectionId) ?? null;
 

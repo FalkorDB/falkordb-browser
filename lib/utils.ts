@@ -855,7 +855,7 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
 
 // Guards against concurrent signOut calls when multiple in-flight requests hit an invalidated session.
 let sessionInvalidationInFlight: symbol | null = null;
-let sessionInvalidationDeferralCount = 0;
+const sessionInvalidationDeferrals = new Map<symbol, string>();
 let unpinnedInvalidationGeneration = 0;
 type InvalidationOwner = { id: string | null; epoch: number; generation: number };
 let deferredSessionInvalidation: InvalidationOwner | undefined;
@@ -867,6 +867,8 @@ export function resetSessionInvalidationAfterLogout(): void {
   sessionInvalidationInFlight = null;
   deferredSessionInvalidation = undefined;
   stopWatchingOtherTabPasswordChange?.();
+  for (const id of sessionInvalidationDeferrals.values()) clearPasswordChangeMarker(id);
+  sessionInvalidationDeferrals.clear();
 }
 
 function currentInvalidationOwner(): InvalidationOwner {
@@ -890,10 +892,21 @@ export function suppressSessionInvalidationSignOut(): void {
   stopWatchingOtherTabPasswordChange?.();
 }
 
+function clearPasswordChangeMarker(id: string): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      clearPendingPasswordChange(window.localStorage, id);
+    }
+  } catch (error) {
+    console.error("Failed to clear the pending password change for other tabs:", error);
+  }
+}
+
 export function deferSessionInvalidationSignOut(): (discardPending?: boolean) => void {
-  sessionInvalidationDeferralCount += 1;
   const owner = currentInvalidationOwner();
   const pendingChangeId = `${Date.now()}-${Math.random()}`;
+  const deferral = Symbol("password change");
+  sessionInvalidationDeferrals.set(deferral, pendingChangeId);
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       markPendingPasswordChange(window.localStorage, pendingChangeId, Date.now());
@@ -901,25 +914,16 @@ export function deferSessionInvalidationSignOut(): (discardPending?: boolean) =>
   } catch (error) {
     console.error("Failed to share the pending password change with other tabs:", error);
   }
-  let released = false;
   return (discardPending = false) => {
-    if (released) return;
-    released = true;
-    sessionInvalidationDeferralCount -= 1;
-    try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        clearPendingPasswordChange(window.localStorage, pendingChangeId);
-      }
-    } catch (error) {
-      console.error("Failed to clear the pending password change for other tabs:", error);
-    }
+    if (!sessionInvalidationDeferrals.delete(deferral)) return;
+    clearPasswordChangeMarker(pendingChangeId);
     if (discardPending && deferredSessionInvalidation
       && deferredSessionInvalidation.id === owner.id && deferredSessionInvalidation.epoch === owner.epoch
       && deferredSessionInvalidation.generation === owner.generation) {
       deferredSessionInvalidation = undefined;
       stopWatchingOtherTabPasswordChange?.();
     }
-    if (sessionInvalidationDeferralCount !== 0 || !deferredSessionInvalidation) return;
+    if (sessionInvalidationDeferrals.size !== 0 || !deferredSessionInvalidation) return;
 
     const pending = deferredSessionInvalidation;
     deferredSessionInvalidation = undefined;
@@ -959,7 +963,7 @@ function watchOtherTabPasswordChange(browserWindow: Window, delay: number): void
 
 function triggerSessionInvalidationSignOut(owner = currentInvalidationOwner()): boolean {
   if (sessionInvalidationSignOutSuppressed || !isCurrentInvalidationOwner(owner)) return false;
-  if (sessionInvalidationDeferralCount > 0) {
+  if (sessionInvalidationDeferrals.size > 0) {
     deferredSessionInvalidation = owner;
     return true;
   }

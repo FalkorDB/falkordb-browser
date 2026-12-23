@@ -28,7 +28,7 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
 - **Cypher query editor (Monaco)**
   - Editor-style experience for writing Cypher.
   - Keyboard shortcuts include:
-    - Run: `Enter` (and `Cmd/Ctrl + Enter` in the query-history editor)
+    - Run: `Enter` or `Cmd/Ctrl + Enter`, in both the main and query-history editors
     - Insert newline: `Shift + Enter`
   - Includes Cypher keyword/function completion (based on the Browser’s built-in lists).
 - **Results views**
@@ -46,6 +46,9 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
   - Search and filter previous queries.
   - Filter by graph name.
   - Delete single queries, multi-select delete, or “delete all”.
+- **Keyboard navigation in searchable lists** (graph selector and query history)
+  - From the search box, `Tab` / `↓` highlight the next row and `Shift + Tab` / `↑` the previous one; `Enter` opens the highlighted row.
+  - `Tab` past the last row moves on to the row actions, pagination and the next control; `Shift + Tab` walks back the same way and returns to the last row.
 - **Per-query metadata**
   - Review metadata / explain / profile for past queries.
 

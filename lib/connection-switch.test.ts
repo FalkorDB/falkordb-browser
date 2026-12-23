@@ -107,6 +107,34 @@ test("a newer confirmation cannot reopen dispatch while an older switch can stil
     assert.equal(dispatch.blocked, false);
 });
 
+test("a same-connection bootstrap blocks reads and prevents a newer switch from confirming", () => {
+    const dispatch = createConnectionDispatchGate();
+    const gate = createConnectionSwitchGate(dispatch);
+    const bootstrap = gate.begin();
+    assert.equal(dispatch.blocked, true);
+    const switchTicket = gate.begin();
+    assert.equal(dispatch.blocked, true);
+    assert.equal(gate.confirm(switchTicket), false);
+    gate.finish(bootstrap);
+    assert.equal(gate.confirm(switchTicket), true);
+    gate.reset(switchTicket);
+    assert.equal(dispatch.blocked, false);
+});
+
+test("a confirmed switch does not block a newer switch before its reset effect", () => {
+    const dispatch = createConnectionDispatchGate();
+    const gate = createConnectionSwitchGate(dispatch);
+    const first = gate.begin();
+    assert.equal(gate.confirm(first), true);
+
+    const second = gate.begin();
+    gate.reset(first);
+    assert.equal(dispatch.blocked, true);
+    assert.equal(gate.confirm(second), true);
+    gate.reset(second);
+    assert.equal(dispatch.blocked, false);
+});
+
 test("sign-out invalidation releases only the switch's hold", () => {
     const dispatch = createConnectionDispatchGate();
     const gate = createConnectionSwitchGate(dispatch);

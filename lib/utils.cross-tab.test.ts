@@ -7,7 +7,7 @@ import {
   PENDING_PASSWORD_CHANGE_KEY,
   PENDING_PASSWORD_CHANGE_TTL_MS,
 } from "./pending-password-change.ts";
-import { captureSessionInvalidationSignOut, deferSessionInvalidationSignOut, securedFetch, setActiveConnectionIdGlobal, supersedeUnpinnedSessionInvalidations } from "./utils.ts";
+import { captureSessionInvalidationSignOut, deferSessionInvalidationSignOut, resetSessionInvalidationAfterLogout, securedFetch, setActiveConnectionIdGlobal, supersedeUnpinnedSessionInvalidations } from "./utils.ts";
 
 // Its own file so its own process starts with this module's sign-out state
 // clean; lib/utils.test.ts ends with a navigating sign-out that stays in flight.
@@ -234,6 +234,46 @@ describe("session invalidation sign-out across tabs", () => {
     assert.equal([...storage.keys()].filter(key => key.startsWith(PENDING_PASSWORD_CHANGE_KEY)).length, 1);
     second(true);
     assert.equal([...storage.keys()].filter(key => key.startsWith(PENDING_PASSWORD_CHANGE_KEY)).length, 0);
+  });
+
+  it("retires outstanding deferrals and their markers when the session logs out", async (t) => {
+    controlClockAndMarkerIds(t);
+    t.mock.method(console, "error", () => {});
+    const storage = new Map<string, string>();
+    installCrossTabWindow(storage);
+    const counter = installInvalidSessionFetch();
+    const oldRelease = deferSessionInvalidationSignOut();
+    try {
+      resetSessionInvalidationAfterLogout();
+      assert.equal(storage.size, 0);
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      await settle(() => counter.signOutAttempts > 0);
+      assert.equal(counter.signOutAttempts, 1);
+    } finally {
+      oldRelease(true);
+      resetSessionInvalidationAfterLogout();
+    }
+  });
+
+  it("does not let a previous session's release discard a new session's invalidation", async (t) => {
+    controlClockAndMarkerIds(t);
+    t.mock.method(console, "error", () => {});
+    installCrossTabWindow(new Map<string, string>());
+    const counter = installInvalidSessionFetch();
+    const oldRelease = deferSessionInvalidationSignOut();
+    resetSessionInvalidationAfterLogout();
+    const newRelease = deferSessionInvalidationSignOut();
+    try {
+      await securedFetch("/api/status", { method: "GET" }, noopToast, noopIndicator);
+      oldRelease(true);
+      newRelease();
+      await settle(() => counter.signOutAttempts > 0);
+      assert.equal(counter.signOutAttempts, 1);
+    } finally {
+      oldRelease(true);
+      newRelease(true);
+      resetSessionInvalidationAfterLogout();
+    }
   });
 
   it("does not sign out a replacement connection for a stale invalidation", async (t) => {

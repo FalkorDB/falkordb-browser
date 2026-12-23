@@ -101,7 +101,7 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async closeDropdown(): Promise<void> {
-        await this.page.keyboard.press("Escape");
+        await this.page.mouse.click(0, 0);
         await this.dropdownContent.waitFor({ state: "hidden" });
     }
 

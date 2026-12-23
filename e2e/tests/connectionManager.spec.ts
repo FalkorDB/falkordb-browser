@@ -237,7 +237,7 @@ test.describe("Connection Manager Tests: own session", () => {
     expect(info.status()).toBe(401);
   });
 
-  test(`@admin A rejected automatic switch keeps the new connection and reports the failure`, async ({ page }) => {
+  test(`@admin A rejected automatic switch keeps both connections unverified until retry`, async ({ page }) => {
     await manager.openDropdown();
     const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
     expect(primaryId).toBeTruthy();
@@ -254,22 +254,28 @@ test.describe("Connection Manager Tests: own session", () => {
         return;
       }
       updates += 1;
-      await route.fulfill({ json: unchangedSession });
+      if (updates === 1) await route.fulfill({ json: unchangedSession });
+      else await route.continue();
     });
     const added = manager.waitForAddConnectionResponse();
     await manager.submitAdditionalConnection(READ_WRITE_USERNAME, user.password, { host, port });
     expect((await added).ok()).toBe(true);
-    await expect(manager.errorToast("Connection added but switch failed")).toBeVisible();
+    await expect(manager.errorToast("Connection unavailable")).toBeVisible();
     await expect(manager.addDialog).toBeVisible();
     await manager.closeAddDialog();
     await manager.openDropdown();
     await expect(manager.connectionItems).toHaveCount(2);
-    await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+    await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
     await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
     const session = await manager.getSession();
     expect(session.ok()).toBe(true);
     expect(await session.json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
-    expect(updates).toBe(1);
+    const retried = manager.waitForSessionUpdate();
+    await manager.selectConnection(ADMIN_USERNAME);
+    expect(await (await retried).json()).toMatchObject({ activeConnectionId: primaryId, connectionUpdateAccepted: true });
+    await manager.openDropdown();
+    await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+    expect(updates).toBe(2);
   });
 
   test(`@admin Verify a rejected additional connection keeps the form editable for retry`, async ({ page }) => {
@@ -552,7 +558,7 @@ test.describe("Connection Manager Tests: own session", () => {
       expect(updates).toBe(0);
     });
 
-    test(`@admin A rejected connection switch preserves the active connection and can be retried`, async ({ page }) => {
+    test(`@admin A rejected connection switch stays unverified and can be retried`, async ({ page }) => {
       await manager.openDropdown();
       const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
       const activeId = await manager.getConnectionId(READ_WRITE_USERNAME);
@@ -576,9 +582,9 @@ test.describe("Connection Manager Tests: own session", () => {
         }
       });
       await manager.selectConnection(ADMIN_USERNAME);
-      await expect(manager.errorToast("Failed to switch connection")).toBeVisible();
+      await expect(manager.errorToast("Connection unavailable")).toBeVisible();
       await manager.openDropdown();
-      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
       await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
       const rejectedSession = await manager.getSession();
       expect(rejectedSession.ok()).toBe(true);

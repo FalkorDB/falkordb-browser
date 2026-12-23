@@ -78,6 +78,10 @@ export default class LoginPage extends HeaderComponent {
     return this.page.getByTestId("aclSaveWarning");
   }
 
+  public get sessionChangedMessage(): Locator {
+    return this.page.getByTestId("sessionChangedMessage");
+  }
+
   private get usernameInput(): Locator {
     return this.page.locator("//input[@id='Username']");
   }

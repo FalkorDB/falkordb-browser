@@ -499,7 +499,6 @@ test.describe(`@tls TLS Login tests`, () => {
             includeTlsMaterial: boolean,
             signInEndpoint = endpoint,
             tlsMaterial?: { ca?: string; cert?: string; key?: string },
-            savedTlsOptions?: { reuseSavedCa?: string; reuseSavedClient?: string },
         ) => {
             const form: Record<string, string | number | boolean> = {
                 ...signInEndpoint,
@@ -509,7 +508,6 @@ test.describe(`@tls TLS Login tests`, () => {
             };
             if (includeTlsMaterial) Object.assign(form, { ca, cert, key });
             if (tlsMaterial) Object.assign(form, tlsMaterial);
-            if (savedTlsOptions) Object.assign(form, savedTlsOptions);
             const response = await request.post("/api/auth/callback/credentials", {
                 headers: { "X-Auth-Return-Redirect": "1" },
                 form,
@@ -603,7 +601,6 @@ test.describe(`@tls TLS Login tests`, () => {
                 await expectTlsFailure({ cert: invalidMaterial, key: invalidMaterial }, /PEM routines.*no start line/i);
                 await expectTlsFailure({ cert }, /Client certificate and client key must be provided together/);
                 await expectTlsFailure({ key }, /Client certificate and client key must be provided together/);
-                expect((await signIn(password, false, endpoint, undefined, { reuseSavedClient: "false" }))?.user).toBeUndefined();
                 expect((await request.storageState()).cookies.some(
                     cookie => cookie.name === REAUTHENTICATION_HANDOFF_COOKIE && cookie.value === handoffCookieValue,
                 )).toBe(true);
