@@ -11,7 +11,7 @@
 - [ ] Docs updated (README / swagger spec (enforced for API routes) / `.env.local.template` / Helm) — or not needed
 - [ ] Design doc in `docs/design/` created/updated — or not needed
 - [ ] Code is concise, efficient and clear (no dead code, duplication or speculative options)
-- [ ] **All AI review threads are answered and resolved**, after at least 3 AI review rounds
+- [ ] **AI review decision report** posted after the first review round, the maintainer's answer applied, and every thread answered and resolved
 - [ ] Superpowers code review (`requesting-code-review`) run on the full diff; every Critical/Important finding fixed or answered
 - [ ] CI is green on the final commit (watched to the end) with zero dangling tests (none failing, flaky or newly skipped)
 - [ ] Human review: maintainer comments answered and resolved (ticked after human review; it does not block the items above)

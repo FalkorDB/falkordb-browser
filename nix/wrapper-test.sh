@@ -111,6 +111,15 @@ out=$(run FALKORDB_BROWSER_STATE_DIR="$tmp/state5")
 [ ! -e "$tmp/state5/secrets.env.tmp" ] || fail "the temporary secrets file is left behind"
 [ "$(stat -c %a "$tmp/state5/secrets.env")" = 600 ] || fail "a rewritten secrets.env is not 0600"
 
+# secrets.env as a directory: stop before node, rather than save inside it and start with
+# secrets no later start can find.
+mkdir -p "$tmp/state6/secrets.env"
+if out=$(run FALKORDB_BROWSER_STATE_DIR="$tmp/state6"); then
+  fail "a secrets.env directory is accepted"
+elif [ -n "$out" ] || [ -n "$(ls -A "$tmp/state6/secrets.env")" ]; then
+  fail "a secrets.env directory does not stop the start before node, or is written into"
+fi
+
 out=$(run FALKORDB_BROWSER_STATE_DIR="$state" AUTH_SECRET= ENCRYPTION_KEY=)
 [ "$(value_of AUTH_SECRET "$out")" = "$auth" ] || fail "an empty AUTH_SECRET is not treated as unset"
 

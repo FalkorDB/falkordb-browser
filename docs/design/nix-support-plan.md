@@ -163,7 +163,8 @@ while.
   placeholder rejected for both names before the server starts, default and overridden
   state directory, a relative or symlinked state directory giving the right absolute
   paths, eight concurrent first starts agreeing on one set of secrets, a partial saved
-  record being replaced rather than extended, node not inheriting the lock and getting the
+  record being replaced rather than extended, a `secrets.env` directory stopping the start,
+  node not inheriting the lock and getting the
   caller's umask, bind address and port, an exported `HOSTNAME` being ignored, a read-only
   state directory, and the three placeholder lists matching. Checked to fail when the
   wrapper is broken.
