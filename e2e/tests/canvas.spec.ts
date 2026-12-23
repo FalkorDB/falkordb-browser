@@ -1081,6 +1081,14 @@ test.describe('Canvas Tests', () => {
             const packets = () => page.evaluate(() => Number(sessionStorage.getItem("layoutPackets")));
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(0);
 
+            const previousLayoutPackets = await packets();
+            await canvas.evaluate(element => {
+                const c = element as FalkorDBCanvas;
+                c.setLayout("force");
+                c.setPinOnDragEnd(false);
+            });
+            await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousLayoutPackets);
+
             const pinned = await canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
                 c.setAnimation(true);
