@@ -1,25 +1,29 @@
 // Chooses the FalkorDB server lines the Playwright workflow tests. A pull request
 // tests the 6.x line only, unless it changes code whose behavior can differ on the
-// 4.x line; a push (staging, main) and every other trigger test both. The 4.x line's
-// coverage uploads under its own flags (e2e-4x, smoke-4x), so a pull request that
-// skips it carries that coverage forward from its base, and coverage-gate.mjs
-// accepts the missing 4.x jobs only then. Writes `lines=<JSON array>` to GITHUB_OUTPUT.
+// 4.x line; a push (staging, main) and every other trigger test both. Run by the
+// workflow's `decide` job, which writes `lines=<JSON array>` to GITHUB_OUTPUT.
+// coverage-gate.mjs applies this same policy from the trusted default branch, so a
+// pull request that edits this file (or the gate) cannot excuse its own 4.x run.
 // Environment: EVENT, REPO (owner/name), PR (number), GH_TOKEN, GITHUB_OUTPUT.
 
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { globToRegExp } from './coverage-gate.mjs';
+import { globToRegExp } from './glob.mjs';
 
 export const ALL_LINES = [4, 6];
 export const PULL_REQUEST_LINES = [6];
 
 // Changes that can behave differently on the 4.x server, or that the 4.x run
-// itself tests: Cypher error, diagnostic and grammar handling, the query routes,
-// server-backed tests, the database driver, and the Docker image the docker
-// smoke test builds. A pull request touching any of them tests both lines.
+// itself tests: Cypher error, diagnostic and grammar handling, LOAD CSV error
+// patterns, ACL and INFO replies, the query routes, server-backed tests, the
+// database driver, the Docker image the docker smoke test builds, and this policy.
+// A pull request touching any of them tests both lines.
 export const BOTH_LINES_PATHS = [
   'lib/cypher*',
   'lib/falkordb-cypher/**',
+  'lib/graphUpload.ts',
+  'lib/aclGetUser.ts',
+  'lib/connectionInfo.ts',
   'app/api/graph/**',
   'app/api/run-query.ts',
   'app/api/query-stream.ts',
@@ -28,6 +32,8 @@ export const BOTH_LINES_PATHS = [
   'playwright.config.ts',
   '.github/workflows/playwright.yml',
   '.github/scripts/falkordb-*',
+  '.github/scripts/coverage-gate.mjs',
+  '.github/scripts/glob.mjs',
   'package.json',
   'package-lock.json',
   'Dockerfile',
@@ -63,22 +69,23 @@ export async function changedFiles({ repo, pr, token, get = fetch }) {
   }
 }
 
-async function main() {
-  const { EVENT, REPO, PR, GH_TOKEN, GITHUB_OUTPUT } = process.env;
+/** Chooses the lines for the trigger in `env` and writes them as a step output. */
+export async function run({ env, get = fetch, write = appendFileSync, log = console.log }) {
   let lines = ALL_LINES;
-  if (EVENT === 'pull_request') {
+  if (env.EVENT === 'pull_request') {
     try {
-      const { files, count } = await changedFiles({ repo: REPO, pr: PR, token: GH_TOKEN });
-      lines = serverLines(EVENT, files, count);
+      const { files, count } = await changedFiles({ repo: env.REPO, pr: env.PR, token: env.GH_TOKEN, get });
+      lines = serverLines(env.EVENT, files, count);
     } catch (error) {
       // Testing more is the safe failure: both lines still give a full verdict.
-      console.log(`::warning::${error.message}; testing both server lines`);
+      log(`::warning::${error.message}; testing both server lines`);
     }
   }
-  console.log(`Server lines: ${lines.join(', ')}`);
-  appendFileSync(GITHUB_OUTPUT, `lines=${JSON.stringify(lines)}\n`);
+  log(`Server lines: ${lines.join(', ')}`);
+  write(env.GITHUB_OUTPUT, `lines=${JSON.stringify(lines)}\n`);
+  return lines;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  await main();
+  await run({ env: process.env });
 }

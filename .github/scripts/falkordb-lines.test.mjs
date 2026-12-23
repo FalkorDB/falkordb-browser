@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ALL_LINES, FILE_LIMIT, PULL_REQUEST_LINES, changedFiles, serverLines } from './falkordb-lines.mjs';
+import { ALL_LINES, FILE_LIMIT, PULL_REQUEST_LINES, changedFiles, run, serverLines } from './falkordb-lines.mjs';
 
 test('tests both server lines for every trigger but a pull request', () => {
   for (const event of ['push', 'workflow_dispatch', 'workflow_call', 'schedule']) {
@@ -19,6 +19,11 @@ test('a pull request that changes a server-sensitive file tests both lines', () 
     'lib/cypherErrors.ts',
     'lib/cypherDiagnostics.test.ts',
     'lib/falkordb-cypher/generated/CypherParser.ts',
+    'lib/graphUpload.ts',
+    'lib/aclGetUser.ts',
+    'lib/connectionInfo.ts',
+    '.github/scripts/coverage-gate.mjs',
+    '.github/scripts/glob.mjs',
     'app/api/graph/[graph]/route.ts',
     'app/api/run-query.ts',
     'app/api/query-stream.ts',
@@ -71,4 +76,47 @@ test('lists every page of a pull request\'s files, with renamed-from paths', asy
 test('fails when GitHub refuses to list the files', async () => {
   const get = async () => ({ ok: false, status: 403 });
   await assert.rejects(changedFiles({ repo: 'o/r', pr: 7, token: 't', get }), /failed: 403/);
+});
+
+/** A fake `fetch` serving one page of pull request files, or an error status. */
+const filesApi = (files, status = 200) => async () => ({ ok: status === 200, status, json: async () => files.map((filename) => ({ filename })) });
+
+test('run writes the lines for a pull request from its changed files', async () => {
+  for (const [files, expected] of [[['app/page.tsx'], [6]], [['lib/aclGetUser.ts'], [4, 6]]]) {
+    const written = [];
+    const lines = await run({
+      env: { EVENT: 'pull_request', REPO: 'o/r', PR: '7', GH_TOKEN: 't', GITHUB_OUTPUT: '/out' },
+      get: filesApi(files),
+      write: (file, text) => written.push([file, text]),
+      log: () => {},
+    });
+    assert.deepEqual(lines, expected);
+    assert.deepEqual(written, [['/out', `lines=${JSON.stringify(expected)}\n`]]);
+  }
+});
+
+test('run tests both lines for another trigger without listing files', async () => {
+  const written = [];
+  const lines = await run({
+    env: { EVENT: 'push', GITHUB_OUTPUT: '/out' },
+    get: async () => { throw new Error('must not list files'); },
+    write: (file, text) => written.push(text),
+    log: () => {},
+  });
+  assert.deepEqual(lines, ALL_LINES);
+  assert.deepEqual(written, ['lines=[4,6]\n']);
+});
+
+test('run falls back to both lines, with a warning, when listing the files fails', async () => {
+  const written = [];
+  const logged = [];
+  const lines = await run({
+    env: { EVENT: 'pull_request', REPO: 'o/r', PR: '7', GH_TOKEN: 't', GITHUB_OUTPUT: '/out' },
+    get: filesApi([], 502),
+    write: (file, text) => written.push(text),
+    log: (line) => logged.push(line),
+  });
+  assert.deepEqual(lines, ALL_LINES);
+  assert.deepEqual(written, ['lines=[4,6]\n']);
+  assert.match(logged[0], /^::warning::Listing the pull request's files failed: 502; testing both server lines$/);
 });

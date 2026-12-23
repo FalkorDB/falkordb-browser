@@ -234,10 +234,11 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
   smoke coverage; before that migration, Build must still produce its smoke coverage.
   A pull request may test the 6.x line only (see the Playwright entry below): the gate
-  then requires every 6.x job and upload, and the 4.x coverage (flags `e2e-4x` and
-  `smoke-4x`) carried forward from the base, and only when the trusted base chooses
-  lines that way and the pull request does not change the Playwright workflow. Pushes
-  always test both lines.
+  accepts its missing 4.x jobs only when the trusted base chooses lines per trigger and
+  the gate's own copy of the line policy (the default branch's) allows 6.x only for every
+  file the pull request changes. It still requires every 6.x job and upload, and measures
+  the pull request on its own uploads: no 4.x coverage is carried forward, since a 4.x
+  report covers the files the pull request changes. Pushes always test both lines.
   When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. Before each success it checks
   for PR retargeting and changes to the coverage workflow definitions; unrelated
