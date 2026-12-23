@@ -71,15 +71,6 @@ spec:
               name: {{ include "falkordb-browser.fullname" . }}
               key: ENCRYPTION_KEY
               {{- end }}
-        {{- with .Values.tutorialDemoGraphCoordinator.existingSecret }}
-        {{- if .name }}
-        - name: TUTORIAL_DEMO_GRAPH_COORDINATORS
-          valueFrom:
-            secretKeyRef:
-              name: {{ .name | quote }}
-              key: {{ .key | default "TUTORIAL_DEMO_GRAPH_COORDINATORS" | quote }}
-        {{- end }}
-        {{- end }}
         {{- if .Values.connection.enabled }}
         {{- with (include "falkordb-browser.connectionSecretEnv" (dict "root" $ "name" "FALKORDB_CONNECTION_URL" "value" $.Values.connection.url "existingKey" $.Values.connection.existingSecret.urlKey)) }}
         {{- . | nindent 8 }}

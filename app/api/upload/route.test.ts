@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
-import { getUploadFilePath, getUploadsDirectory, MAX_FILE_SIZE, UPLOAD_MAX_AGE_MS } from "./file-validation.ts";
+import { getUploadFilePath, getUploadsDirectory, MAX_FILE_SIZE, removeExpiredUploads, UPLOAD_MAX_AGE_MS } from "./file-validation.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const rootUrl = new URL("../../../", import.meta.url);
@@ -59,6 +59,80 @@ function requestWithFile(filename: string, type: string, content: string, field 
     return new NextRequest("http://localhost/api/upload", { method: "POST", body: form });
 }
 
+test("concurrent upload cleanups share a scan and do not rescan immediately", async (t) => {
+    const now = Date.now() + 120_000;
+    const readdir = fs.readdir;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const scan = t.mock.method(fs, "readdir", async (directory: nodeFs.PathLike, options: { recursive: true; withFileTypes: true }) => {
+        await gate;
+        return readdir(directory, options);
+    });
+
+    const first = removeExpiredUploads(now);
+    const second = removeExpiredUploads(now);
+    try {
+        assert.equal(scan.mock.callCount(), 1);
+    } finally {
+        release();
+        await Promise.all([first, second]);
+    }
+
+    await removeExpiredUploads(now + 1_000);
+    assert.equal(scan.mock.callCount(), 1);
+    await removeExpiredUploads(now + 60_000);
+    assert.equal(scan.mock.callCount(), 2);
+});
+
+test("upload cleanup limits concurrent file checks", async (t) => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    for (let i = 0; i < 4; i++) {
+        await fs.writeFile(`${uploadDir}/${crypto.randomUUID()}.cypher`, "RETURN 1");
+    }
+    const stat = fs.stat;
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const firstCheck = new Promise<void>(resolve => { started = resolve; });
+    const checks = t.mock.method(fs, "stat", async (file: nodeFs.PathLike) => {
+        started();
+        await gate;
+        return stat(file);
+    });
+    const cleanup = removeExpiredUploads(Date.now() + 240_000);
+    try {
+        await firstCheck;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(checks.mock.callCount(), 1);
+    } finally {
+        release();
+        await cleanup;
+    }
+});
+
+test("upload requests do not wait for an ongoing cleanup scan", async (t) => {
+    const now = Date.now() + 360_000;
+    t.mock.method(Date, "now", () => now);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    t.mock.method(fs, "readdir", async () => {
+        await gate;
+        return [];
+    });
+    const request = new NextRequest("http://localhost/api/upload", { method: "POST" });
+    const posting = POST(request);
+    try {
+        const result = await Promise.race([
+            posting.then(() => "response"),
+            new Promise<string>(resolve => setImmediate(() => resolve("waiting"))),
+        ]);
+        assert.equal(result, "response");
+    } finally {
+        release();
+        await posting;
+    }
+});
+
 test("valid Cypher upload is written under the authenticated user's directory", async () => {
     const response = await POST(requestWithFile("input.cypher", "text/plain", "CREATE (:Person);"));
     assert.equal(response.status, 200);
@@ -72,6 +146,8 @@ test("valid Cypher upload is written under the authenticated user's directory", 
 });
 
 test("an upload removes staged files older than a day and keeps newer ones", async (t) => {
+    const now = Date.now() + 480_000;
+    t.mock.method(Date, "now", () => now);
     const otherDir = getUploadsDirectory("upload-route-test-other");
     await fs.mkdir(uploadDir, { recursive: true });
     await fs.mkdir(otherDir, { recursive: true });
@@ -93,6 +169,7 @@ test("an upload removes staged files older than a day and keeps newer ones", asy
     const recent = await fileAged(otherDir, UPLOAD_MAX_AGE_MS - 60_000);
     try {
         assert.equal((await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"))).status, 200);
+        await removeExpiredUploads();
         for (const file of expired) await assert.rejects(fs.access(file), { code: "ENOENT" });
         await fs.access(recent);
         assert.equal(logged.mock.callCount(), 0);
@@ -102,10 +179,21 @@ test("an upload removes staged files older than a day and keeps newer ones", asy
 });
 
 test("a failed cleanup of expired files does not fail the upload", async (t) => {
+    const now = Date.now() + 600_000;
+    t.mock.method(Date, "now", () => now);
     const failure = new Error("readdir failed");
     t.mock.method(fs, "readdir", async () => { throw failure; });
     const logged = t.mock.method(console, "error", () => undefined);
     assert.equal((await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"))).status, 200);
+    await removeExpiredUploads();
+    assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["Could not remove expired uploads:", failure]]);
+});
+
+test("unexpected errors checking staged files are reported", async (t) => {
+    const failure = Object.assign(new Error("stat denied"), { code: "EACCES" });
+    t.mock.method(fs, "stat", async () => { throw failure; });
+    const logged = t.mock.method(console, "error", () => undefined);
+    await removeExpiredUploads(Date.now() + 720_000);
     assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["Could not remove expired uploads:", failure]]);
 });
 

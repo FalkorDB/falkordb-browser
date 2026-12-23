@@ -822,26 +822,8 @@ jobs:
           docker exec node1 redis-cli -p 6380 CLUSTER NODES
       - name: Verify FalkorDB server line
         run: node .github/scripts/falkordb-line-check.mjs ${{ matrix.falkordb }} redis://localhost:6380
-      - name: Check the tutorial graph lock on the cluster
-        run: FALKORDB_SMOKE=1 FALKORDB_URL=redis://127.0.0.1:6380 node --test lib/tutorialDemoGraphLock.smoke.ts
       - name: Run cluster tests
         run: |
-          docker run -d --name tutorial-coordinator --network host -e BROWSER=0 \
-            -e "REDIS_ARGS=--port 6383 --bind 127.0.0.1 --protected-mode no" \
-            ${{ matrix.falkordb == '4' && env.FALKORDB_4X_IMAGE || env.FALKORDB_6X_IMAGE }}
-          if ! timeout 60s bash -c 'until docker exec tutorial-coordinator redis-cli -p 6383 PING 2>/dev/null | grep -qx PONG; do sleep 1; done'; then
-            echo "::error::Tutorial coordinator database did not start"
-            docker logs --tail 50 tutorial-coordinator
-            exit 1
-          fi
-          export COORDINATOR_PASSWORD="$(openssl rand -hex 24)"
-          echo "::add-mask::$COORDINATOR_PASSWORD"
-          test "$(docker exec tutorial-coordinator redis-cli -p 6383 ACL SETUSER tutorial-lock \
-            reset on ">$COORDINATOR_PASSWORD" resetkeys '~falkordb-browser:tutorial-demo-graph-lock:*' \
-            '+hello' '+ping' '+client|setinfo' '+asking' '+set' '+get' '+pexpire' '+del' '+eval')" = "OK"
-          export TUTORIAL_DEMO_GRAPH_COORDINATORS="$(node -e 'process.stdout.write(JSON.stringify([{host:"127.0.0.1",port:6383,tls:false,username:"tutorial-lock",password:process.env.COORDINATOR_PASSWORD}]))')"
-          export E2E_COORDINATOR_ORIGIN=http://localhost:3000
-          export E2E_COORDINATOR_DATABASE_PORT=6383
           export FALKORDB_LINE=${{ matrix.falkordb }}
           # 4 parallel workers in two browsers share one client IP and exceed the
           # default 200 req/min on /api/auth/session; a 429 there signs the page out.
@@ -859,8 +841,6 @@ jobs:
             docker stop node$i || true
             docker rm node$i || true
           done
-          docker stop tutorial-coordinator || true
-          docker rm tutorial-coordinator || true
       - name: Stop the server
         if: ${{ !cancelled() }}
         run: |

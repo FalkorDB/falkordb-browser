@@ -11,9 +11,6 @@ const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
 const validateBodyUrl = new URL("../../../validate-body.ts", import.meta.url).href;
 const tutorialTtlUrl = new URL("../../tutorial-ttl.ts", import.meta.url).href;
-const tutorialGraphLockUrl = new URL("../../tutorial-demo-graph-lock.ts", import.meta.url).href;
-const tutorialGraphCoordinatorUrl = new URL("../../tutorial-demo-graph-coordinator.ts", import.meta.url).href;
-const tutorialGraphLockResponseUrl = new URL("../../tutorial-demo-graph-lock-response.ts", import.meta.url).href;
 const tutorialDemoGraphsUrl = new URL("../../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphExpireRouteTest.getClient(request); }";
 
@@ -32,9 +29,6 @@ registerHooks({
             if (specifier === "../../../utils") return { url: utilsUrl, shortCircuit: true };
             if (specifier === "../../../validate-body") return { url: validateBodyUrl, shortCircuit: true };
             if (specifier === "../../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
-            if (specifier === "../../tutorial-demo-graph-lock") return { url: tutorialGraphLockUrl, shortCircuit: true };
-            if (specifier === "../../tutorial-demo-graph-coordinator") return { url: tutorialGraphCoordinatorUrl, shortCircuit: true };
-            if (specifier === "../../tutorial-demo-graph-lock-response") return { url: tutorialGraphLockResponseUrl, shortCircuit: true };
             if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
@@ -75,11 +69,8 @@ function harness(options: {
     pttlResults?: number[];
     foreignKey?: string;
     foreignOnQuery?: number;
-    lockCommandError?: Error;
 } = {}) {
     const expireCalls: { key: string; milliseconds: number; mode?: string }[] = [];
-    const pttlCalls: string[] = [];
-    const lockCommands: string[][] = [];
     const pttlReplies = [...(options.pttlResults ?? [])];
     let queries = 0;
     globalThis.__graphExpireRouteTest = {
@@ -87,7 +78,7 @@ function harness(options: {
             if (options.sessionError) throw options.sessionError;
             if (options.authResponse) return options.authResponse;
             return {
-                user: { role: options.role ?? "Admin", host: "database.example", port: 6379, tls: false },
+                user: { role: options.role ?? "Admin" },
                 client: {
                     selectGraph() {
                         return {
@@ -100,7 +91,6 @@ function harness(options: {
                     },
                     connection: Promise.resolve({
                         async pTTL() {
-                            pttlCalls.push(DEMO);
                             return pttlReplies.shift() ?? options.pttlResult ?? 1_500_000;
                         },
                         async pExpire(key: string, milliseconds: number, mode?: string) {
@@ -108,20 +98,12 @@ function harness(options: {
                             if (options.expireError) throw options.expireError;
                             return options.expireResult ?? 1;
                         },
-                        duplicate(): object { return { ...this, isOpen: true, on() {}, async connect() {}, destroy() {} }; },
-                        async sendCommand(args: string[]) {
-                            lockCommands.push([...args]);
-                            if (options.lockCommandError) throw options.lockCommandError;
-                            if (args[0] === "SET") return "OK";
-                            if (args[0] === "EVAL") return 1;
-                            throw new Error(`Unexpected lock command: ${args[0]}`);
-                        },
                     }),
                 },
             };
         },
     };
-    return { expireCalls, pttlCalls, lockCommands };
+    return { expireCalls };
 }
 
 function postRequest(body: unknown, rawBody?: string): NextRequest {
@@ -144,35 +126,6 @@ test("POST sets the expiry of an existing demo graph in milliseconds", async () 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { message: `${DEMO} graph expiry updated` });
     assert.deepEqual(state.expireCalls, [{ key: DEMO, milliseconds: 600_000, mode: "XX" }]);
-});
-
-test("POST returns 503 when lock commands fail before inspecting or renewing expiry", async (t) => {
-    t.mock.method(console, "error", () => {});
-    const state = harness({ lockCommandError: new Error("NOPERM EVAL secret") });
-
-    const response = await POST(postRequest({ ttl: 600 }), routeParams());
-
-    assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { message: "Tutorial graph operations are temporarily unavailable" });
-    assert.deepEqual(state.pttlCalls, []);
-    assert.deepEqual(state.expireCalls, []);
-});
-
-test("POST fails closed on invalid coordinator configuration before inspecting expiry", async (t) => {
-    t.mock.method(console, "error", () => {});
-    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
-    try {
-        const state = harness();
-        const response = await POST(postRequest({ ttl: 600 }), routeParams());
-        assert.equal(response.status, 503);
-        assert.deepEqual(state.lockCommands, []);
-        assert.deepEqual(state.pttlCalls, []);
-        assert.deepEqual(state.expireCalls, []);
-    } finally {
-        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
-    }
 });
 
 test("POST maps a renewal that lost its expiry in between to what the graph is now", async () => {

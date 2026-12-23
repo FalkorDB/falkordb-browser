@@ -59,7 +59,7 @@ function configure(t: TestContext) {
     session: {
       user: { id: owner, role: "Admin" },
       client: { selectGraph: name => {
-        assert.ok(name === "example" || name === "tutorial-social-demo-1a2b");
+        assert.equal(name, "example");
         return { query: async query => { queries.push(query); } };
       } },
     },
@@ -137,54 +137,6 @@ test("executes a Cypher batch in order and removes its file", async t => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { message: "Executed 2 Cypher statement(s)." });
   assert.deepEqual(queries, ["RETURN 1", "RETURN 2"]);
-  await assert.rejects(fs.access(file), { code: "ENOENT" });
-});
-
-test("refuses a tutorial graph batch when the coordinator configuration is invalid", async t => {
-  const { queries } = configure(t);
-  const { id } = await createUpload(t, ".cypher", "CREATE (:Person);");
-  const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-  process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
-  try {
-    const response = await POST(request(JSON.stringify({ fileId: id })), {
-      params: Promise.resolve({ graph: "tutorial-social-demo-1a2b" }),
-    });
-    assert.equal(response.status, 503);
-    assert.deepEqual(queries, []);
-  } finally {
-    if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-    else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
-  }
-});
-
-test("keeps the staged batch for retry when tutorial lock acquisition is contended", async t => {
-  const { fixture, queries } = configure(t);
-  assert.ok(!(fixture.session instanceof NextResponse));
-  const { id, file } = await createUpload(t, ".cypher", "CREATE (:Person);");
-  let clock = 0;
-  let contended = true;
-  t.mock.method(performance, "now", () => {
-    if (contended) clock += 6_000;
-    return clock;
-  });
-  Object.assign(fixture.session.client, {
-    connection: Promise.resolve({
-      duplicate(): object { return { ...this, isOpen: true, on() {}, async connect() {}, destroy() {} }; },
-      async sendCommand(args: string[]) {
-        return args[0] === "SET" ? (contended ? null : "OK") : 1;
-      },
-    }),
-  });
-  const tutorialParams = { params: Promise.resolve({ graph: "tutorial-social-demo-1a2b" }) };
-  const response = await POST(request(JSON.stringify({ fileId: id })), tutorialParams);
-  assert.equal(response.status, 409);
-  assert.deepEqual(queries, []);
-  await fs.access(file);
-
-  contended = false;
-  const retry = await POST(request(JSON.stringify({ fileId: id })), tutorialParams);
-  assert.equal(retry.status, 200);
-  assert.deepEqual(queries, ["CREATE (:Person)"]);
   await assert.rejects(fs.access(file), { code: "ENOENT" });
 });
 

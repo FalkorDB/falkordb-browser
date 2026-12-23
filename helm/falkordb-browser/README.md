@@ -158,16 +158,8 @@ The following table lists the configurable parameters of the FalkorDB Browser ch
 | `connection.existingSecret.urlKey` | Key in that Secret for `FALKORDB_CONNECTION_URL` | `""` |
 | `connection.existingSecret.passwordKey` | Key in that Secret for `FALKORDB_PASSWORD` | `""` |
 | `connection.existingSecret.caKey` | Key in that Secret for `FALKORDB_CA` | `""` |
-| `tutorialDemoGraphCoordinator.existingSecret.name` | Existing Secret containing tutorial graph coordinator configuration; empty disables the reference | `""` |
-| `tutorialDemoGraphCoordinator.existingSecret.key` | Key containing `TUTORIAL_DEMO_GRAPH_COORDINATORS` | `"TUTORIAL_DEMO_GRAPH_COORDINATORS"` |
 
 > **Note:** The default security contexts require an image that runs as non-root, which the chart `appVersion` image does. Some older images (for example `v1.6.7` and `v2.0.0`) start as root and drop privileges themselves, so pinning `image.tag` to one of those also requires relaxing `podSecurityContext`/`securityContext`.
-
-The coordinator configuration contains credentials; create and manage the Secret
-separately, rather than passing the JSON through Helm values. See
-[tutorial graph locking](../../docs/configuration.md#tutorial-graph-locking) for
-the configuration format and limitations. Changes to the existing Secret do not
-restart pods; roll the deployment to pick up updated environment values.
 
 ## Examples
 

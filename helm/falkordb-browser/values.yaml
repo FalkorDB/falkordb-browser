@@ -43,13 +43,6 @@ nextauth:
     name: ""
     key: "NEXTAUTH_SECRET"
 
-# Optional existing Secret containing the tutorial graph lock coordinator
-# configuration. The value contains credentials; do not put it in values.yaml.
-tutorialDemoGraphCoordinator:
-  existingSecret:
-    name: ""
-    key: "TUTORIAL_DEMO_GRAPH_COORDINATORS"
-
 # A single FalkorDB connection supplied by the operator, so the browser starts
 # already connected instead of asking every user to fill in the login form.
 # This is the GitOps path: the connection lives in Git (and its password in a

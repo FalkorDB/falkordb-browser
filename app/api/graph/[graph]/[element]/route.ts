@@ -7,8 +7,6 @@ import {
   validateBody,
 } from "../../../validate-body";
 import { getCorsHeaders, resolveReadOnly, resolveGraphReadOnly, corsPreflight } from "../../../utils";
-import { withTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
-import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 
 export const OPTIONS = corsPreflight;
 
@@ -131,13 +129,10 @@ export async function POST(
         queryParams[`attr_${i}`] = v;
       });
 
-      const result = await withTutorialDemoGraphLocks(client, user, [graphId],
-        () => graph.query(query, { params: queryParams }));
+      const result = await graph.query(query, { params: queryParams });
 
       return NextResponse.json({ result }, { status: 200, headers: getCorsHeaders(request) });
     } catch (error) {
-      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
-      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },
@@ -195,16 +190,13 @@ export async function DELETE(
         ? `MATCH (n) WHERE ID(n) = $id DELETE n`
         : `MATCH ()-[e]->() WHERE ID(e) = $id DELETE e`;
 
-      await withTutorialDemoGraphLocks(client, user, [graphId],
-        () => graph.query(query, { params: { id: elementId } }));
+      await graph.query(query, { params: { id: elementId } });
 
       return NextResponse.json(
         { message: "Element deleted successfully" },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (error) {
-      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
-      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },

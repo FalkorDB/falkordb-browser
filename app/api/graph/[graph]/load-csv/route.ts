@@ -6,8 +6,6 @@ import { hashOwner, isValidCsvKey, normalizeCsvKey } from "@/app/lib/csv-key";
 import { assertFalkorFetchableCsvUrl, CsvUrlConfigError, isCsvFetchError } from "@/app/lib/csv-load-url";
 import { CSV_UPLOAD_ENABLED, containsLoadCsv } from "@/lib/graphUpload";
 import { validateCsvHeadFromUrl } from "@/app/api/csv-temp/csv-url-head";
-import { withTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
-import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 
 /**
  * Interval for keep-alive heartbeat bytes streamed while a (potentially long,
@@ -168,8 +166,7 @@ export async function POST(
 
                 let importSucceeded = false;
                 try {
-                    const result = await withTutorialDemoGraphLocks(session.client, session.user, [graphId],
-                        () => graph.query(loadCsvQuery, { params: { csvUrl } }));
+                    const result = await graph.query(loadCsvQuery, { params: { csvUrl } });
                     importSucceeded = true;
                     controller.enqueue(
                         encoder.encode(
@@ -177,12 +174,6 @@ export async function POST(
                         )
                     );
                 } catch (queryError) {
-                    const lockResponse = tutorialDemoGraphLockErrorResponse(queryError, getCorsHeaders(request));
-                    if (lockResponse) {
-                        const { message } = await lockResponse.json() as { message: string };
-                        controller.enqueue(encoder.encode(JSON.stringify({ error: { message, status: lockResponse.status } })));
-                        return;
-                    }
                     console.error(queryError);
                     const raw = (queryError as Error).message || "Failed to execute the LOAD CSV query.";
                     const isHeaderError = /failed reading csv header row/i.test(raw);

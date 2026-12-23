@@ -335,7 +335,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await removeExpiredUploads();
+    void removeExpiredUploads();
 
     // Always parse multipart and stream file bytes to disk.
     const result = await streamToDisk(request, session.user.id);

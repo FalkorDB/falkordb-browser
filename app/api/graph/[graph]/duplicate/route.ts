@@ -2,8 +2,6 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { NextResponse, NextRequest } from "next/server";
 import { duplicateGraph, validateBody } from "../../../validate-body";
 import { getCorsHeaders, corsPreflight } from "../../../utils";
-import { acquireCoordinatedTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
-import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 
 export const OPTIONS = corsPreflight;
 
@@ -25,7 +23,7 @@ export async function PATCH(
       return session;
     }
 
-    const { client, user } = session;
+    const { client } = session;
     const { graph: graphId } = await params;
 
     try {
@@ -42,18 +40,11 @@ export async function PATCH(
       }
 
       const { sourceName } = validation.data;
-      const lease = await acquireCoordinatedTutorialDemoGraphLocks(client, user, [sourceName, graphId]);
-      try {
-        lease.assertOwned();
-        const copy = await client.selectGraph(sourceName).copy(graphId);
-        lease.assertOwned();
-        return NextResponse.json({ result: copy.name }, { headers: getCorsHeaders(request) });
-      } finally {
-        await lease.release();
-      }
+      const copy = await client.selectGraph(sourceName).copy(graphId);
+
+      // The name of the graph the copy created, which the UI then selects
+      return NextResponse.json({ result: copy.name }, { headers: getCorsHeaders(request) });
     } catch (error) {
-      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
-      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },

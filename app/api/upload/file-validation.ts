@@ -178,20 +178,35 @@ export async function validateContentFromPath(extension: string, filePath: strin
 
 // A browser that crashes or loses its connection cannot delete a file it staged for a retry.
 export const UPLOAD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const UPLOAD_CLEANUP_INTERVAL_MS = 60 * 1000;
+let lastUploadCleanup = -Infinity;
+let uploadCleanup: Promise<void> | undefined;
 
-/** Deletes every user's staged files older than UPLOAD_MAX_AGE_MS. Best effort: never throws. */
-export async function removeExpiredUploads(now = Date.now()): Promise<void> {
-  try {
-    const entries = await fs.promises.readdir(getUploadsDir(), { recursive: true, withFileTypes: true });
-    await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
-      const filePath = path.join(entry.parentPath, entry.name);
-      // Another request may have finished with the file since it was listed.
-      const stats = await fs.promises.stat(filePath).catch(() => null);
-      if (stats && now - stats.mtimeMs > UPLOAD_MAX_AGE_MS) await fs.promises.rm(filePath, { force: true });
-    }));
-  } catch (error) {
-    console.error("Could not remove expired uploads:", error);
+/** Deletes expired staged files without overlapping or frequently repeating scans. */
+export function removeExpiredUploads(now = Date.now()): Promise<void> {
+  if (uploadCleanup) return uploadCleanup;
+  if (now >= lastUploadCleanup && now - lastUploadCleanup < UPLOAD_CLEANUP_INTERVAL_MS) {
+    return Promise.resolve();
   }
+  lastUploadCleanup = now;
+  uploadCleanup = (async () => {
+    try {
+      const entries = await fs.promises.readdir(getUploadsDir(), { recursive: true, withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const filePath = path.join(entry.parentPath, entry.name);
+        try {
+          const stats = await fs.promises.stat(filePath);
+          if (now - stats.mtimeMs > UPLOAD_MAX_AGE_MS) await fs.promises.rm(filePath, { force: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+    } catch (error) {
+      console.error("Could not remove expired uploads:", error);
+    }
+  })().finally(() => { uploadCleanup = undefined; });
+  return uploadCleanup;
 }
 
 export function getAllowedFileType(extension: string) {

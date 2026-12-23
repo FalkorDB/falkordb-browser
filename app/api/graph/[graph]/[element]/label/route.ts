@@ -7,8 +7,6 @@ import {
   validateBody,
 } from "../../../../validate-body";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../../utils";
-import { withTutorialDemoGraphLocks } from "../../../tutorial-demo-graph-coordinator";
-import { tutorialDemoGraphLockErrorResponse } from "../../../tutorial-demo-graph-lock-response";
 
 export const OPTIONS = corsPreflight;
 
@@ -50,16 +48,13 @@ export async function DELETE(
       const query = `MATCH (n) WHERE ID(n) = $id REMOVE n:${quoteCypherIdentifier(label)}`;
       const graph = client.selectGraph(graphId);
 
-      await withTutorialDemoGraphLocks(client, user, [graphId],
-        () => graph.query(query, { params: { id: elementId } }));
+      await graph.query(query, { params: { id: elementId } });
 
       return NextResponse.json(
         { message: "Label removed successfully" },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (error) {
-      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
-      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },
@@ -113,16 +108,13 @@ export async function POST(
       const query = `MATCH (n) WHERE ID(n) = $id SET n:${quoteCypherIdentifier(label)}`;
       const graph = client.selectGraph(graphId);
 
-      await withTutorialDemoGraphLocks(client, user, [graphId],
-        () => graph.query(query, { params: { id: elementId } }));
+      await graph.query(query, { params: { id: elementId } });
 
       return NextResponse.json(
         { message: "Label added successfully" },
         { status: 200, headers: getCorsHeaders(request) }
       );
     } catch (error) {
-      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
-      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },

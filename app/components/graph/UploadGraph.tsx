@@ -530,10 +530,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             );
             processingRequestPending = false;
             if (!processResult.ok) {
-                const message = processResult.status === 409 ? await processResult.clone().text() : "";
-                pendingCypherUploadRef.current = message.includes("Another tutorial request is modifying this graph; retry shortly")
-                    ? { file: cypherFiles[0], id, graphName, connectionId: cid }
-                    : null;
+                pendingCypherUploadRef.current = null;
                 return;
             }
             pendingCypherUploadRef.current = null;

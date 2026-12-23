@@ -115,73 +115,13 @@ or hostname verification.
 Redis URL schemes default to port 6379; the FalkorDB URL aliases and legacy
 `PAT_FALKORDB_*` fallback retain their existing port 6380 default.
 
-## Tutorial graph locking
+## Tutorial graph expiry
 
-Tutorial graph operations use short-lived database locks to coordinate Browser
-instances. By default the Browser opens a short-lived extra connection with the
-signed-in user's credentials for each operation, so that user must be allowed to
-execute the lock commands. On a cluster it follows redirects like any query. Administrators may instead set the server-side
-`TUTORIAL_DEMO_GRAPH_COORDINATORS` environment variable to a JSON array of
-dedicated lock accounts. This value contains credentials: supply it through a
-secret manager, never commit it, and use the same configuration on every Browser
-instance that connects to the database.
-
-**Existing Read-Write users require administrator setup.** The built-in
-Read-Write role does not grant the lock commands. Without a matching coordinator
-or separately configured lock permissions, tutorial graph operations fail with
-503; upgrading does not automatically change existing database ACLs. Configure
-a dedicated lock account before upgrading deployments that rely on tutorials
-for those users.
-
-Tutorial expiry renewal also requires a database that supports `PEXPIRE XX`
+Tutorial expiry renewal requires a database that supports `PEXPIRE XX`
 (Redis 7 or newer). On older servers, renewal fails rather than risking an
 expiry on a persistent graph; an active tutorial's sample graphs can therefore
 expire after their initial 30-minute lifetime. The pinned 4.x and 6.x images are
 covered by the server smoke-test matrix.
-
-Each entry identifies the database endpoint and supplies its lock account:
-
-```json
-[
-  {
-    "host": "db.example",
-    "port": 6379,
-    "tls": true,
-    "ca": "<base64-encoded CA PEM>",
-    "username": "<lock-account>",
-    "password": "<lock-account-password>",
-    "nodes": [
-      { "host": "db-node-2.example", "port": 6379 }
-    ]
-  }
-]
-```
-
-The host, port, TLS flag and optional base64-encoded CA must exactly match the
-signed-in connection. An unmatched endpoint uses that user's credentials, not a
-different coordinator; lock failures are reported rather than bypassed. For
-TLS, `ca` is optional and Node's normal trust store applies when omitted.
-Optional `cert` and `key` fields are base64-encoded client PEMs and must be
-supplied together. TLS coordinators require server identity verification.
-
-For clusters, add each possible redirected host and port to `nodes`; node
-entries inherit TLS and credentials, and may override `ca`. Redirects to
-unlisted addresses fail closed. Configure the lock account on every node, and
-restrict its key access to `falkordb-browser:tutorial-demo-graph-lock:*` and its
-commands to those needed for connection setup, `SET`, `EVAL`, `GET`, `PEXPIRE`,
-`DEL`, and cluster `ASKING`. Validate the exact ACL against your server version
-and deployment before use.
-
-On Kubernetes, put the entire JSON value in an existing Secret and set
-`tutorialDemoGraphCoordinator.existingSecret.name` and, if necessary, `.key`
-in the Helm chart. Restart the deployment after updating that Secret.
-
-Locks are renewable leases, **not fencing tokens**: a paused process or an
-already-running database operation may outlive its lease. Direct database
-writers bypass the Browser lock entirely. A contention response can be retried;
-after ownership is lost, check whether the operation already changed the graph
-before retrying. Stalled lock commands fail closed; an uncertain lock may remain
-until its lease expires.
 
 ## Start already connected (preconfigured connection)
 

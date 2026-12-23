@@ -1,11 +1,8 @@
-import { randomUUID } from "node:crypto";
 import type { APIRequestContext } from "@playwright/test";
-import { createClient } from "@redis/client";
 import { expect, test } from "../infra/coverage";
 import urls from "../config/urls.json";
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString } from "../infra/utils";
-import { tutorialDemoGraphLockKey } from "../../app/api/graph/tutorial-demo-graph-lock";
 
 const headers = { Origin: new URL(urls.localHost).origin };
 const graphUrl = (name: string, suffix = "") => `${urls.api.graphUrl}${name}${suffix}`;
@@ -46,99 +43,6 @@ test.describe("Tutorial demo graph expiry (#2387)", () => {
         expect(renewed.status()).toBe(200);
         expect(await renewed.json()).toEqual({ message: `${name} graph expiry updated` });
         expect((await apiCall.getGraphs("admin")).opts).toContain(name);
-    });
-
-    test("@admin returns 409 while a tutorial demo graph lifecycle lock is held", async ({ request }) => {
-        const name = demoName("lockHeld");
-        const token = randomUUID();
-        const redis = createClient({ socket: { host: "localhost", port: 6379 } });
-        graphs.push(name);
-        await redis.connect();
-        try {
-            expect(await redis.sendCommand([
-                "SET",
-                tutorialDemoGraphLockKey(name),
-                token,
-                "NX",
-                "PX",
-                "30000",
-            ])).toBe("OK");
-
-            const response = await create(request, name, 1800);
-
-            expect(response.status()).toBe(409);
-            expect(await response.json()).toEqual({
-                message: "Another tutorial request is modifying this graph; retry shortly",
-            });
-            expect((await apiCall.getGraphs("admin")).opts).not.toContain(name);
-        } finally {
-            await redis.sendCommand([
-                "EVAL",
-                'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0',
-                "1",
-                tutorialDemoGraphLockKey(name),
-                token,
-            ]);
-            if (redis.isOpen) await redis.quit();
-        }
-    });
-
-    test("@admin returns 503 when the authenticated connection cannot run lock commands", async ({ playwright, request }) => {
-        const name = demoName("lockAcl");
-        const username = `tutorial-lock-${randomUUID().replaceAll("-", "")}`;
-        const password = randomUUID().replaceAll("-", "");
-        const origin = new URL(urls.localHost).origin;
-        const redis = createClient({ socket: { host: "localhost", port: 6379 } });
-        let authenticatedRequest: APIRequestContext | undefined;
-        graphs.push(name);
-        await redis.connect();
-        try {
-            expect((await create(request, name)).status()).toBe(200);
-            expect(Number(await redis.sendCommand(["PTTL", name]))).toBe(-1);
-            expect(await redis.sendCommand([
-                "ACL",
-                "SETUSER",
-                username,
-                "on",
-                `>${password}`,
-                "~*",
-                "+@all",
-                "-EVAL",
-            ])).toBe("OK");
-
-            authenticatedRequest = await playwright.request.newContext({
-                baseURL: origin,
-                storageState: { cookies: [], origins: [] },
-                extraHTTPHeaders: { Origin: origin },
-            });
-            const csrfToken = (await (await authenticatedRequest.get("/api/auth/csrf")).json()).csrfToken;
-            const signIn = await authenticatedRequest.post("/api/auth/callback/credentials", {
-                headers: { "X-Auth-Return-Redirect": "1" },
-                form: {
-                    host: "localhost",
-                    port: "6379",
-                    username,
-                    password,
-                    tls: "false",
-                    csrfToken,
-                    callbackUrl: origin,
-                },
-            });
-            expect(signIn.ok()).toBe(true);
-
-            const response = await expire(authenticatedRequest, name, 600);
-
-            expect(response.status()).toBe(503);
-            expect(await response.json()).toEqual({
-                message: "Tutorial graph operations are temporarily unavailable",
-            });
-            expect(Number(await redis.sendCommand(["PTTL", name]))).toBe(-1);
-        } finally {
-            if (authenticatedRequest) await authenticatedRequest.dispose();
-            await redis.sendCommand(["DEL", tutorialDemoGraphLockKey(name)]);
-            await redis.sendCommand(["ACL", "DELUSER", username]);
-            if (redis.isOpen) await redis.quit();
-        }
     });
 
     test("@admin only existing tutorial demo graphs can be given an expiry", async ({ request }) => {

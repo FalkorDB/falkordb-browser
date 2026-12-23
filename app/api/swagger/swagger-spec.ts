@@ -1,9 +1,4 @@
 // Complete Swagger specification for FalkorDB Browser API
-const tutorialGraphLockResponses = {
-  "409": { description: "A tutorial graph lock is held by another request or ownership was lost" },
-  "503": { description: "Tutorial graph lock commands are unavailable" },
-};
-
 const swaggerSpec = {
   openapi: "3.0.0",
   info: {
@@ -949,7 +944,7 @@ const swaggerSpec = {
               "text/event-stream": {
                 schema: { type: "string" },
                 example: 'event: result\ndata: {"data":[{"value":1}]}\n\n',
-                description: "Query errors use an error event with {message,status}. Lock-acquisition failures return JSON before streaming; ownership failures during a query are SSE errors with status 409 or 503."
+                description: "Query errors use an error event with {message,status}."
               },
               "application/json": {
                 schema: {
@@ -962,12 +957,6 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request"
-          },
-          "409": {
-            description: "A tutorial demo graph is being modified by another request, or lock ownership was lost; streamed query errors include this status in the SSE event"
-          },
-          "503": {
-            description: "Tutorial graph lock commands are unavailable; streamed query errors include this status in the SSE event"
           },
           "500": {
             description: "Internal server error"
@@ -1018,12 +1007,6 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - graph already exists, missing sourceName, the source is a detected non-graph key, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
           },
-          "409": {
-            description: "Another tutorial lifecycle request holds a graph lock, or this request lost lock ownership"
-          },
-          "503": {
-            description: "Tutorial graph lock commands are unavailable"
-          },
           "500": {
             description: "Internal server error"
           }
@@ -1064,12 +1047,6 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request"
-          },
-          "409": {
-            description: "Another tutorial lifecycle request holds a graph lock, or this request lost lock ownership"
-          },
-          "503": {
-            description: "Tutorial graph lock commands are unavailable"
           },
           "500": {
             description: "Internal server error"
@@ -1254,7 +1231,6 @@ const swaggerSpec = {
           "400": { description: "Invalid JSON, missing, invalid or unsupported query, or query profiling failed. Profiling accepts only read-only Cypher without CALL procedures." },
           "401": { description: "Authentication or an active connection is required" },
           "403": { description: "Profiling is unavailable in read-only mode" },
-          ...tutorialGraphLockResponses,
           "415": { description: "Content-Type must be application/json" },
           "500": { description: "Internal server error" }
         }
@@ -1361,7 +1337,7 @@ const swaggerSpec = {
         },
         responses: {
           "200": {
-            description: "Streamed JSON result. Query errors have an error object with status 422; tutorial graph lock conflicts or unavailable lock commands have status 409 or 503 in the error object. Inaccessible CSV sources report a storage configuration error.",
+            description: "Streamed JSON result. Query errors have an error object with status 422; inaccessible CSV sources report a storage configuration error.",
             content: {
               "application/json": {
                 schema: {
@@ -1391,7 +1367,7 @@ const swaggerSpec = {
       post: {
         tags: ["Graph"],
         summary: "Execute a staged Cypher batch",
-        description: "Executes a staged .txt or .cypher file against the graph and removes the staged file afterward. If tutorial lock contention prevents execution, the staged file is retained for retry.",
+        description: "Executes a staged .txt or .cypher file against the graph and removes the staged file afterward.",
         security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
         parameters: [
           { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" }
@@ -1414,7 +1390,6 @@ const swaggerSpec = {
           "401": { description: "Authentication required" },
           "403": { description: "Connection is read-only" },
           "404": { description: "Staged upload not found" },
-          ...tutorialGraphLockResponses,
           "422": { description: "Cypher batch execution failed" },
           "500": { description: "Failed to process the upload" }
         }
@@ -1491,7 +1466,6 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - missing sourceName parameter"
           },
-          ...tutorialGraphLockResponses,
           "500": {
             description: "Internal server error"
           }
@@ -1552,7 +1526,7 @@ const swaggerSpec = {
             description: "The graph does not exist (for example it already expired)"
           },
           "409": {
-            description: "The graph has no expiry to renew (409 message: '<graph> graph has no expiry to renew'), another request holds the lock (409 message: 'Another tutorial request is modifying this graph; retry shortly'), or lock ownership was lost (409 message: 'Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.').",
+            description: "The graph has no expiry to renew.",
             content: {
               "application/json": {
                 schema: {
@@ -1564,21 +1538,10 @@ const swaggerSpec = {
                   noExpiry: {
                     summary: "Graph has no expiry",
                     value: { message: "tutorial-social-demo-1a2b graph has no expiry to renew" }
-                  },
-                  lockContended: {
-                    summary: "Another request holds the graph lock",
-                    value: { message: "Another tutorial request is modifying this graph; retry shortly" }
-                  },
-                  ownershipLost: {
-                    summary: "Lock ownership was lost",
-                    value: { message: "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying." }
                   }
                 }
               }
             }
-          },
-          "503": {
-            description: "Tutorial graph lock commands are unavailable"
           },
           "500": {
             description: "Internal server error, including a lost connection to the database"
@@ -1680,7 +1643,6 @@ const swaggerSpec = {
           "400": { description: "Invalid request or graph query failed" },
           "401": { description: "Authentication required" },
           "403": { description: "Connection is read-only" },
-          ...tutorialGraphLockResponses,
           "500": { description: "Internal server error" }
         }
       },
@@ -1747,7 +1709,6 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - missing type parameter"
           },
-          ...tutorialGraphLockResponses,
           "500": {
             description: "Internal server error"
           }
@@ -1800,8 +1761,7 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Label added successfully"
-          },
-          ...tutorialGraphLockResponses,
+          }
         }
       },
       delete: {
@@ -1849,8 +1809,7 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Label removed successfully"
-          },
-          ...tutorialGraphLockResponses,
+          }
         }
       }
     },
@@ -1921,8 +1880,7 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Property set successfully"
-          },
-          ...tutorialGraphLockResponses,
+          }
         }
       },
       delete: {
@@ -1987,8 +1945,7 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "Property removed successfully"
-          },
-          ...tutorialGraphLockResponses,
+          }
         }
       }
     },

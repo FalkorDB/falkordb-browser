@@ -1,10 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SimpleError } from "@redis/client";
-import {
-  TutorialDemoGraphLockConflictError,
-  TutorialDemoGraphLockUnavailableError,
-} from "./graph/tutorial-demo-graph-lock.ts";
 import { QueryInputError, queryStream, queryStreamError } from "./query-stream.ts";
 
 test("query stream emits a result and closes once even after a later abort", async () => {
@@ -38,34 +34,13 @@ test("consumer cancellation does not enqueue to a cancelled controller", async (
   assert.equal(log.mock.callCount(), 0);
 });
 
-test("already aborted queries never start and release resources", async () => {
+test("already aborted queries never start", async () => {
   const controller = new AbortController();
   controller.abort();
   let called = false;
-  let released = false;
-  const response = queryStream(
-    controller.signal,
-    async () => { called = true; },
-    {},
-    async () => { released = true; },
-  );
+  const response = queryStream(controller.signal, async () => { called = true; }, {});
   assert.equal(await response.text(), "");
   assert.equal(called, false);
-  assert.equal(released, true);
-});
-
-test("logs a failed lock release when an aborted query never starts", async (t) => {
-  const error = new Error("release failed");
-  const log = t.mock.method(console, "error", () => {});
-  const controller = new AbortController();
-  controller.abort();
-  const response = queryStream(controller.signal, async () => {}, {}, async () => { throw error; });
-
-  assert.equal(await response.text(), "");
-  assert.deepEqual(log.mock.calls[0]?.arguments, [
-    "Could not release tutorial graph lock before query execution:",
-    error,
-  ]);
 });
 
 test("query rejection emits one error event", async (t) => {
@@ -120,43 +95,4 @@ test("non-JSON authentication errors fall back to their text or a generic messag
 test("a query without a result emits an empty result object", async () => {
   const response = queryStream(new AbortController().signal, async () => undefined, {});
   assert.equal(await response.text(), "event: result\ndata: {}\n\n");
-});
-
-test("lost tutorial graph locks emit a sanitized SSE 409", async (t) => {
-  t.mock.method(console, "error", () => {});
-  const response = queryStream(
-    new AbortController().signal,
-    async () => { throw new TutorialDemoGraphLockConflictError(); },
-    {},
-  );
-  assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
-    message: "Tutorial graph lock was lost; changes may have been applied. Verify graph state before retrying.",
-    status: 409,
-  });
-});
-
-test("contended tutorial graph locks emit a retryable SSE 409", async (t) => {
-  t.mock.method(console, "error", () => {});
-  const response = queryStream(
-    new AbortController().signal,
-    async () => { throw new TutorialDemoGraphLockConflictError("lock is contended", "contended"); },
-    {},
-  );
-  assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
-    message: "Another tutorial request is modifying this graph; retry shortly",
-    status: 409,
-  });
-});
-
-test("tutorial graph lock command failures emit a sanitized SSE 503", async (t) => {
-  t.mock.method(console, "error", () => {});
-  const response = queryStream(
-    new AbortController().signal,
-    async () => { throw new TutorialDemoGraphLockUnavailableError("NOPERM EVAL secret"); },
-    {},
-  );
-  assert.deepEqual(JSON.parse((await response.text()).split("data: ")[1]), {
-    message: "Tutorial graph operations are temporarily unavailable",
-    status: 503,
-  });
 });

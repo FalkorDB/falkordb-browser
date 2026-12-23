@@ -9,8 +9,6 @@ import { NextRequest, NextResponse } from "next/server.js";
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
 const readOnlyUrl = new URL("../../../../../lib/falkordb-cypher/readOnly.ts", import.meta.url).href;
-const coordinatorUrl = new URL("../../tutorial-demo-graph-coordinator.ts", import.meta.url).href;
-const lockResponseUrl = new URL("../../tutorial-demo-graph-lock-response.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphProfileRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery() { throw new Error('Unexpected runQuery call'); }";
 
@@ -31,8 +29,6 @@ registerHooks({
             if (specifier === "@/lib/falkordb-cypher/readOnly") {
                 return { url: readOnlyUrl, shortCircuit: true };
             }
-            if (specifier === "../../tutorial-demo-graph-coordinator") return { url: coordinatorUrl, shortCircuit: true };
-            if (specifier === "../../tutorial-demo-graph-lock-response") return { url: lockResponseUrl, shortCircuit: true };
             if (specifier.endsWith("/utils")) {
                 return { url: utilsUrl, shortCircuit: true };
             }
@@ -77,7 +73,7 @@ function harness(options: {
         async getClient() {
             if (options.sessionError) throw options.sessionError;
             return {
-                user: { role: options.role ?? "Admin", host: "database.example", port: 6379, tls: false },
+                user: { role: options.role ?? "Admin" },
                 client: {
                     selectGraph(graphId: string) {
                         selectedGraphIds.push(graphId);
@@ -113,23 +109,6 @@ function rawRequest(body: string, contentType = "application/json"): NextRequest
 }
 
 const routeParams = { params: Promise.resolve({ graph: "graph-one" }) };
-
-test("refuses tutorial graph profiling when the coordinator configuration is invalid", async (t) => {
-    t.mock.method(console, "error", () => {});
-    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
-    try {
-        const state = harness();
-        const response = await POST(request("MATCH (n) RETURN n"), {
-            params: Promise.resolve({ graph: "tutorial-social-demo-1a2b" }),
-        });
-        assert.equal(response.status, 503);
-        assert.deepEqual(state.profileQueries, []);
-    } finally {
-        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
-    }
-});
 
 test("read-only users cannot profile queries", async () => {
     const state = harness({ role: "Read-Only" });

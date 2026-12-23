@@ -10,8 +10,8 @@ type ExpiryClient = {
   selectGraph(name: string): { roQuery(query: string): Promise<unknown> };
 };
 
-// Returns whether the graph exists and now expires. Only tutorial demo names can be
-// given an expiry, so this can never schedule a user's own graph for deletion.
+// Returns whether the graph exists and now expires. The caller must ensure it created
+// the graph; a tutorial demo name alone does not establish ownership.
 export async function expireTutorialDemoGraph(client: Pick<ExpiryClient, "connection">, graphId: string, ttlSeconds: number): Promise<boolean> {
   if (!isTutorialDemoGraphName(graphId)) return false;
   return Boolean(await (await client.connection).pExpire(graphId, ttlSeconds * 1000));

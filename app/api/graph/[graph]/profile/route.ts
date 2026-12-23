@@ -2,8 +2,6 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { NextRequest, NextResponse } from "next/server";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../utils";
 import { isReadOnlyQuery } from "@/lib/falkordb-cypher/readOnly";
-import { withTutorialDemoGraphLocks } from "../../tutorial-demo-graph-coordinator";
-import { tutorialDemoGraphLockErrorResponse } from "../../tutorial-demo-graph-lock-response";
 
 export const OPTIONS = corsPreflight;
 
@@ -47,12 +45,11 @@ export async function POST(
       );
     }
 
-    const query = body.query;
     const { client } = session;
     const { graph: graphId } = await params;
 
     try {
-      if (!isReadOnlyQuery(query)) {
+      if (!isReadOnlyQuery(body.query)) {
         return NextResponse.json(
           { message: "Profile only supports valid read-only Cypher queries; update clauses and CALL procedures are not profiled." },
           { status: 400, headers: getCorsHeaders(request) }
@@ -61,13 +58,10 @@ export async function POST(
 
       const graph = client.selectGraph(graphId);
       // The plan's lines, which the UI renders, as before falkordb 7
-      const result = (await withTutorialDemoGraphLocks(client, session.user, [graphId],
-        () => graph.profile(query))).steps;
+      const result = (await graph.profile(body.query)).steps;
 
       return NextResponse.json({ result }, { headers: getCorsHeaders(request) });
     } catch (error) {
-      const lockResponse = tutorialDemoGraphLockErrorResponse(error, getCorsHeaders(request));
-      if (lockResponse) return lockResponse;
       console.error(error);
       return NextResponse.json(
         { message: (error as Error).message },

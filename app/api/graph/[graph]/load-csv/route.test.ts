@@ -157,27 +157,6 @@ test("executes a parameterized import and deletes the owner-scoped file after su
     ]);
 });
 
-test("retains a tutorial CSV and reports lock unavailability without running the import", async (t) => {
-    const { calls } = configure(t);
-    t.mock.method(console, "error", () => {});
-    const previous = process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-    process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = "invalid";
-    try {
-        const response = await POST(request(json({ key, body: "RETURN row" })), {
-            params: Promise.resolve({ graph: "tutorial-social-demo-1a2b" }),
-        });
-        assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), { error: {
-            message: "Tutorial graph operations are temporarily unavailable",
-            status: 503,
-        } });
-        assert.equal(calls.some(([kind]) => kind === "query" || kind === "delete"), false);
-    } finally {
-        if (previous === undefined) delete process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS;
-        else process.env.TUTORIAL_DEMO_GRAPH_COORDINATORS = previous;
-    }
-});
-
 test("reports query errors in the stream and retains the file for retry", async (t) => {
     const { fixture, calls } = configure(t);
     assert.ok(!(fixture.session instanceof NextResponse));

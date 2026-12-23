@@ -164,41 +164,6 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingPayloads).toEqual([{ fileId: "retry-file" }]);
   });
 
-  test(`@admin Retry a contended Cypher batch without uploading the file again`, async () => {
-    graphName = getRandomString("uploadContended");
-    await apiCall.addGraph(graphName);
-    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
-    const page = await browser.getPage();
-    const processingPayloads: Array<{ fileId: string }> = [];
-    let uploadCalls = 0;
-    let processingCalls = 0;
-    await page.route("**/api/upload", async (route) => {
-      uploadCalls += 1;
-      await route.fulfill({ json: { id: `staged-${uploadCalls}` } });
-    });
-    await page.route(`**/api/graph/${graphName}/upload`, async (route) => {
-      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
-      processingCalls += 1;
-      if (processingCalls === 1) {
-        await route.fulfill({
-          status: 409,
-          json: { message: "Another tutorial request is modifying this graph; retry shortly" },
-        });
-        return;
-      }
-      await route.fulfill({ json: { message: "Retry accepted" } });
-    });
-    await graph.openUploadDialog(graphName);
-    await graph.setUploadFile(CYPHER_FIXTURE);
-    await graph.submitUpload();
-    await expect(graph.errorToast).toContainText("Another tutorial request is modifying this graph; retry shortly");
-    await graph.clickUploadConfirm();
-    await expect(graph.toast).toContainText("Retry accepted");
-    await expect(graph.uploadConfirm).toBeHidden();
-    expect(uploadCalls).toBe(1);
-    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
-  });
-
   test(`@admin An uncertain failure reuses staged upload on retry`, async () => {
     graphName = getRandomString("uploadUncertain");
     await apiCall.addGraph(graphName);
@@ -231,18 +196,14 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
   });
 
-  test(`@admin Canceling a contended Cypher batch deletes its staged file`, async () => {
+  test(`@admin Canceling an uncertain Cypher batch deletes its staged file`, async () => {
     graphName = getRandomString("uploadAbandoned");
     await apiCall.addGraph(graphName);
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     const page = await browser.getPage();
     let deleteCalls = 0;
     await page.route("**/api/upload", (route) => route.fulfill({ json: { id: "abandoned-file" } }));
-    await page.route(`**/api/graph/${graphName}/upload`, (route) =>
-      route.fulfill({
-        status: 409,
-        json: { message: "Another tutorial request is modifying this graph; retry shortly" },
-      }));
+    await page.route(`**/api/graph/${graphName}/upload`, (route) => route.abort("connectionreset"));
     await page.route("**/api/upload/abandoned-file", async (route) => {
       if (route.request().method() === "DELETE") {
         deleteCalls += 1;
@@ -254,14 +215,14 @@ test.describe("Upload Graph – Cypher batch", () => {
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);
     await graph.submitUpload();
-    await expect(graph.errorToast).toContainText("Another tutorial request is modifying this graph; retry shortly");
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
     await graph.clickUploadCancel();
     await expect.poll(() => deleteCalls).toBe(1);
     await expect(graph.uploadConfirm).toBeHidden();
   });
 
   for (const leave of ["leaving the page during a CSV upload", "closing the tab"]) {
-    test(`@admin A contended Cypher batch's staged file is deleted on ${leave}`, async () => {
+    test(`@admin An uncertain Cypher batch's staged file is deleted on ${leave}`, async () => {
       graphName = getRandomString("uploadLeave");
       await apiCall.addGraph(graphName);
       // Starting on settings lets Back leave the graph page without a full page load.
@@ -274,11 +235,7 @@ test.describe("Upload Graph – Cypher batch", () => {
       let releaseCsv = () => {};
       const csvHeld = new Promise<void>((resolve) => { releaseCsv = resolve; });
       await page.route("**/api/upload", (route) => route.fulfill({ json: { id: "left-file" } }));
-      await page.route(`**/api/graph/${graphName}/upload`, (route) =>
-        route.fulfill({
-          status: 409,
-          json: { message: "Another tutorial request is modifying this graph; retry shortly" },
-        }));
+      await page.route(`**/api/graph/${graphName}/upload`, (route) => route.abort("connectionreset"));
       await page.route("**/api/upload/left-file", async (route) => {
         deleteCalls += 1;
         await route.fulfill({ status: 204 });
@@ -290,7 +247,7 @@ test.describe("Upload Graph – Cypher batch", () => {
       await graph.openUploadDialog(graphName);
       await graph.setUploadFile(CYPHER_FIXTURE);
       await graph.submitUpload();
-      await expect(graph.errorToast).toContainText("Another tutorial request is modifying this graph; retry shortly");
+      await expect(graph.errorToast).toContainText("Upload state uncertain");
 
       if (leave === "closing the tab") {
         await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
