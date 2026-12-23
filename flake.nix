@@ -82,6 +82,7 @@
                 coreutils
                 gnused
                 gnugrep
+                util-linuxMinimal
               ];
               src = lib.fileset.toSource {
                 root = ./.;

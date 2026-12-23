@@ -75,7 +75,8 @@ are prebuilt glibc libraries loaded into `node`, which already links `libstdc++`
 so they need no patching. `next build` exercises the build-time ones; `installCheckPhase`
 `require`s `text-to-cypher` with the runtime node. Install scripts stay off: npm 11 (Node 24)
 already skips unapproved ones, so Docker and CI never ran them either. The runtime uses
-`nodejs-slim_24` (no npm/corepack); the closure is bash, coreutils, node and the app (~330 MiB).
+`nodejs-slim_24` (no npm/corepack); the closure is bash, coreutils, `util-linuxMinimal`
+(for `flock`), node and the app (~345 MiB).
 
 ### Production runtime (`nix/wrapper.sh`)
 
@@ -83,16 +84,19 @@ The standalone `server.js` chdirs into its read-only store directory, so the wra
 writable defaults, following `docker-entrypoint.sh`:
 
 - State directory `FALKORDB_BROWSER_STATE_DIR`, else `$XDG_STATE_HOME/falkordb-browser`, else
-  `~/.local/state/falkordb-browser`, created `0700`. `API_TOKEN_STORAGE_PATH` defaults to
+  `~/.local/state/falkordb-browser`, created `0700` and made absolute (node runs from the
+  store, so a relative path would break). `API_TOKEN_STORAGE_PATH` defaults to
   `$STATE/api_tokens.json`, `CSV_LOCAL_TEMP_DIR` to `$STATE/import`.
 - `NODE_ENV=production`, `NEXT_TELEMETRY_DISABLED=1`, `AUTH_TRUST_HOST=true`, `PORT=3000`.
   The bind address is `FALKORDB_BROWSER_HOST`, default `127.0.0.1`, and is written to
   `HOSTNAME` unconditionally: shells often export `HOSTNAME` as the machine name.
 - Secrets: an empty `AUTH_SECRET`/`NEXTAUTH_SECRET`/`ENCRYPTION_KEY` counts as unset;
   explicit values win; otherwise values saved by an earlier run in `$STATE/secrets.env`
-  (`0600`) are used, and missing ones are generated and saved. A well-known placeholder
-  stops the start. The wrapper keeps **its own copy** of the placeholder list (decision:
-  keep the Docker path untouched), so there are three hand-synced copies: the wrapper,
+  (`0600`) are used, and missing ones are generated and saved, all under `flock` on
+  `$STATE/secrets.lock` (released before node starts) so concurrent first starts cannot save
+  two different sets. A well-known placeholder stops the start. The wrapper keeps **its
+  own copy** of the placeholder list (decision: keep the Docker path untouched), so there
+  are three hand-synced copies: the wrapper,
   `docker-entrypoint.sh` and Helm's `falkordb-browser.wellKnownSecrets`. Each names the
   others, and `nix/wrapper-test.sh` fails when they differ.
 
@@ -152,9 +156,10 @@ while.
 - `nix/wrapper-test.sh` (`checks.wrapper`): empty-as-unset, generation, `0700`/`0600`
   modes, reuse across starts, explicit values winning, `NEXTAUTH_SECRET` precedence, every
   placeholder rejected for both names before the server starts, default and overridden
-  state directory, bind address and port, an exported `HOSTNAME` being ignored, a
-  read-only state directory, and the three placeholder lists matching. Checked to fail when
-  the wrapper is broken.
+  state directory, a relative state directory giving absolute paths, eight concurrent first
+  starts agreeing on one set of secrets, node not inheriting the lock, bind address and
+  port, an exported `HOSTNAME` being ignored, a read-only state directory, and the three
+  placeholder lists matching. Checked to fail when the wrapper is broken.
 - `nix/smoke.sh` in `nix.yml`; checked to fail clearly with no server and with no database.
 - `installCheckPhase`: the native `text-to-cypher` addon loads.
 - Verified locally on NixOS: `nix flake check`; `nix run` + `nix/smoke.sh` against FalkorDB

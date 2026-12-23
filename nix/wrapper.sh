@@ -7,7 +7,7 @@
 # See docs/design/nix-support-plan.md.
 set -euo pipefail
 
-export PATH="@coreutils@/bin${PATH:+:$PATH}"
+export PATH="@coreutils@/bin:@utillinux@/bin${PATH:+:$PATH}"
 app=@app@
 node=@node@
 
@@ -22,7 +22,14 @@ if [ ! -w "$state_dir" ]; then
   echo "ERROR: State directory $state_dir is not writable." >&2
   exit 1
 fi
+# Absolute, because node runs from its store directory (see API_TOKEN_STORAGE_PATH below).
+state_dir=$(realpath -s -- "$state_dir")
 secrets_file=$state_dir/secrets.env
+
+# Two first starts sharing the state directory must not save different secrets, so the
+# read/generate/save below holds a lock; it is released before node starts.
+exec 9>>"$state_dir/secrets.lock"
+flock 9
 
 # An exported-but-empty secret is a missing secret, not a chosen one.
 for name in AUTH_SECRET NEXTAUTH_SECRET ENCRYPTION_KEY; do
@@ -67,6 +74,7 @@ if [ -z "${ENCRYPTION_KEY:-}" ]; then
   echo "ENCRYPTION_KEY=$ENCRYPTION_KEY" >>"$secrets_file"
   echo "INFO: No ENCRYPTION_KEY provided, generated one and saved it to $secrets_file." >&2
 fi
+exec 9>&-
 
 export NODE_ENV=production
 export NEXT_TELEMETRY_DISABLED=1

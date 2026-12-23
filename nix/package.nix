@@ -7,6 +7,7 @@
   nodejs_24,
   nodejs-slim_24,
   coreutils,
+  util-linuxMinimal,
 }:
 let
   packageJson = lib.importJSON ../package.json;
@@ -93,7 +94,8 @@ stdenv.mkDerivation {
     substituteInPlace $out/bin/falkordb-browser \
       --replace-fail @app@ "$app" \
       --replace-fail @node@ ${lib.getExe nodejs-slim_24} \
-      --replace-fail @coreutils@ ${coreutils}
+      --replace-fail @coreutils@ ${coreutils} \
+      --replace-fail @utillinux@ ${util-linuxMinimal}
 
     runHook postInstall
   '';

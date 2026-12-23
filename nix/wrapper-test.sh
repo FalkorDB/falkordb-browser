@@ -25,15 +25,18 @@ helm_list=$(grep -o '{{- list .* | join' helm/falkordb-browser/templates/_helper
 # --- Behavior ------------------------------------------------------------------------------
 bash_bin=$(command -v bash)
 coreutils_bin=$(dirname "$(command -v od)")
+utillinux_bin=$(dirname "$(command -v flock)")
 cat >"$tmp/node" <<EOF
 #!$bash_bin
 printf 'ARGS=%s\n' "\$*"
 for v in AUTH_SECRET NEXTAUTH_SECRET ENCRYPTION_KEY HOSTNAME PORT NODE_ENV AUTH_TRUST_HOST API_TOKEN_STORAGE_PATH CSV_LOCAL_TEMP_DIR; do
   printf '%s=%s\n' "\$v" "\${!v-<unset>}"
 done
+if [ -e /dev/fd/9 ]; then echo LOCK_FD=open; fi
 EOF
 chmod +x "$tmp/node"
 sed -e "s|@app@|$tmp/app|" -e "s|@node@|$tmp/node|" -e "s|@coreutils@|${coreutils_bin%/bin}|" \
+  -e "s|@utillinux@|${utillinux_bin%/bin}|" \
   nix/wrapper.sh >"$tmp/wrapper"
 
 # Runs the wrapper in a clean environment plus the given VAR=value pairs.
@@ -59,11 +62,29 @@ hex64 "$key" || fail "a missing ENCRYPTION_KEY is not generated: '$key'"
 [ "$(value_of AUTH_TRUST_HOST "$out")" = true ] || fail "AUTH_TRUST_HOST does not default to true"
 [ "$(value_of API_TOKEN_STORAGE_PATH "$out")" = "$state/api_tokens.json" ] || fail "token storage is not in the state directory"
 [ "$(value_of CSV_LOCAL_TEMP_DIR "$out")" = "$state/import" ] || fail "CSV temp files are not in the state directory"
+[ -z "$(value_of LOCK_FD "$out")" ] || fail "node inherits the secrets lock"
 
 out=$(run FALKORDB_BROWSER_STATE_DIR="$state")
 [ "$(value_of AUTH_SECRET "$out")" = "$auth" ] || fail "a generated AUTH_SECRET is not reused on the next start"
 [ "$(value_of ENCRYPTION_KEY "$out")" = "$key" ] || fail "a generated ENCRYPTION_KEY is not reused on the next start"
 [ "$(wc -l <"$state/secrets.env")" -eq 2 ] || fail "secrets.env grows on every start"
+
+# node runs from its store directory, so every derived path must be absolute.
+out=$(cd "$tmp" && run FALKORDB_BROWSER_STATE_DIR=./relative)
+[ "$(value_of API_TOKEN_STORAGE_PATH "$out")" = "$(cd "$tmp" && pwd -P)/relative/api_tokens.json" ] \
+  || fail "a relative state directory gives relative runtime paths"
+
+# Concurrent first starts sharing a state directory must agree on one set of secrets.
+for i in 1 2 3 4 5 6 7 8; do
+  run FALKORDB_BROWSER_STATE_DIR="$tmp/state3" >"$tmp/concurrent$i" &
+done
+wait
+for i in 2 3 4 5 6 7 8; do
+  [ "$(value_of AUTH_SECRET "$(<"$tmp/concurrent$i")")" = "$(value_of AUTH_SECRET "$(<"$tmp/concurrent1")")" ] \
+    && [ "$(value_of ENCRYPTION_KEY "$(<"$tmp/concurrent$i")")" = "$(value_of ENCRYPTION_KEY "$(<"$tmp/concurrent1")")" ] \
+    || fail "concurrent first starts use different secrets"
+done
+[ "$(wc -l <"$tmp/state3/secrets.env")" -eq 2 ] || fail "concurrent first starts save more than one set of secrets"
 
 out=$(run FALKORDB_BROWSER_STATE_DIR="$state" AUTH_SECRET= ENCRYPTION_KEY=)
 [ "$(value_of AUTH_SECRET "$out")" = "$auth" ] || fail "an empty AUTH_SECRET is not treated as unset"
