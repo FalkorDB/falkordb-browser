@@ -42,6 +42,8 @@ reviews:
       instructions: "Review test code for proper assertions, test coverage, and maintainability."
     - path: "**/api/**/*"
       instructions: "Review API routes for security, error handling, and proper HTTP status codes."
+    - path: "{flake.nix,nix/**/*}"
+      instructions: "Nix packaging; see docs/design/nix-support-plan.md. npm dependencies come from package-lock.json via importNpmLock, so an npmDepsHash or fetchNpmDeps is intentionally absent. The configure phase uses `npm ci --offline` on purpose (importNpmLock's npm install hook fails on this repo's overrides). The placeholder-secret list in nix/wrapper.sh must match docker-entrypoint.sh and the Helm chart."
 
 # Chat features
 chat:

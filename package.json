@@ -105,7 +105,10 @@
       "react-dom": "$react-dom"
     },
     "swagger-ui-react": {
-      "react-syntax-highlighter": "^15.6.6"
+      "react-syntax-highlighter": {
+        ".": "^15.6.6",
+        "refractor": "^4.9.0"
+      }
     },
     "react-syntax-highlighter": {
       "refractor": "^4.9.0"

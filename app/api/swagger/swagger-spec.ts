@@ -247,7 +247,7 @@ const swaggerSpec = {
                   },
                   password: {
                     type: "string",
-                    description: "Password for database connection. Can be omitted (or empty) only when using the `default` user on localhost; otherwise a non-empty password is required.",
+                    description: "Password for database connection. Omit it only when using the `default` user on localhost; otherwise a non-empty password is required. An empty string is rejected (400).",
                     example: ""
                   },
                   name: {
