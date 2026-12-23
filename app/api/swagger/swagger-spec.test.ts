@@ -50,6 +50,8 @@ describe("AI assistance OpenAPI documentation", () => {
     ]);
     assert.equal(optimize.responses["413"].description, "Request body is too large");
     assert.equal(optimize.responses["500"].description, "Internal server error");
+    // A local endpoint that redirects is refused (requestAiCompletion).
+    for (const operation of [fix, optimize]) assert.match(operation.responses["502"].description, /redirect/);
   });
 });
 
