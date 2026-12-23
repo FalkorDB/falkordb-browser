@@ -18,50 +18,56 @@ export const DEFAULT_FALKORDB_PORT = 6379;
 
 /** Lower-cases, trims, and strips the brackets from a `[::1]`-style IPv6 host. */
 function normalizeHost(host: string): string {
-    const trimmed = host.trim().toLowerCase();
-    return trimmed.startsWith("[") && trimmed.endsWith("]")
-        ? trimmed.slice(1, -1)
-        : trimmed;
+    return host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
 }
 
-/** Splits one allowlist entry into a host and an optional port. */
-function parseEntry(entry: string): AllowedEntry | null {
-    const text = entry.trim();
-    if (!text) return null;
-
-    // [ipv6] or [ipv6]:port
-    const bracketed = text.match(/^\[([^\]]+)\](?::(\d+))?$/);
-    if (bracketed) {
-        return { host: normalizeHost(bracketed[1]), port: portOf(bracketed[2]) };
-    }
-    // host:port or ipv4:port — a single colon only; a bare IPv6 has several, so it stays a host.
-    const parts = text.split(":");
-    if (parts.length === 2 && /^\d+$/.test(parts[1])) {
-        return { host: normalizeHost(parts[0]), port: portOf(parts[1]) };
-    }
-    return { host: normalizeHost(text), port: null };
+// A mistake in the allowlist must never widen it, so every malformed entry is an error
+// (like the other operator-supplied settings in lib/preconfiguredConnection.ts).
+function invalid(entry: string, reason: string): Error {
+    return new Error(`FALKORDB_ALLOWED_HOSTS: ${reason} in "${entry}"`);
 }
 
-function portOf(value: string | undefined): number | null {
-    if (value === undefined) return null;
-    // Callers only pass a `\d+` group, so this is a non-negative integer; range-check it.
+function parsePort(value: string, entry: string): number {
     const port = Number(value);
-    return port >= 1 && port <= 65535 ? port : null;
+    if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
+        throw invalid(entry, "the port must be an integer between 1 and 65535");
+    }
+    return port;
+}
+
+/** Splits one allowlist entry into a host and an optional port; throws on a malformed entry. */
+function parseEntry(entry: string): AllowedEntry {
+    if (entry.startsWith("[")) {
+        // [ipv6] or [ipv6]:port
+        const bracketed = entry.match(/^\[([^\]]+)\](?::(.*))?$/);
+        if (!bracketed) throw invalid(entry, "an IPv6 address must look like [::1] or [::1]:6379");
+        return { host: normalizeHost(bracketed[1]), port: bracketed[2] === undefined ? null : parsePort(bracketed[2], entry) };
+    }
+    // host:port or ipv4:port has one colon; a bare IPv6 address has several and is a host.
+    const parts = entry.split(":");
+    if (parts.length !== 2) return { host: normalizeHost(entry), port: null };
+    if (!parts[0].trim()) throw invalid(entry, "the host is missing");
+    return { host: normalizeHost(parts[0]), port: parsePort(parts[1], entry) };
 }
 
 /**
  * Parses `FALKORDB_ALLOWED_HOSTS` (comma-separated `host` or `host:port`).
- * Returns `null` when unset/empty — meaning "no policy, allow everything" —
- * or a non-empty list of entries. An entry without a port permits any port on
- * that host; an entry with a port permits only that port.
+ * Returns `null` only when unset or blank — "no policy, allow everything" —
+ * otherwise a non-empty list of entries. An entry without a port permits any port
+ * on that host; an entry with a port permits only that port. Throws when an entry
+ * is malformed or the value is set but lists no hosts, so a mistake fails closed.
  */
 export function parseAllowedHosts(value: string | undefined): AllowedEntry[] | null {
-    if (!value || !value.trim()) return null;
+    if (value === undefined || !value.trim()) return null;
     const entries = value
         .split(",")
-        .map(parseEntry)
-        .filter((entry): entry is AllowedEntry => entry !== null);
-    return entries.length ? entries : null;
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .map(parseEntry);
+    if (!entries.length) {
+        throw new Error("FALKORDB_ALLOWED_HOSTS is set but lists no hosts; unset it to allow any destination");
+    }
+    return entries;
 }
 
 /**

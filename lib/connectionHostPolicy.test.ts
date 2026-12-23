@@ -8,11 +8,16 @@ import {
 } from "./connectionHostPolicy.ts";
 
 describe("parseAllowedHosts", () => {
-    it("returns null when unset, empty or whitespace (no policy)", () => {
+    it("returns null only when unset or blank (no policy)", () => {
         assert.equal(parseAllowedHosts(undefined), null);
         assert.equal(parseAllowedHosts(""), null);
         assert.equal(parseAllowedHosts("   "), null);
-        assert.equal(parseAllowedHosts(" , , "), null); // only empty entries
+    });
+
+    it("throws when set but listing no hosts, instead of disabling the policy", () => {
+        for (const value of [",", " , , "]) {
+            assert.throws(() => parseAllowedHosts(value), /FALKORDB_ALLOWED_HOSTS is set but lists no hosts/, value);
+        }
     });
 
     it("parses a bare host as any-port, and host:port as a fixed port", () => {
@@ -33,14 +38,15 @@ describe("parseAllowedHosts", () => {
         assert.deepEqual(parseAllowedHosts("fe80::1"), [{ host: "fe80::1", port: null }]);
     });
 
-    it("treats an out-of-range or non-numeric port as no fixed port", () => {
-        assert.deepEqual(parseAllowedHosts("host:99999"), [{ host: "host", port: null }]);
-        assert.deepEqual(parseAllowedHosts("[::1]:0"), [{ host: "::1", port: null }]);
-        assert.deepEqual(parseAllowedHosts("host:abc"), [{ host: "host:abc", port: null }]);
+    it("throws on an invalid explicit port instead of allowing any port", () => {
+        for (const value of ["host:99999", "host:0", "host:abc", "host:", "[::1]:0", "[::1]:", "db.one, host:70000"]) {
+            assert.throws(() => parseAllowedHosts(value), /the port must be an integer between 1 and 65535/, value);
+        }
     });
 
-    it("keeps a malformed unclosed bracket host as-is", () => {
-        assert.deepEqual(parseAllowedHosts("[::1"), [{ host: "[::1", port: null }]);
+    it("throws on a missing host or a malformed IPv6 entry", () => {
+        assert.throws(() => parseAllowedHosts(":6379"), /the host is missing in ":6379"/);
+        assert.throws(() => parseAllowedHosts("[::1"), /an IPv6 address must look like/);
     });
 });
 

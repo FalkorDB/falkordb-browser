@@ -72,6 +72,8 @@ no port allows any port on that host) to restrict every connection the server
 makes on a user's behalf — the credentials route, URL login and reconnect. A
 destination that is not on the list is refused with the same error as an
 unreachable host, so the response does not reveal which internal ports are open.
+A malformed value (an invalid port, a missing host, or separators with no hosts)
+fails closed: every connection is refused and the server log names the problem.
 Leaving it **unset** keeps the current behaviour (any address), which suits
 self-hosted and development use where the server is trusted to reach arbitrary
 databases. When you also configure a [preconfigured connection](#start-already-connected-preconfigured-connection),

@@ -276,6 +276,16 @@ test("newClient enforces FALKORDB_ALLOWED_HOSTS before opening a client", async 
         const result = await options.newClient({ host: "allowed.example", port: "6379" }, "allowed");
         assert.equal(result.role, "Admin");
         assert.equal(current.clients.length, 1);
+
+        // A malformed allowlist fails closed: every connection is refused with the generic message.
+        for (const value of ["allowed.example:99999", " , "]) {
+            process.env.FALKORDB_ALLOWED_HOSTS = value;
+            await assert.rejects(
+                options.newClient({ host: "allowed.example", port: "6379" }, `misconfigured-${value}`),
+                { message: "Invalid credentials or connection failed" }
+            );
+        }
+        assert.equal(current.clients.length, 1);
     } finally {
         if (previous === undefined) delete process.env.FALKORDB_ALLOWED_HOSTS;
         else process.env.FALKORDB_ALLOWED_HOSTS = previous;
