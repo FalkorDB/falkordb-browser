@@ -110,19 +110,28 @@ test("fetches local models from normalized loopback endpoints", async (t) => {
 
 test("refuses to follow a redirect off a local endpoint, with redirect: manual", async (t) => {
     session();
-    t.mock.method(console, "error", () => {});
-    let init: RequestInit | undefined;
-    let cancelled = false;
-    t.mock.method(globalThis, "fetch", async (_input: string | URL | Request, opts?: RequestInit) => {
-        init = opts;
-        const body = new ReadableStream({ cancel() { cancelled = true; } });
-        return new Response(body, { status: 302, headers: { Location: "http://169.254.169.254/" } });
-    });
-    const response = await POST(post({ source: "local", endpoint: "http://127.0.0.1:18080" }));
-    assert.equal(init?.redirect, "manual");
-    assert.match((await response.json()).error, /tried to redirect; refusing to follow/);
-    // The refused response's body is released rather than left holding the connection.
-    assert.equal(cancelled, true);
+    // A failed cancel still gives the fixed refusal, not the cancel's error.
+    for (const failing of [false, true]) {
+        t.mock.method(console, "error", () => {});
+        let init: RequestInit | undefined;
+        let cancelled = false;
+        t.mock.method(globalThis, "fetch", async (_input: string | URL | Request, opts?: RequestInit) => {
+            init = opts;
+            const body = new ReadableStream({
+                cancel() {
+                    cancelled = true;
+                    if (failing) throw new Error("socket already closed");
+                },
+            });
+            return new Response(body, { status: 302, headers: { Location: "http://169.254.169.254/" } });
+        });
+        const response = await POST(post({ source: "local", endpoint: "http://127.0.0.1:18080" }));
+        assert.equal(init?.redirect, "manual", String(failing));
+        assert.match((await response.json()).error, /tried to redirect; refusing to follow/, String(failing));
+        // The refused response's body is released rather than left holding the connection.
+        assert.equal(cancelled, true, String(failing));
+        t.mock.restoreAll();
+    }
 });
 
 test("validates keys and rejects non-loopback local endpoints", async (t) => {
