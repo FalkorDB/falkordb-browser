@@ -76,8 +76,13 @@ export function codeActionEditsForMarkers(
   - **syntax** → reuse `parseSyntaxError`; one diagnostic, range clamped/validated (see §3).
     Server byte offsets are converted to editor UTF-16 columns; on 6.x a position in
     whitespace is advanced only when the reported invalid token matches the following text.
-    The 6.x context is the executed text (auto `LIMIT` added, trailing `;` removed), so its
-    position is mapped onto the editor query only when the two agree up to the error.
+    The 6.x context is the executed text (auto `LIMIT` added, trailing `;` removed, UNION
+    wrapped), so its position is mapped onto the editor query: the editor text (or its
+    longest prefix) is located in the executed text and walked forward, skipping characters
+    the editor text lacks. An error inside inserted text lands on the next editor character
+    (`RETURN;` run as `RETURN LIMIT 300` marks the `;` for an error at `LIMIT`). An error
+    before the editor text, or in text generated after it (unless directly after its last
+    character), gets no marker: the user's text is not at fault there.
   - **`Unknown function 'X'`** → `locateFunctionToken` (matches `X` immediately before `(`,
     supports dotted names); `hint` = `suggestForError(...)`; `quickFix` = replace with the
     suggested name when there is one. `code: "unknown-function"`.

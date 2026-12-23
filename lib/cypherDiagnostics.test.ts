@@ -128,6 +128,16 @@ describe("computeEditorDiagnostics — syntax errors", () => {
     assert.equal(diagnostic.endColumn, query.length + 1);
   });
 
+  it("maps an error in inserted text to the next editor character", () => {
+    // The removed `;` is skipped like inserted text, so LIMIT lands on it.
+    const executedQuery = "RETURN LIMIT 300";
+    const raw = `Invalid input 'LIMIT': expected an expression, errCtx: ${executedQuery}, pos 7`;
+    const diagnostic = computeEditorDiagnostics("RETURN;", raw, executedQuery).diagnostics[0];
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startColumn, 7);
+    assert.equal(diagnostic.endColumn, 8);
+  });
+
   it("does not mark syntax errors in the generated suffix or an unrelated query", () => {
     const query = "RETURN 1 AS x UNION RETURN 2 AS x";
     const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;
