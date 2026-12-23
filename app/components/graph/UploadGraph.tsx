@@ -528,11 +528,13 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 setIndicator,
                 cid
             );
-            processingRequestPending = false;
             if (!processResult.ok) {
+                processingRequestPending = false;
                 pendingCypherUploadRef.current = null;
                 return;
             }
+            const data = await processResult.json() as { message?: string } | null;
+            processingRequestPending = false;
             pendingCypherUploadRef.current = null;
 
             // Keep Graph Info in sync after a successful Cypher batch upload.
@@ -580,8 +582,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 }
             }
 
-            const data = await processResult.json() as { message?: string };
-            toast({ title: "Upload completed", description: data.message || "Graph data uploaded successfully." });
+            toast({ title: "Upload completed", description: data?.message || "Graph data uploaded successfully." });
             setCypherFiles([]);
             onSuccess?.();
             handleOpenChange(false, true);
