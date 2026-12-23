@@ -91,6 +91,22 @@ export const MATRIX_PLAYWRIGHT = {
   ])),
 };
 
+// The 4.x server line's own flags. A pull request that tests the 6.x line only
+// (falkordb-lines.mjs) has no 4.x jobs, and carries these forward from its base.
+export const LINE4_FLAGS = ['e2e-4x', 'smoke-4x'];
+export const MATRIX_PLAYWRIGHT_6X = Object.fromEntries(Object.entries(MATRIX_PLAYWRIGHT)
+  .filter(([name]) => !name.includes('(FalkorDB 4.x')));
+
+/**
+ * Whether a Playwright workflow chooses its server lines per trigger: its
+ * matrices take the `decide` job's lines, and the 4.x line uploads under its own
+ * flags, so a 6.x-only pull request still has the 4.x coverage, carried forward.
+ */
+export function choosesLines(workflow) {
+  return /^\s*falkordb:\s*\$\{\{\s*fromJSON\(needs\.decide\.outputs\.lines\)\s*\}\}\s*(?:#.*)?$/m.test(workflow)
+    && LINE4_FLAGS.every((flag) => new RegExp(`^\\s*flags:\\s*['"]?${flag}['"]?\\s*(?:#.*)?$`, 'm').test(workflow));
+}
+
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
 
@@ -637,6 +653,9 @@ export async function gate({
   const baseDefinitions = new Map();
   let matrix = false;
   let baseMatrixSmoke = false;
+  let baseChoosesLines = false;
+  let headChoosesLines = false;
+  let playwrightChanged = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
     const definitions = new Map();
     for (const ref of new Set([baseSha, sha])) {
@@ -654,6 +673,8 @@ export async function gate({
         const coverageJobs = matrixJobs(workflow);
         if (coverageJobs.length) matrix = true;
         if (ref === baseSha && coverageJobs.some((job) => job.id === 'smoke-tests' && job.smoke)) baseMatrixSmoke = true;
+        if (ref === baseSha && choosesLines(workflow)) baseChoosesLines = true;
+        if (ref === sha && choosesLines(workflow)) headChoosesLines = true;
       }
     }
     // A changed workflow cannot exploit the 300-file limit to hide a base
@@ -663,6 +684,7 @@ export async function gate({
     const listed = changes.some((change) => change.filename === file || change.previous_filename === file);
     const hiddenChange = pr && !listed && changes.length >= 3000 && definitions.get(baseSha) !== definitions.get(sha);
     const changed = pr && (listed || hiddenChange);
+    if (name === 'Playwright Tests') playwrightChanged = changed;
     if (hiddenChange && !expected.includes(name)) expected.push(name);
     if (changed && !definitions.has(sha) && !expected.includes(name)) expected.push(name);
     for (const [ref, workflow] of definitions) {
@@ -718,10 +740,22 @@ export async function gate({
   // path-filtered Playwright workflow did not run. Before that migration,
   // retain the legacy Build smoke requirement even if the head uses a matrix.
   const matrixRequirements = matrix && (expected.includes('Playwright Tests') || baseMatrixSmoke);
+  // A pull request may leave the 4.x line out only when the trusted base chooses
+  // lines that way, the pull request does not change that workflow, and no 4.x job
+  // ran. Its 6.x jobs are still required (a broken build fails them too), and its
+  // 4.x coverage must be carried forward, checked once Codecov has the uploads.
+  const ran = playwrightRun ? jobs.get(playwrightRun.id) : [];
+  const skips4x = Boolean(pr) && matrixRequirements && baseChoosesLines && !playwrightChanged
+    && expected.includes('Playwright Tests')
+    && !ran.some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name) && !Object.hasOwn(MATRIX_PLAYWRIGHT_6X, job.name));
   const workflows = matrixRequirements ? {
     ...COVERAGE_WORKFLOWS,
     Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
-    'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+    'Playwright Tests': {
+      ...COVERAGE_WORKFLOWS['Playwright Tests'],
+      flags: ['e2e', 'smoke', ...(headChoosesLines && !skips4x ? LINE4_FLAGS : [])],
+      jobs: skips4x ? MATRIX_PLAYWRIGHT_6X : MATRIX_PLAYWRIGHT,
+    },
   } : COVERAGE_WORKFLOWS;
   const failed = unsuccessful(expected, runs, jobs, workflows);
   if (failed.length) {
@@ -767,6 +801,18 @@ export async function gate({
     console.log(`No coverage at all of ${absent.join(', ')}`);
     for (const context of contexts) await post(context, { state: 'failure', description: `No ${absent.join(', ')} coverage for this commit, uploaded or carried forward` });
     return false;
+  }
+
+  if (skips4x) {
+    const carried = new Set(currentUploads(uploads)
+      .filter((upload) => upload.upload_type === 'carriedforward' && upload.state !== 'error')
+      .flatMap((upload) => upload.flags));
+    const lacking = LINE4_FLAGS.filter((flag) => !carried.has(flag));
+    if (lacking.length) {
+      console.log(`The 4.x line was not tested and has no carried-forward ${lacking.join(', ')}`);
+      for (const context of contexts) await post(context, { state: 'failure', description: `No carried-forward ${lacking.join(', ')} coverage for the untested 4.x line: update the branch from ${pr.base.ref}`.slice(0, 140) });
+      return false;
+    }
   }
 
   if (baseMatrixSmoke && !expected.includes('Playwright Tests')

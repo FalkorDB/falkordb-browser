@@ -27,13 +27,39 @@ env:
   FALKORDB_6X_IMAGE: falkordb/falkordb:6.2.1
 
 jobs:
+  # The FalkorDB server lines the matrices test: a pull request tests 6.x only
+  # unless it changes server-sensitive code; every other trigger tests both.
+  decide:
+    name: Choose FalkorDB server lines
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      lines: ${{ steps.lines.outputs.lines }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Choose the server lines
+        id: lines
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/falkordb-lines.mjs
+
   smoke-tests:
     name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)
+    needs: decide
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
     services:
       falkordb:
         image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
@@ -68,14 +94,26 @@ jobs:
       - name: Build the smoke coverage report
         if: ${{ !cancelled() }}
         run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+      - name: Upload coverage reports to Codecov (6.x)
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 6 }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/smoke/codecov.json
           disable_search: true
           flags: smoke
+          name: smoke-${{ matrix.falkordb }}x
+          fail_ci_if_error: false
+      - name: Upload coverage reports to Codecov (4.x)
+        # The 4.x line uploads under its own flag, so a pull request that skips it
+        # carries its coverage forward (.github/scripts/falkordb-lines.mjs).
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 4 }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/smoke/codecov.json
+          disable_search: true
+          flags: smoke-4x
           name: smoke-${{ matrix.falkordb }}x
           fail_ci_if_error: false
       - name: Keep the coverage report
@@ -164,14 +202,14 @@ jobs:
 
   test-shards:
     name: Run tests (FalkorDB ${{ matrix.falkordb }}.x, shard ${{ matrix.shard }}/6)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     services:
       falkordb:
@@ -329,8 +367,8 @@ jobs:
       - name: Build the e2e coverage report
         if: ${{ !cancelled() }}
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+      - name: Upload coverage reports to Codecov (6.x)
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 6 }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -341,6 +379,18 @@ jobs:
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
+          fail_ci_if_error: false
+      - name: Upload coverage reports to Codecov (4.x)
+        # The 4.x line uploads under its own flag, so a pull request that skips it
+        # carries its coverage forward (.github/scripts/falkordb-lines.mjs).
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 4 }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/e2e/codecov.json
+          disable_search: true
+          flags: e2e-4x
+          name: e2e-${{ matrix.falkordb }}x-shard-${{ matrix.shard }}
           fail_ci_if_error: false
       - name: Keep the coverage report
         if: ${{ !cancelled() }}
@@ -383,13 +433,13 @@ jobs:
 
   run-stateless-tests:
     name: Run stateless tests (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     # A FalkorDB of its own: the tests count the server's connections to it.
     services:
@@ -462,8 +512,8 @@ jobs:
       - name: Build the e2e coverage report
         if: ${{ !cancelled() }}
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+      - name: Upload coverage reports to Codecov (6.x)
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 6 }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -474,6 +524,18 @@ jobs:
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
+          fail_ci_if_error: false
+      - name: Upload coverage reports to Codecov (4.x)
+        # The 4.x line uploads under its own flag, so a pull request that skips it
+        # carries its coverage forward (.github/scripts/falkordb-lines.mjs).
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 4 }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/e2e/codecov.json
+          disable_search: true
+          flags: e2e-4x
+          name: e2e-${{ matrix.falkordb }}x-stateless
           fail_ci_if_error: false
       - name: Keep the coverage report
         if: ${{ !cancelled() }}
@@ -516,13 +578,13 @@ jobs:
 
   run-tls-tests:
     name: Run TLS tests (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -704,8 +766,8 @@ jobs:
       - name: Build the e2e coverage report
         if: ${{ !cancelled() }}
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+      - name: Upload coverage reports to Codecov (6.x)
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 6 }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -716,6 +778,18 @@ jobs:
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
+          fail_ci_if_error: false
+      - name: Upload coverage reports to Codecov (4.x)
+        # The 4.x line uploads under its own flag, so a pull request that skips it
+        # carries its coverage forward (.github/scripts/falkordb-lines.mjs).
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 4 }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/e2e/codecov.json
+          disable_search: true
+          flags: e2e-4x
+          name: e2e-${{ matrix.falkordb }}x-tls
           fail_ci_if_error: false
       - name: Keep the coverage report
         if: ${{ !cancelled() }}
@@ -758,13 +832,13 @@ jobs:
 
   run-cluster-tests:
     name: Run cluster tests (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -852,8 +926,8 @@ jobs:
       - name: Build the e2e coverage report
         if: ${{ !cancelled() }}
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+      - name: Upload coverage reports to Codecov (6.x)
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 6 }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -864,6 +938,18 @@ jobs:
           # A failed upload (no token on Dependabot's runs, a Codecov outage)
           # does not fail the tests: coverage-gate.mjs fails the coverage
           # statuses on any missing upload instead.
+          fail_ci_if_error: false
+      - name: Upload coverage reports to Codecov (4.x)
+        # The 4.x line uploads under its own flag, so a pull request that skips it
+        # carries its coverage forward (.github/scripts/falkordb-lines.mjs).
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && matrix.falkordb == 4 }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/e2e/codecov.json
+          disable_search: true
+          flags: e2e-4x
+          name: e2e-${{ matrix.falkordb }}x-cluster
           fail_ci_if_error: false
       - name: Keep the coverage report
         if: ${{ !cancelled() }}
@@ -906,13 +992,13 @@ jobs:
 
   run-smoke-docker-tests:
     name: Run smoke tests against local docker build (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1019,14 +1105,26 @@ jobs:
           REQUIRE_BROWSER_COVERAGE=1 COVERAGE_SERVER_ROOT=/app \
             node .github/scripts/coverage-report.mjs e2e \
               coverage/raw/e2e-docker-browser coverage/raw/e2e-docker-server
-      - name: Upload docker coverage to Codecov
-        if: ${{ !cancelled() && steps.docker-coverage.outcome == 'success' && github.event_name != 'workflow_dispatch' }}
+      - name: Upload docker coverage to Codecov (6.x)
+        if: ${{ !cancelled() && steps.docker-coverage.outcome == 'success' && github.event_name != 'workflow_dispatch' && matrix.falkordb == 6 }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
           disable_search: true
           flags: e2e
+          name: e2e-${{ matrix.falkordb }}x-docker
+          fail_ci_if_error: false
+      - name: Upload docker coverage to Codecov (4.x)
+        # The 4.x line uploads under its own flag, so a pull request that skips it
+        # carries its coverage forward (.github/scripts/falkordb-lines.mjs).
+        if: ${{ !cancelled() && steps.docker-coverage.outcome == 'success' && github.event_name != 'workflow_dispatch' && matrix.falkordb == 4 }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage/e2e/codecov.json
+          disable_search: true
+          flags: e2e-4x
           name: e2e-${{ matrix.falkordb }}x-docker
           fail_ci_if_error: false
       - name: Keep the coverage report

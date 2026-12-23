@@ -4,16 +4,18 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  BUDGET_MS, COVERAGE_WORKFLOWS, MATRIX_PLAYWRIGHT, changedLines, codecovSettled, failedUploads, followPages, gate, globToRegExp, postFailure, retry, statusPoster,
+  BUDGET_MS, COVERAGE_WORKFLOWS, LINE4_FLAGS, MATRIX_PLAYWRIGHT, MATRIX_PLAYWRIGHT_6X, changedLines, choosesLines, codecovSettled, failedUploads,
+  followPages, gate, globToRegExp, postFailure, retry, statusPoster,
   transient, missingFlags, missingUploads, absentFlags, movedSince, notStarted, patchTotals, patchVerdict, pathFilters, runsFor, runsOf, unsuccessful,
   verdict, waitingFor,
 } from './coverage-gate.mjs';
+import { ALL_LINES } from './falkordb-lines.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CURRENT_WORKFLOWS = {
   ...COVERAGE_WORKFLOWS,
   Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
-  'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+  'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke', ...LINE4_FLAGS], jobs: MATRIX_PLAYWRIGHT },
 };
 
 const LEGACY_PLAYWRIGHT = `name: Playwright Tests
@@ -322,7 +324,9 @@ test('names only coverage jobs, steps and uploads the workflow files have', () =
       const uploadStep = uploadSteps(block)[0];
       assert.ok(uploadStep, `${file}: ${jobName} uploads no coverage`);
       assert.ok(namePattern(/^ {10}name: (.+)$/m.exec(uploadStep)[1]).test(upload), `${file}: ${jobName} does not upload ${upload}`);
-      assert.ok(flags.includes(/^ {10}flags: (.+)$/m.exec(uploadStep)[1].trim()), `${file}: ${jobName} uploads another flag`);
+      for (const step of uploadSteps(block)) {
+        assert.ok(flags.includes(/^ {10}flags: (.+)$/m.exec(step)[1].trim()), `${file}: ${jobName} uploads another flag`);
+      }
     }
   }
   // The matrices the job names count on.
@@ -616,7 +620,10 @@ function assertMatrixDimensions(workflow) {
   for (const id of ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests']) {
     const block = blocks.find((b) => b.id === id);
     assert.ok(block, id);
-    assert.match(block.text, /^    strategy:\n(?:^      .*\n)*^      matrix:\n(?:^        .*\n)*^        falkordb: \[4, 6\]$/m, id);
+    // Both lines, as a list or as the `decide` job's lines (both, on every
+    // trigger but a pull request that leaves 4.x out: see falkordb-lines.mjs).
+    assert.match(block.text, /^    strategy:\n(?:^      .*\n)*^      matrix:\n(?:^        .*\n)*^        falkordb: (?:\[4, 6\]|\$\{\{ fromJSON\(needs\.decide\.outputs\.lines\) \}\})$/m, id);
+    if (block.text.includes('fromJSON(needs.decide.outputs.lines)')) assert.deepEqual(ALL_LINES, [4, 6]);
   }
   assert.match(blocks.find((b) => b.id === 'test-shards').text, /^        shard: \[1, 2, 3, 4, 5, 6\]$/m);
 }
@@ -656,10 +663,108 @@ test('matrix fixture check rejects missing matrix dimensions', () => {
   assert.throws(() => assertMatrixDimensions(MATRIX_WORKFLOW.replace('        shard: [1, 2, 3, 4, 5, 6]\n', '')));
 });
 
+// The matrix with the server lines chosen per trigger (falkordb-lines.mjs): the
+// `decide` job's lines, and the 4.x line uploading under its own flags.
+const LINES_WORKFLOW = MATRIX_WORKFLOW
+  .replaceAll('        falkordb: [4, 6]\n', '        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}\n')
+  .replace(/^( {6}- uses: codecov\/codecov-action@v7\n {8}with:\n {10}flags: (\w+)\n {10}name: (.+)\n)/gm,
+    (step, _, flag, name) => `${step}      - uses: codecov/codecov-action@v7\n        with:\n          flags: ${flag}-4x\n          name: ${name}\n`);
+// Its uploads: the 4.x jobs' under the 4.x flags.
+const LINE_UPLOADS = MATRIX_UPLOADS.map((upload) => /^(smoke|e2e)-4x/.test(upload.name)
+  ? { ...upload, flags: upload.flags.map((flag) => `${flag}-4x`) } : upload);
+const JOBS_6X = MATRIX_JOBS.filter((j) => !j.name.includes('(FalkorDB 4.x'));
+// The 6.x uploads, and the 4.x coverage carried forward from the base.
+const SIX_ONLY_UPLOADS = [...LINE_UPLOADS.filter((u) => !/^(smoke|e2e)-4x/.test(u.name)), ...LINE4_FLAGS.map(carried)];
+// A pull request into a base whose workflow chooses lines, that tests 6.x only.
+const linesWorld = (options = {}) => matrixWorld({
+  workflowOf: (file) => file.endsWith('/playwright.yml') ? LINES_WORKFLOW : legacyWorkflow(file),
+  jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+    : r.name === 'Playwright Tests' ? JOBS_6X : coverageJobs(r.name),
+  uploads: [SIX_ONLY_UPLOADS],
+  ...options,
+});
+
+test('choosesLines recognizes per-trigger server lines with 4.x flags', () => {
+  assert.equal(choosesLines(LINES_WORKFLOW), true);
+  assert.equal(choosesLines(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8')), true);
+  assert.equal(choosesLines(MATRIX_WORKFLOW), false);
+  // Both parts are required: lines without 4.x flags, or 4.x flags without lines.
+  assert.equal(choosesLines(LINES_WORKFLOW.replaceAll('flags: e2e-4x', 'flags: e2e')), false);
+  assert.equal(choosesLines(LINES_WORKFLOW.replaceAll('fromJSON(needs.decide.outputs.lines)', '[4, 6]')), false);
+  assert.deepEqual(Object.keys(MATRIX_PLAYWRIGHT_6X), Object.keys(MATRIX_PLAYWRIGHT).filter((n) => n.includes('(FalkorDB 6.x')));
+});
+
+test('gate: a pull request that tests 6.x only passes with the 4.x coverage carried forward', async () => {
+  const { args, posted } = linesWorld();
+  assert.equal(await gate(args), true);
+  assert.match(posted[0], /^coverage\/project success/);
+});
+
+test('gate: a pull request that tests 6.x only fails without carried-forward 4.x coverage', async () => {
+  for (const flag of LINE4_FLAGS) {
+    const { args, posted } = linesWorld({ uploads: [SIX_ONLY_UPLOADS.filter((u) => !(u.upload_type === 'carriedforward' && u.flags.includes(flag)))] });
+    assert.equal(await gate(args), false, flag);
+    assert.match(posted[0], new RegExp(`failure: No carried-forward ${flag} coverage for the untested 4\\.x line: update the branch from staging`), flag);
+  }
+});
+
+test('gate: only a trusted base that chooses lines lets a pull request leave 4.x out', async () => {
+  // The head alone choosing lines (its base still tests both) does not.
+  const headOnly = linesWorld({
+    workflowOf: (file, ref) => file.endsWith('/playwright.yml') ? (ref === SHA ? LINES_WORKFLOW : MATRIX_WORKFLOW) : legacyWorkflow(file),
+  });
+  assert.equal(await gate(headOnly.args), false);
+  assert.match(headOnly.posted[0], /failure: Playwright Tests: Smoke tests \(FalkorDB 4\.x\)/);
+  // Nor a pull request that changes the Playwright workflow itself.
+  const changed = linesWorld({ files: ['app/graph/page.tsx', '.github/workflows/playwright.yml'] });
+  assert.equal(await gate(changed.args), false);
+  assert.match(changed.posted[0], /failure: Playwright Tests: .*FalkorDB 4\.x/);
+  // Nor a push: every push tests both lines.
+  const push = linesWorld({ pr: null, runs: ['Build', 'Playwright Tests', 'Desktop app'].map((name) => run(name, 'success', 'completed', 'push')) });
+  assert.equal(await gate(push.args), false);
+  assert.match(push.posted[0], /^coverage\/project \(push\) failure: .*FalkorDB 4\.x/);
+});
+
+test('gate: leaving 4.x out still requires every 6.x coverage job and upload', async () => {
+  for (const omitted of JOBS_6X) {
+    const missing = linesWorld({ jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+      : r.name === 'Playwright Tests' ? JOBS_6X.filter((j) => j !== omitted) : coverageJobs(r.name) });
+    assert.equal(await gate(missing.args), false, omitted.name);
+    assert.match(missing.posted[0], /failure:/, omitted.name);
+  }
+  // A broken build fails the 6.x jobs too, so it never reads as a skipped line.
+  const broken = linesWorld({ jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+    : r.name === 'Playwright Tests' ? [] : coverageJobs(r.name) });
+  assert.equal(await gate(broken.args), false);
+  for (const omitted of SIX_ONLY_UPLOADS.filter((u) => /^(smoke|e2e)-6x/.test(u.name))) {
+    const missing = linesWorld({ uploads: [SIX_ONLY_UPLOADS.filter((u) => u !== omitted)] });
+    assert.equal(await gate({ ...missing.args, deadline: 0 }), false, omitted.name);
+  }
+});
+
+test('gate: a run that tests 4.x requires its own uploads under the 4.x flags', async () => {
+  // Some 4.x jobs ran: not a 6.x-only run, so every 4.x job is required.
+  const partial = linesWorld({ jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+    : r.name === 'Playwright Tests' ? [...JOBS_6X, MATRIX_JOBS[0]] : coverageJobs(r.name) });
+  assert.equal(await gate(partial.args), false);
+  assert.match(partial.posted[0], /failure: Playwright Tests: .*FalkorDB 4\.x/);
+  // Both lines ran: passes with the 4.x uploads under the 4.x flags.
+  const both = (uploads) => linesWorld({
+    jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
+      : r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name),
+    uploads: [uploads],
+  });
+  assert.equal(await gate(both(LINE_UPLOADS).args), true);
+  // But not with them under the shared flags: the 4.x flags would carry stale coverage.
+  const shared = both(MATRIX_UPLOADS);
+  assert.equal(await gate(shared.args), false);
+  assert.match(shared.posted[0], /failure: No e2e-4x, smoke-4x coverage was uploaded for this commit/);
+});
+
 test('gate: the actual matrix workflow selects all versioned coverage requirements', async () => {
   const workflowOf = (file, ref) => ref === SHA && file.endsWith('/playwright.yml')
     ? readFileSync(`${ROOT}${file}`, 'utf8') : legacyWorkflow(file);
-  assert.equal(await gate(matrixWorld({ workflowOf }).args), true);
+  assert.equal(await gate(matrixWorld({ workflowOf, uploads: [LINE_UPLOADS] }).args), true);
   const missing = matrixWorld({
     workflowOf,
     jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
