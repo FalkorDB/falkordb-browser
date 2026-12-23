@@ -1082,11 +1082,9 @@ test.describe('Canvas Tests', () => {
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(0);
 
             const previousLayoutPackets = await packets();
-            await canvas.evaluate(element => {
-                const c = element as FalkorDBCanvas;
-                c.setLayout("force");
-                c.setPinOnDragEnd(false);
-            });
+            await page.getByTestId("layoutControl").click();
+            await page.getByRole("menuitemradio", { name: "Force" }).click();
+            await expect(page.getByTestId("pinControl")).toHaveAttribute("title", "Pin nodes on drag");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousLayoutPackets);
 
             const pinned = await canvas.evaluate(element => {
