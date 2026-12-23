@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -47,8 +47,19 @@ test('a cache filter inside build-args is not a build action input', () => {
 test('package diagnostic warns on no matches and fails on apk errors', () => {
   const workflow = load(readFileSync(new URL('../workflows/nextjs.yml', import.meta.url), 'utf8'));
   const diagnostic = workflow.jobs['security-scan'].steps.find((step) => step.name === 'Show installed Alpine package versions').run;
-  // The real grep, found before the stubs shadow it: not every system has /bin/grep (NixOS).
-  const grep = spawnSync('sh', ['-c', 'command -v grep'], { encoding: 'utf8' }).stdout.trim();
+  // The real grep's absolute path, found before the stubs shadow it: not every system has
+  // /bin/grep (NixOS), and `command -v` could return a shell function's bare name.
+  const grep = process.env.PATH.split(path.delimiter)
+    .filter((dir) => path.isAbsolute(dir))
+    .map((dir) => path.join(dir, 'grep'))
+    .find((file) => {
+      try {
+        accessSync(file, constants.X_OK);
+        return statSync(file).isFile();
+      } catch {
+        return false;
+      }
+    });
   assert.ok(grep, 'grep is on PATH');
   const dir = mkdtempSync(path.join(tmpdir(), 'docker-package-diagnostic-'));
   try {
@@ -56,7 +67,9 @@ test('package diagnostic warns on no matches and fails on apk errors', () => {
     writeFileSync(path.join(dir, 'cat'), '#!/bin/sh\necho 3.23.8\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'apk'), '#!/bin/sh\nprintf "%s\\n" "$APK_OUTPUT"\nexit "${APK_STATUS:-0}"\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'grep'), `#!/bin/sh\nif [ -n "$GREP_STATUS" ]; then exit "$GREP_STATUS"; fi\nexec "$REAL_GREP" "$@"\n`, { mode: 0o755 });
-    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, REAL_GREP: grep };
+    // Without exported bash functions, which would shadow the stubs when sh is bash.
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('BASH_FUNC_')));
+    const env = { ...inherited, PATH: `${dir}:${process.env.PATH}`, REAL_GREP: grep };
     const run = (extra) => spawnSync('sh', ['-e', '-c', diagnostic], { encoding: 'utf8', env: { ...env, ...extra } });
     const matched = run({ APK_OUTPUT: 'busybox-1.37.0-r31 x86_64 [installed]' });
     assert.equal(matched.status, 0);

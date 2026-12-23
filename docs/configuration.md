@@ -214,6 +214,11 @@ unset, and a well-known placeholder secret stops the start. Unlike the image, a 
 and encrypted credentials survive a restart; an explicit environment value always wins.
 Concurrent first starts sharing a state directory agree on one set of saved secrets.
 
+The server runs with your umask, so local CSV uploads get its permissions. The default
+`import/` sits inside the `0700` state directory. When you point `CSV_LOCAL_TEMP_DIR` at a
+folder FalkorDB shares (`IMPORT_FOLDER`) under another user, limit who else can read uploads
+with the folder's permissions and group, or a umask such as `027` with a group both share.
+
 ## CSV import storage
 
 HTTP CSV header validation inspects and retains at most 8 KiB, then cancels the
