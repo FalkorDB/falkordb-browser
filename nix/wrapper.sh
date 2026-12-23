@@ -89,7 +89,8 @@ if [ -n "$generated" ]; then
     if [ -n "$saved_key" ]; then echo "ENCRYPTION_KEY=$saved_key"; fi
   } >"$secrets_file.tmp"
   sync -- "$secrets_file.tmp"
-  mv -f -- "$secrets_file.tmp" "$secrets_file"
+  # -T: if secrets.env is a directory, fail here instead of saving into it unseen.
+  mv -fT -- "$secrets_file.tmp" "$secrets_file"
   for name in $generated; do
     echo "INFO: No $name provided, generated one and saved it to $secrets_file." >&2
   done
