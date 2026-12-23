@@ -10,10 +10,26 @@ available procedures from the connected server.
 
 ## Automatic query limiting
 
-When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query
+When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a normal query
 whose final `RETURN` has none. A limit of 0 (shown as ∞) adds no `LIMIT`; trailing semicolons are still removed.
 
-- Trailing semicolons are removed before the limit is added.
+- The separate **Node Expansion Limit** in Settings controls how many rows a node's double-click
+  expansion can add; multiple relationships to the same neighbor may use multiple rows. It
+  defaults to 300 and does not change the ordinary query limit. A value
+  of 0 (shown as ∞) removes only the browser-added expansion limit. For a finite limit, the
+  browser requests one extra row to detect truncation and adds at most the configured number
+  of results to the canvas. The database's `RESULTSET_SIZE` cap remains independent and can
+  still limit an unlimited expansion. The browser warns when the extra row proves truncation
+  or when the response reaches a known positive server cap (more results may be hidden).
+  A `RESULTSET_SIZE` of -1 is unlimited. When the cap is zero, unavailable, changes across the
+  query, or cannot be tied to the query node in a cluster, completeness is unknown and the
+  browser does not warn solely for that uncertainty; actual truncation can go unnoticed. An
+  empty response still shows "No neighbors found". Matching cap readings before and after the
+  query reduce the chance of a concurrent configuration change causing a false completeness
+  status, but cannot detect a change that is reverted between those reads. Checking the server
+  cap avoids a full-neighbor count query, which would traverse every relationship and undermine
+  the expansion limit's performance benefit.
+- Trailing semicolons are removed before the query-result limit is added.
 - A non-`UNION` query whose final `RETURN` already has a `LIMIT` keeps it.
 - `UNION` queries are wrapped as `CALL { … } RETURN * LIMIT <n>`, even when a branch has its
   own `LIMIT`, so the limit applies to the combined result. A leading `CYPHER` parameter

@@ -88,7 +88,7 @@ test.describe("Connection Manager Tests", () => {
 
   test(`@admin Verify connections dropdown is visible on graph page`, async () => {
     const connManager = await browser.createNewPage(ConnectionManagerComponent, urls.graphUrl);
-    expect(await connManager.isTriggerVisible()).toBe(true);
+    await expect(connManager.dropdownTrigger).toBeVisible();
   });
 
   test(`@admin Verify connections dropdown shows at least one connection`, async () => {

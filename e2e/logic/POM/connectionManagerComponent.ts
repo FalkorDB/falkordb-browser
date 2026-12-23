@@ -3,7 +3,7 @@ import BasePage from "@/e2e/infra/ui/basePage";
 import { interactWhenVisible } from "@/e2e/infra/utils";
 
 export default class ConnectionManagerComponent extends BasePage {
-    private get dropdownTrigger(): Locator {
+    public get dropdownTrigger(): Locator {
         return this.page.getByTestId("connections-dropdown-trigger");
     }
 
@@ -229,7 +229,4 @@ export default class ConnectionManagerComponent extends BasePage {
         return ConnectionManagerComponent.activeMarkerIn(this.connectionItems).count().then(c => c > 0);
     }
 
-    async isTriggerVisible(): Promise<boolean> {
-        return this.dropdownTrigger.isVisible();
-    }
 }

@@ -13,6 +13,8 @@ import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
+import { getNodeExpansionWarning, limitNodeExpansionResult } from "@/lib/graphExpansion";
+import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
 import use3DWarning from "./use3DWarning";
 import { Graph } from "../api/graph/model";
 import { BrowserSettingsContext, IndicatorContext, ConnectionContext, ForceGraphContext, GraphTabsContext } from "./provider";
@@ -73,7 +75,7 @@ export default function ForceGraph({
 }: Props) {
 
     const { setIndicator } = useContext(IndicatorContext);
-    const { settings: { userExperienceSettings: { captionKeysSettings: { captionsKeys, showPropertyKeyPrefix } } } } = useContext(BrowserSettingsContext);
+    const { settings: { querySettings: { expansionLimitSettings: { expansionLimit } }, userExperienceSettings: { captionKeysSettings: { captionsKeys, showPropertyKeyPrefix } } } } = useContext(BrowserSettingsContext);
     const { isReadOnly } = useContext(ConnectionContext);
     const { activeTabId } = useContext(GraphTabsContext);
     const { layout: ctxLayout, direction: ctxDirection, dimension: ctxDimension, setDimension: setCtxDimension, animation: ctxAnimation, pinned: ctxPinned } = useContext(ForceGraphContext);
@@ -239,7 +241,7 @@ export default function ForceGraph({
             && ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() });
         if (!isCurrentOwner()) return false;
 
-        const result = await securedFetch(getNodeUrl(graph.Id, node.id, isReadOnly), {
+        const result = await securedFetch(getNodeUrl(graph.Id, node.id, isReadOnly, expansionLimit), {
             method: 'GET',
             headers: {
                 'Content-Type': 'application/json'
@@ -251,7 +253,11 @@ export default function ForceGraph({
             const json = await result.json();
             if (!isCurrentOwner()) return false;
 
-            const elements = await graph.extend(json.result, true, true);
+            const { result: expansionResult, truncated } = limitNodeExpansionResult(json.result, expansionLimit);
+            const completeness: NodeExpansionCompleteness = truncated
+                ? "truncated"
+                : json.completeness ?? "unknown";
+            const elements = await graph.extend(expansionResult, true, true);
             if (!isCurrentOwner()) return true;
 
             if (elements.length === 0) {
@@ -271,11 +277,14 @@ export default function ForceGraph({
                 };
 
                 await setCanvasGraphData(canvas, newData, isCurrentOwner);
+                if (!isCurrentOwner()) return true;
             }
+            const warning = getNodeExpansionWarning(completeness, expansionLimit);
+            if (warning) toast(warning);
             return true;
         }
         return false;
-    }, [canvasRef, canvasLoaded, graph, data, activeTabId, isReadOnly, toast, setIndicator]);
+    }, [canvasRef, canvasLoaded, graph, data, activeTabId, isReadOnly, expansionLimit, toast, setIndicator]);
 
     const deleteNeighbors = useCallback(async (nodes: Node[]) => {
         if (nodes.length === 0) return;

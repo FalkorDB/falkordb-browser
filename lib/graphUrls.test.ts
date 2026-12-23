@@ -38,6 +38,12 @@ describe("graph API URLs (#2207)", () => {
     assert.equal(getNodeUrl("g/1", 3, true), "/api/graph/g%2F1/3?readOnly=true");
   });
 
+  it("sends the configured expansion limit without changing read-only mode", () => {
+    assert.equal(getNodeUrl("hub", 42, false, 2), "/api/graph/hub/42?expansionLimit=2");
+    assert.equal(getNodeUrl("hub", 42, true, 2), "/api/graph/hub/42?readOnly=true&expansionLimit=2");
+    assert.equal(getNodeUrl("hub", 42, false, 0), "/api/graph/hub/42?expansionLimit=0");
+  });
+
   it("encodes string node IDs without allowing them to change the read-only flag", () => {
     const url = new URL(getNodeUrl("g", "a/b?readOnly=false", true), "http://localhost/");
     assert.equal(url.pathname.split("/").length, 5);

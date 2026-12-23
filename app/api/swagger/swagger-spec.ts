@@ -1496,6 +1496,17 @@ const swaggerSpec = {
               type: "string"
             },
             description: "Element ID"
+          },
+          {
+            in: "query",
+            name: "expansionLimit",
+            required: false,
+            schema: {
+              type: "integer",
+              minimum: 0,
+              default: 300
+            },
+            description: "Maximum neighbor rows added during node expansion. Defaults to 300; zero disables the browser-added limit. The database RESULTSET_SIZE may still cap results."
           }
         ],
         responses: {
@@ -1508,6 +1519,11 @@ const swaggerSpec = {
                   properties: {
                     result: {
                       description: "Query result with node neighbors and relationships"
+                    },
+                    completeness: {
+                      type: "string",
+                      enum: ["complete", "truncated", "possibly-truncated", "unknown"],
+                      description: "Whether the returned expansion is known complete under matching RESULTSET_SIZE readings (including -1 for unlimited), confirmed truncated, may have hit the server cap, or could not be verified (including missing GRAPH.CONFIG permission or an unidentified query node in a cluster). Unknown completeness does not rule out truncation."
                     }
                   }
                 }
