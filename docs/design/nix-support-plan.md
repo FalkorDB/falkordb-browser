@@ -86,7 +86,9 @@ writable defaults, following `docker-entrypoint.sh`:
 - State directory `FALKORDB_BROWSER_STATE_DIR`, else `$XDG_STATE_HOME/falkordb-browser`, else
   `~/.local/state/falkordb-browser`, created `0700` and made absolute (node runs from the
   store, so a relative path would break). `API_TOKEN_STORAGE_PATH` defaults to
-  `$STATE/api_tokens.json`, `CSV_LOCAL_TEMP_DIR` to `$STATE/import`.
+  `$STATE/api_tokens.json`, `CSV_LOCAL_TEMP_DIR` to `$STATE/import`. The wrapper uses
+  umask `077` only for its own setup; node gets the caller's umask back, so CSVs in a shared
+  `IMPORT_FOLDER` stay readable by FalkorDB (the token store sets `0700`/`0600` itself).
 - `NODE_ENV=production`, `NEXT_TELEMETRY_DISABLED=1`, `AUTH_TRUST_HOST=true`, `PORT=3000`.
   The bind address is `FALKORDB_BROWSER_HOST`, default `127.0.0.1`, and is written to
   `HOSTNAME` unconditionally: shells often export `HOSTNAME` as the machine name.
@@ -158,7 +160,7 @@ while.
   placeholder rejected for both names before the server starts, default and overridden
   state directory, a relative or symlinked state directory giving the right absolute
   paths, eight concurrent first starts agreeing on one set of secrets, node not inheriting
-  the lock, bind address and port, an exported `HOSTNAME` being ignored, a read-only state
+  the lock and getting the caller's umask, bind address and port, an exported `HOSTNAME` being ignored, a read-only state
   directory, and the three placeholder lists matching. Checked to fail when the wrapper is
   broken.
 - `nix/smoke.sh` in `nix.yml`; checked to fail clearly with no server and with no database.

@@ -16,6 +16,9 @@ node=@node@
 well_known_secrets="SECRET secret changeme CHANGE_ME_IN_PRODUCTION your-secret-here your-secure-secret-here test-secret-for-ci"
 
 state_dir=${FALKORDB_BROWSER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/falkordb-browser}
+# 077 for the state directory and secrets only: node gets the caller's umask back, so CSVs
+# in a shared IMPORT_FOLDER stay readable by FalkorDB (the token store sets its own modes).
+caller_umask=$(umask)
 umask 077
 mkdir -p "$state_dir"
 if [ ! -w "$state_dir" ]; then
@@ -87,4 +90,5 @@ export HOSTNAME="${FALKORDB_BROWSER_HOST:-127.0.0.1}"
 export API_TOKEN_STORAGE_PATH="${API_TOKEN_STORAGE_PATH:-$state_dir/api_tokens.json}"
 export CSV_LOCAL_TEMP_DIR="${CSV_LOCAL_TEMP_DIR:-$state_dir/import}"
 
+umask "$caller_umask"
 exec "$node" "$app/server.js" "$@"

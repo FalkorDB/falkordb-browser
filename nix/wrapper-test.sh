@@ -34,6 +34,7 @@ for v in AUTH_SECRET NEXTAUTH_SECRET ENCRYPTION_KEY HOSTNAME PORT NODE_ENV AUTH_
   printf '%s=%s\n' "\$v" "\${!v-<unset>}"
 done
 if [ -e /dev/fd/9 ]; then echo LOCK_FD=open; fi
+echo "UMASK=\$(umask)"
 EOF
 chmod +x "$tmp/node"
 sed -e "s|@app@|$tmp/app|" -e "s|@node@|$tmp/node|" -e "s|@coreutils@|${coreutils_bin%/bin}|" \
@@ -64,6 +65,8 @@ hex64 "$key" || fail "a missing ENCRYPTION_KEY is not generated: '$key'"
 [ "$(value_of API_TOKEN_STORAGE_PATH "$out")" = "$state/api_tokens.json" ] || fail "token storage is not in the state directory"
 [ "$(value_of CSV_LOCAL_TEMP_DIR "$out")" = "$state/import" ] || fail "CSV temp files are not in the state directory"
 [ -z "$(value_of LOCK_FD "$out")" ] || fail "node inherits the secrets lock"
+out=$(umask 022 && run FALKORDB_BROWSER_STATE_DIR="$state")
+[ "$(value_of UMASK "$out")" = 0022 ] || fail "node does not get the caller's umask (shared CSV imports)"
 
 out=$(run FALKORDB_BROWSER_STATE_DIR="$state")
 [ "$(value_of AUTH_SECRET "$out")" = "$auth" ] || fail "a generated AUTH_SECRET is not reused on the next start"
