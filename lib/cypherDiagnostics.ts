@@ -47,6 +47,55 @@ export function offsetToPosition(text: string, index: number): { lineNumber: num
   return { lineNumber: line, column: index - lastNewline };
 }
 
+function positionToOffset(text: string, line: number, column: number): number {
+  const lines = text.split("\n");
+  const lineIndex = Math.min(Math.max(line - 1, 0), lines.length - 1);
+  let offset = 0;
+  for (let i = 0; i < lineIndex; i += 1) offset += lines[i].length + 1;
+  return offset + Math.min(Math.max(column - 1, 0), lines[lineIndex].length);
+}
+
+function mapExecutedOffsetToSource(query: string, executedQuery: string, executedOffset: number): number | undefined {
+  let sourceStart = executedQuery.indexOf(query);
+  if (sourceStart < 0) {
+    let minLength = 0;
+    let maxLength = query.length;
+    while (minLength < maxLength) {
+      const length = Math.ceil((minLength + maxLength) / 2);
+      const candidateStart = executedQuery.indexOf(query.slice(0, length));
+      if (candidateStart >= 0) {
+        minLength = length;
+        sourceStart = candidateStart;
+      } else {
+        maxLength = length - 1;
+      }
+    }
+  }
+  if (sourceStart < 0 || executedOffset < sourceStart) return undefined;
+
+  let sourceOffset = 0;
+  for (let executedIndex = sourceStart; executedIndex < executedQuery.length; executedIndex += 1) {
+    if (executedIndex >= executedOffset) return sourceOffset;
+    if (query[sourceOffset] === executedQuery[executedIndex]) sourceOffset += 1;
+    if (sourceOffset === query.length) {
+      return executedIndex + 1 === executedOffset ? sourceOffset : undefined;
+    }
+  }
+  return undefined;
+}
+
+function mapExecutedSyntaxToSource(
+  query: string,
+  executedQuery: string,
+  syntax: SyntaxErrorInfo
+): SyntaxErrorInfo | null {
+  const executedOffset = positionToOffset(executedQuery, syntax.line, syntax.column);
+  const sourceOffset = mapExecutedOffsetToSource(query, executedQuery, executedOffset);
+  if (sourceOffset === undefined) return null;
+  const position = offsetToPosition(query, sourceOffset);
+  return { ...syntax, context: query, contextOffset: sourceOffset, line: position.lineNumber, column: position.column };
+}
+
 function collectMatches(masked: string, re: RegExp, tokenLength: number, accept: (index: number) => boolean, useLastOccurrence = false): LocatedToken | undefined {
   const positions: { start: number; end: number }[] = [];
   let match = re.exec(masked);
@@ -78,11 +127,15 @@ export function locateFunctionToken(query: string, token: string): LocatedToken 
  *  scope the last occurrence may refer to a valid inner-scope binding rather than the
  *  actual out-of-scope reference. Full scope analysis would require building an AST. */
 export function locateVariableToken(query: string, token: string, useLastOccurrence = false): LocatedToken | undefined {
-  const masked = maskCommentsAndStrings(query);
+  // Backtick identifiers stay visible, so a quoted variable such as `my var` is found.
+  const visible = maskCommentsAndStrings(query, true);
+  const outsideIdentifiers = maskCommentsAndStrings(query);
   const re = new RegExp(`\\b${escapeRegExp(token)}\\b`, "g");
-  return collectMatches(masked, re, token.length, index => {
-    const before = index > 0 ? masked[index - 1] : "";
-    return before !== "." && before !== ":";
+  return collectMatches(visible, re, token.length, index => {
+    const before = index > 0 ? visible[index - 1] : "";
+    if (before === "." || before === ":") return false;
+    // Inside a backtick identifier only the whole identifier is a reference, not a word in it.
+    return outsideIdentifiers[index] !== " " || (before === "`" && visible[index + token.length] === "`");
   }, useLastOccurrence);
 }
 
@@ -178,10 +231,15 @@ function tokenDiagnostic(
 
 /** Builds editor diagnostics for a failed query. Returns the source query alongside the
  *  diagnostics so the editor can ignore stale results (query edited since it ran). */
-export function computeEditorDiagnostics(query: string, errorMessage: string): DiagnosticsResult {
+export function computeEditorDiagnostics(query: string, errorMessage: string, executedQuery = query): DiagnosticsResult {
   const diagnostics: EditorDiagnostic[] = [];
 
-  const syntax = parseSyntaxError(errorMessage);
+  let syntax = parseSyntaxError(errorMessage, executedQuery, { exactContext: false });
+  if (executedQuery !== query) {
+    syntax = syntax
+      ? mapExecutedSyntaxToSource(query, executedQuery, syntax)
+      : parseSyntaxError(errorMessage, query, { exactContext: false });
+  }
   if (syntax) {
     // If a function-arg typo is the likely root cause, highlight that token instead
     // of the confusing parser-reported position (e.g. id(nod) → squiggle on 'nod').

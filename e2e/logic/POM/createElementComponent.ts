@@ -33,6 +33,10 @@ export default class CreateElementPanel extends GraphPage {
     return this.page.getByTestId("CreateElementPanelAddLabel");
   }
 
+  public get labelInput(): Locator {
+    return this.page.getByTestId("addLabelInput");
+  }
+
   public label(name: string): Locator {
     return this.page.getByTestId(`CreateElementPanelLabel${name}`);
   }
@@ -57,6 +61,22 @@ export default class CreateElementPanel extends GraphPage {
 
   public attributeValue(key: string): Locator {
     return this.page.getByTestId(`CreateElementPanelAttributeValue${key}`);
+  }
+
+  public attributeValueToggle(key: string): Locator {
+    return this.attributeValue(key).locator("..").getByRole("button", { name: /^Show (more|less)$/ });
+  }
+
+  async attributeValueHeight(key: string): Promise<number> {
+    return this.attributeValue(key).locator("p").evaluate((value) => value.getBoundingClientRect().height);
+  }
+
+  async clickAttributeValueToggle(key: string): Promise<void> {
+    await this.attributeValueToggle(key).click();
+  }
+
+  async pressAttributeValueToggle(key: string, keyboardKey: "Enter" | "Space"): Promise<void> {
+    await this.attributeValueToggle(key).press(keyboardKey);
   }
 
   public attributeType(key: string): Locator {
@@ -92,11 +112,50 @@ export default class CreateElementPanel extends GraphPage {
     await expect(this.title).toHaveText("Create Node");
   }
 
-  /** Clicks two canvas nodes in order and opens the edge panel; the first is the source. */
-  async openEdgePanel(): Promise<[number, number]> {
+  /** Where node `id` is once the pointer hits the renderer's inner canvas there and resolves to that node's
+   *  tooltip. The projected position can settle before the hit-test canvas catches up, so a click made from a
+   *  position snapshot alone can miss the node. */
+  private async hittableNodePosition(id: number, action: string): Promise<{ screenX: number; screenY: number }> {
+    const caption = await this.page.evaluate((nodeId) => {
+      const canvas = document.querySelector("falkordb-canvas");
+      const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
+      const label = canvas?.getGraph()?.nodeLabel();
+      if (!node || typeof label !== "function") {
+        throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
+      }
+      return String(label(node));
+    }, id);
+
+    const seen: { position?: { screenX: number; screenY: number } } = {};
+    await expect.poll(async () => {
+      const current = (await this.snapshotNodesScreenPositions())
+        .find((node) => node.id === id && node.isVisible);
+      seen.position = current;
+      if (!current) return null;
+      const receivesPointer = await this.canvasElement.evaluate((canvas, { screenX, screenY }) => {
+        const root = canvas.getRootNode();
+        if (!(root instanceof ShadowRoot)) {
+          throw new Error("Expected the 2D graph canvas to be inside a shadow root");
+        }
+        return document.elementFromPoint(screenX, screenY) === root.host
+          && root.elementFromPoint(screenX, screenY) === canvas;
+      }, current);
+      if (!receivesPointer) return null;
+
+      await this.page.mouse.move(current.screenX, current.screenY);
+      return (await this.nodeCanvasToolTip.filter({ visible: true }).allTextContents())[0] ?? "";
+    }, { message: `the pointer must hit the inner canvas and resolve to node ${id} before ${action}` }).toBe(caption);
+
+    if (!seen.position) throw new Error(`Node ${id} is no longer visible`);
+    return seen.position;
+  }
+
+  /** Selects two canvas nodes in order; the first is the source for a new edge. */
+  async selectTwoNodes(): Promise<[number, number]> {
     const [first, second] = await this.snapshotNodesScreenPositions();
     expect(first?.isVisible && second?.isVisible, "both endpoints must be visible").toBe(true);
-    await this.elementClick(first.screenX, first.screenY);
+    const firstNow = await this.hittableNodePosition(first.id, "the first click");
+    await this.elementClick(firstNow.screenX, firstNow.screenY);
     await expect.poll(() => this.getDataPanelNodeId()).toBe(first.id);
 
     // Selection can pan and resize the canvas even after the force engine stops.
@@ -112,44 +171,19 @@ export default class CreateElementPanel extends GraphPage {
       return samples.stable;
     }, { intervals: [100], message: `node ${second.id} must settle on screen after selecting node ${first.id}` })
       .toBe(2);
-    const caption = await this.page.evaluate((id) => {
-      const canvas = document.querySelector("falkordb-canvas");
-      const node = canvas?.getGraphData().nodes.find((entry) => entry.id === id);
-      const label = canvas?.getGraph()?.nodeLabel();
-      if (!node || typeof label !== "function") {
-        throw new Error(`Cannot read the canvas tooltip for node ${id}`);
-      }
-      return String(label(node));
-    }, second.id);
-
-    // The projected position can settle before the renderer's hit-test canvas catches up.
-    await expect.poll(async () => {
-      const current = (await this.snapshotNodesScreenPositions())
-        .find((node) => node.id === second.id && node.isVisible);
-      samples.last = current;
-      if (!current) return null;
-      const receivesPointer = await this.canvasElement.evaluate((canvas, { screenX, screenY }) => {
-        const root = canvas.getRootNode();
-        if (!(root instanceof ShadowRoot)) {
-          throw new Error("Expected the 2D graph canvas to be inside a shadow root");
-        }
-        return document.elementFromPoint(screenX, screenY) === root.host
-          && root.elementFromPoint(screenX, screenY) === canvas;
-      }, current);
-      if (!receivesPointer) return null;
-
-      await this.page.mouse.move(current.screenX, current.screenY);
-      return (await this.nodeCanvasToolTip.filter({ visible: true }).allTextContents())[0] ?? "";
-    }, { message: `the pointer must hit the inner canvas and resolve to node ${second.id} before Shift-click` }).toBe(caption);
-
-    const secondNow = samples.last;
-    if (!secondNow) throw new Error(`Node ${second.id} is no longer visible`);
+    const secondNow = await this.hittableNodePosition(second.id, "Shift-click");
 
     await this.elementClick(secondNow.screenX, secondNow.screenY, true);
     await expect.poll(() => this.getSelectionCount()).toBe(2);
+    return [first.id, second.id];
+  }
+
+  /** Clicks two canvas nodes in order and opens the edge panel; the first is the source. */
+  async openEdgePanel(): Promise<[number, number]> {
+    const nodes = await this.selectTwoNodes();
     await this.clickElementCanvasAddEdge();
     await expect(this.title).toHaveText("Create Edge");
-    return [first.id, second.id];
+    return nodes;
   }
 
   async closePanel(): Promise<void> {
@@ -209,14 +243,17 @@ export default class CreateElementPanel extends GraphPage {
   }
 
   // LABELS
-  async addLabel(name: string): Promise<void> {
+  async openAddLabel(): Promise<void> {
     await interactWhenVisible(
       this.addLabelTrigger,
       (el) => el.click(),
       "Create Element Add Label"
     );
+  }
+
+  async submitLabel(name: string): Promise<void> {
     await interactWhenVisible(
-      this.page.getByTestId("addLabelInput"),
+      this.labelInput,
       (el) => el.fill(name),
       "Add Label Input"
     );
@@ -225,6 +262,11 @@ export default class CreateElementPanel extends GraphPage {
       (el) => el.click(),
       "Add Label Confirm"
     );
+  }
+
+  async addLabel(name: string): Promise<void> {
+    await this.openAddLabel();
+    await this.submitLabel(name);
     await expect(this.label(name)).toBeVisible();
   }
 

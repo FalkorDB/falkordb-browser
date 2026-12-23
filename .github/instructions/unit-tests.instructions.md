@@ -1,5 +1,5 @@
 ---
-applyTo: "{app,lib}/**/*.test.ts,.github/scripts/**/*.test.mjs"
+applyTo: "{app,lib,components}/**/*.test.ts,.github/scripts/**/*.test.mjs"
 ---
 
 # Unit tests

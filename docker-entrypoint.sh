@@ -17,7 +17,8 @@ if [ -z "$AUTH_SECRET" ] && [ -z "$NEXTAUTH_SECRET" ]; then
   echo "INFO: No AUTH_SECRET provided, generated a random one for this container session."
   echo "WARNING: Every session is invalidated if the container is recreated without persisting the secret."
 else
-  # Keep in step with `falkordb-browser.wellKnownSecrets` in the Helm chart.
+  # Keep in step with `falkordb-browser.wellKnownSecrets` in the Helm chart and with
+  # nix/wrapper.sh (nix/wrapper-test.sh fails when the three lists differ).
   for weak in SECRET secret changeme CHANGE_ME_IN_PRODUCTION your-secret-here your-secure-secret-here test-secret-for-ci; do
     if [ "$AUTH_SECRET" = "$weak" ] || [ "$NEXTAUTH_SECRET" = "$weak" ]; then
       echo "ERROR: The auth secret is a well-known placeholder value. Anyone who knows it can forge a session cookie."

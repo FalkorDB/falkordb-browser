@@ -2,6 +2,12 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Graph information and completion
+
+The Graph Info panel lists the selected graph's property keys. The main and
+query-history editors use those keys for property completion and retrieve
+available procedures from the connected server.
+
 ## Automatic query limiting
 
 When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query
@@ -35,7 +41,8 @@ The full server message is always shown — recognized errors display it directl
 toast shows a friendlier summary instead, you can expand **"See more"** to read the raw text and
 use **"Copy"** for one-click copy into a bug report. Where helpful, a hint includes a
 **"Learn more →"** link to the matching FalkorDB docs page, and the query-timeout hint deep-links
-straight to the **timeout field in Settings**. Hints are currently English-only; localization is a
+straight to the **timeout field in Settings**. Recognized syntax errors show their specific hint
+and link alongside the highlighted error position. Hints are currently English-only; localization is a
 deliberate follow-up (it pairs with introducing stable structured error codes).
 The logic lives in `lib/cypherSuggestions.ts`, `lib/cypherDiagnostics.ts`, and `lib/aiFix.ts`,
 with the static hint catalog (and its optional docs/deep-links) in `lib/cypherErrors.ts` and the
@@ -49,6 +56,11 @@ uploading the file is what would fix it, an **"Upload CSV"** button that opens t
 with the storage and URI handled for you. Whether `file://` can resolve depends on the
 deployment and nothing the browser can see settles it, so it is assumed to work unless you
 set `LOAD_CSV_FILE_URI=false`.
+
+## Cypher file uploads
+
+Cypher batch files can be up to 5 MiB. Larger files are rejected instead of being
+silently truncated; split an oversized batch into smaller files before uploading.
 
 ## AI query optimization and drafts
 
@@ -135,9 +147,25 @@ the 60-second fallback.
   Web Locks protect active tabs; without them, other tabs' records must be inactive
   for 24 hours. Failed cleanup retains ownership for retry without extending that
   inactivity window. Clearing browser storage removes ownership evidence.
+- The sample graphs also expire on the server (30 minutes), and the open tutorial
+  renews them every five minutes. Samples left behind by a closed tab, including
+  from a browser profile with no ownership record, therefore remove themselves.
+- The server sets the expiry (the `ttl` option when a demo graph is created, and
+  `POST /api/graph/{graph}/expire` to renew it) and only for tutorial sample
+  names. It only sets an expiry on a graph that request creates, and only renews
+  one that is still running, so an existing graph with a demo-looking name is
+  never made to expire. A sample whose expiry has already run out and that is
+  then recreated by a stray query is an ordinary graph and does not expire again;
+  the ownership records above still clean it up.
+- If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs and
+  cleanup falls back to the ownership records above. A sample that still has its
+  expiry cannot be renamed to a normal graph name (the rename would keep the
+  expiry); duplicate it to keep a copy. An expiring non-graph key with a tutorial
+  name is rejected by graph rename and expiry renewal.
 - Unconfirmed creations are retained for manual verification, with a notice at
-  most once per connection per browser session. They are never automatically
-  deleted, even after a timeout or reload.
+  most once per connection per browser session. The app never deletes them
+  automatically, even after a timeout or reload; only their server-side expiry
+  (above) removes them once nothing renews it.
 - Graph selection and saved-tab loads wait for recovery. Setup and Replay waits
   are bounded; a late creation remains tracked. Switching connections or closing
   on mobile cannot publish an old tutorial into a newer one; switching while the
@@ -151,9 +179,23 @@ the 60-second fallback.
 Successful database configuration edits offer **Undo**, which restores the immediately
 preceding value, including zero. Load-time configuration values remain read-only.
 
+## Browser settings
+
+**Store latest interactions** accepts whole numbers from 5 to 10; a stored value outside
+that range, for example from an older version, loads as 5. If the value you enter is
+invalid, saving shows an error and nothing is saved, and choosing **Leave & Save** when
+leaving with Escape or switching settings tabs keeps you on Browser settings with your
+unsaved changes intact.
+
 ## Personal access tokens
 
 Custom expiration dates use the selected local calendar day, ending at
 23:59:59.999 in the browser's timezone, including daylight-saving transitions.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
+
+## Support widget
+
+On desktop, the floating support widget does not cover controls: token revocation
+controls leave room for it, and the chat panel sits above it so its send button stays
+reachable.

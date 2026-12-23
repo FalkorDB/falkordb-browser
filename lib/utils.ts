@@ -14,6 +14,11 @@ import { getCypherErrorHint, SYNTAX_ERROR_HINT, parseSyntaxError, enrichSyntaxMe
 import { suggestForError, findFuncArgTypo } from "./cypherSuggestions.ts";
 import { quoteCypherIdentifier } from "./cypher.ts";
 import { getActiveConnectionIdGlobal } from "./active-connection.ts";
+import {
+  consumePasswordChangeLogoutTarget,
+  getPasswordChangeLogoutTarget,
+  getPasswordChangeSignOutTarget,
+} from "./password-change-notice.ts";
 import type { QueryStatistics } from "falkordb";
 import type { PropertyValue } from "./graphValues.ts";
 
@@ -383,7 +388,7 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
@@ -454,7 +459,7 @@ export async function getSSEGraphResult(
           return new Error(message);
         }
 
-        const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query } : undefined);
+        const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query, executedQuery: query ?? undefined } : undefined);
         toast({ title: friendly.title, description: friendly.description, variant: "destructive", rawMessage: friendly.rawMessage, hint: friendly.hint, hintLink: friendly.hintLink, hintAction: friendly.hintAction, query: options?.query });
         if (status === 401 || status >= 500) setIndicator("offline");
         return new Error(message);
@@ -463,7 +468,7 @@ export async function getSSEGraphResult(
       fetch(requestUrl.toString(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, timeout: timeout ?? 0 }),
+        body: JSON.stringify({ query, timeout: timeout ?? 0, ...(options.ttl === undefined ? {} : { ttl: options.ttl }) }),
         signal,
         credentials: "same-origin",
       }).then(async (response) => {
@@ -580,7 +585,8 @@ export async function getSSEGraphResult(
         return;
       }
 
-      const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query } : undefined);
+      const executedQuery = options?.query ? new URL(effectiveUrl, "http://localhost").searchParams.get("query") : null;
+      const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query, executedQuery: executedQuery ?? undefined } : undefined);
       toast({ title: friendly.title, description: friendly.description, variant: "destructive", rawMessage: friendly.rawMessage, hint: friendly.hint, hintLink: friendly.hintLink, hintAction: friendly.hintAction, query: options?.query });
 
       if (status === 401 || status >= 500) setIndicator("offline");
@@ -764,7 +770,7 @@ function isAllowlistedUserError(message: string): boolean {
 
 // Maps raw server/Redis/FalkorDB error messages to user-friendly descriptions.
 // Syntax errors are parsed and displayed with the error position highlighted.
-export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { query?: string }): UserFriendlyMessage {
+export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { query?: string; executedQuery?: string }): UserFriendlyMessage {
   const rawMessage = normalizeErrorMessage(raw).trim();
   if (!rawMessage) {
     if (status === 401) return { title: "Error", description: "Your session has expired. Please sign in again." };
@@ -772,7 +778,10 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
     return { title: "Error", description: "An unexpected error occurred. Please try again." };
   }
 
-  const parsed = parseSyntaxError(rawMessage);
+  const parsed = ctx?.executedQuery
+    ? parseSyntaxError(rawMessage, ctx.executedQuery, { exactContext: true })
+    : parseSyntaxError(rawMessage, ctx?.query);
+  const catalog = getCypherErrorHint(parsed?.message ?? rawMessage, { query: ctx?.query });
   if (parsed) {
     let { message, context, contextOffset } = parsed;
     // If a function-arg typo is the root cause, point the toast highlight at the typo.
@@ -785,11 +794,10 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
         message = `'${typo}' not defined`;
       }
     }
-    return { title: "Syntax Error", description: formatSyntaxError(message, context, contextOffset), syntaxError: parsed, rawMessage, hint: SYNTAX_ERROR_HINT };
+    return { title: "Syntax Error", description: formatSyntaxError(message, context, contextOffset), syntaxError: parsed, rawMessage, hint: catalog?.hint ?? SYNTAX_ERROR_HINT, hintLink: catalog?.link, hintAction: catalog?.action };
   }
 
   // "Did you mean…?" is more specific than the catalog tip, so it takes precedence.
-  const catalog = getCypherErrorHint(rawMessage);
   const hint = suggestForError(rawMessage, { query: ctx?.query }) ?? catalog?.hint;
   const hintLink = catalog?.link;
 
@@ -838,11 +846,76 @@ export function toUserFriendlyMessage(raw: unknown, status: number, ctx?: { quer
 
 // Guards against concurrent signOut calls when multiple in-flight requests hit an invalidated session.
 let sessionInvalidationInFlight = false;
+let sessionInvalidationDeferralCount = 0;
+let deferredSessionInvalidation = false;
+
+export function deferSessionInvalidationSignOut(): (discardPending?: boolean) => void {
+  sessionInvalidationDeferralCount += 1;
+  let released = false;
+  return (discardPending = false) => {
+    if (released) return;
+    released = true;
+    sessionInvalidationDeferralCount -= 1;
+    if (sessionInvalidationDeferralCount !== 0 || !deferredSessionInvalidation) return;
+
+    deferredSessionInvalidation = false;
+    if (!discardPending) triggerSessionInvalidationSignOut();
+  };
+}
 
 function triggerSessionInvalidationSignOut(): void {
+  if (sessionInvalidationDeferralCount > 0) {
+    deferredSessionInvalidation = true;
+    return;
+  }
   if (sessionInvalidationInFlight) return;
   sessionInvalidationInFlight = true;
-  signOut({ callbackUrl: "/login" }).catch(() => {
+  let callbackUrl = "/login";
+  let passwordChangeLogoutTarget: string | undefined;
+  const browserWindow = typeof window !== "undefined" ? window : undefined;
+  if (browserWindow) {
+    try {
+      passwordChangeLogoutTarget = getPasswordChangeLogoutTarget(
+        browserWindow.sessionStorage,
+        browserWindow.location.origin,
+      );
+      callbackUrl = passwordChangeLogoutTarget ?? callbackUrl;
+    } catch (error) {
+      console.error("Failed to read the password reauthentication redirect:", error);
+      passwordChangeLogoutTarget = getPasswordChangeLogoutTarget(undefined, browserWindow.location.origin);
+      callbackUrl = passwordChangeLogoutTarget ?? callbackUrl;
+    }
+  }
+
+  if (!browserWindow || !passwordChangeLogoutTarget) {
+    signOut({ callbackUrl }).catch(error => {
+      console.error("Failed to sign out after session invalidation:", error);
+      sessionInvalidationInFlight = false;
+    });
+    return;
+  }
+
+  signOut({ redirect: false, redirectTo: callbackUrl }).then(response => {
+    const signOutTarget = getPasswordChangeSignOutTarget(
+      response?.url,
+      passwordChangeLogoutTarget,
+      browserWindow.location.href,
+    );
+    if (!signOutTarget) {
+      console.error("Session invalidation sign-out did not confirm the password-change redirect");
+      sessionInvalidationInFlight = false;
+      return;
+    }
+
+    try {
+      consumePasswordChangeLogoutTarget(browserWindow.sessionStorage, browserWindow.location.origin);
+    } catch (error) {
+      console.error("Failed to clear the password reauthentication redirect:", error);
+      consumePasswordChangeLogoutTarget(undefined, browserWindow.location.origin);
+    }
+    browserWindow.location.assign(signOutTarget);
+  }).catch(error => {
+    console.error("Failed to complete password reauthentication sign-out:", error);
     sessionInvalidationInFlight = false;
   });
 }
@@ -1091,6 +1164,30 @@ export const between = (hash: number, from: number, to: number) => {
 
 export const getDefaultQuery = (q?: string) =>
   q || "MATCH (n) OPTIONAL MATCH (n)-[e]-(m) RETURN * LIMIT 100";
+
+// GET is the always read-only transport: GRAPH.QUERY on a graph deleted meanwhile would recreate it.
+export const getPropertyKeys = async (
+  name: string,
+  toast: ToastFn,
+  setIndicator: (indicator: "online" | "offline") => void,
+  options?: { signal?: AbortSignal; connectionId?: string | null },
+): Promise<string[]> => {
+  if (!name) return [];
+
+  const q = "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS info";
+  const result = await getSSEGraphResult(
+    `/api/graph/${prepareArg(name)}?query=${encodeURIComponent(q)}`,
+    toast,
+    setIndicator,
+    options,
+  ) as { data?: unknown };
+
+  if (!Array.isArray(result?.data)) return [];
+
+  return result.data
+    .map((entry: { info?: unknown } | null) => entry?.info)
+    .filter((value): value is string => typeof value === "string");
+};
 
 export const getMetaStats = async (
   name: string,

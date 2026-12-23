@@ -1,0 +1,70 @@
+name: Nix flake update
+
+# Dependabot does not maintain flake.lock, so this does: weekly, it moves nixpkgs (Node 24
+# patch releases and the build tools) forward, checks that the package still builds and its
+# wrapper tests pass, and opens or updates a PR against staging, where nix.yml smoke-tests it.
+# npm dependencies need nothing here: the build reads package-lock.json directly.
+# See docs/design/nix-support-plan.md.
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: staging
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ github.token }}
+
+      - name: Update flake.lock
+        id: update
+        run: |
+          old=$(nix eval --raw --inputs-from . nixpkgs#nodejs_24.version)
+          nix flake update
+          new=$(nix eval --raw --inputs-from . nixpkgs#nodejs_24.version)
+          rev=$(nix flake metadata --json | jq -r '.locks.nodes.nixpkgs.locked.rev')
+          {
+            echo "node=Node.js $old → $new"
+            echo "rev=$rev"
+          } >> "$GITHUB_OUTPUT"
+
+      # A pin that breaks the build fails this run instead of opening a broken PR.
+      - name: Build and test with the new pin
+        run: nix build -L .#falkordb-browser .#checks.x86_64-linux.wrapper --no-link
+
+      - name: Open or update the PR
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          # PRs opened with GITHUB_TOKEN don't trigger CI. The same PAT or GitHub App token
+          # as the daily security scan's fix PR lets this PR run the usual checks.
+          token: ${{ secrets.SECURITY_FIX_TOKEN || github.token }}
+          base: staging
+          branch: nix/flake-update
+          delete-branch: true
+          add-paths: flake.lock
+          commit-message: "chore(nix): update flake.lock"
+          title: "chore(nix): update flake.lock"
+          labels: dependencies
+          body: |
+            Weekly [update](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) of the Nix inputs.
+
+            - nixpkgs → [`${{ steps.update.outputs.rev }}`](https://github.com/NixOS/nixpkgs/commit/${{ steps.update.outputs.rev }})
+            - ${{ steps.update.outputs.node }}
+
+            The package already built and its wrapper tests passed with this pin; the **Nix** check smoke-tests it against FalkorDB.

@@ -4,6 +4,8 @@ import ConnectionManagerComponent from "../logic/POM/connectionManagerComponent"
 import urls from "../config/urls.json";
 import LoginPage from "../logic/POM/loginPage";
 import GraphPage from "../logic/POM/graphPage";
+import SettingsUsersPage from "../logic/POM/settingsUsersPage";
+import { PASSWORD_CHANGE_LOGOUT_TARGET_KEY, PASSWORD_CHANGE_NOTICE_KEY } from "../../lib/password-change-notice.ts";
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString, initializeLocalStorage } from "../infra/utils";
 import { user, userRoles } from "../config/user.json";
@@ -125,14 +127,17 @@ test.describe("Connection Manager Tests: own session", () => {
     manager = new ConnectionManagerComponent(page);
     // After login the provider pins the restored connection into the session; let it finish first.
     const initialSync = manager.waitForSessionUpdate();
-    await new LoginPage(page).clickOnConnect();
+    await new LoginPage(page).clickConnect();
+    const graphUrl = new URL(urls.graphUrl);
+    await page.waitForURL(url => url.origin === graphUrl.origin && url.pathname === graphUrl.pathname);
     await initialSync;
   });
 
   test.afterEach(async ({ page }) => {
-    // Reload first: a menu, dialog or toast left open would block the header logout.
-    await manager.refreshPage();
-    await new LoginPage(page).Logout();
+    // Keep the exercised document alive until coverage is saved on page close.
+    const signOut = await manager.signOutSession();
+    expect(signOut.ok()).toBe(true);
+    await page.close();
   });
 
   test(`@admin Verify cancelling last-connection logout preserves the session`, async ({ page }) => {
@@ -152,6 +157,58 @@ test.describe("Connection Manager Tests: own session", () => {
     const session = await manager.getSession();
     expect(session.ok()).toBe(true);
     expect(await session.json()).toMatchObject({ user: { role: "Admin" } });
+  });
+
+  test(`@admin Confirming last-connection logout ends the session`, async ({ page }) => {
+    await manager.openDropdown();
+    await manager.requestRemoval(ADMIN_USERNAME);
+    await expect(manager.logoutDialog).toContainText("only connection");
+    const signOut = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/auth/signout" && response.request().method() === "POST");
+    await manager.confirmRemoval();
+    expect((await signOut).ok()).toBe(true);
+    const loginUrl = new URL(urls.loginUrl);
+    await page.waitForURL(url => url.origin === loginUrl.origin && url.pathname === loginUrl.pathname);
+    const session = await manager.getSession();
+    expect(session.ok()).toBe(true);
+    expect(await session.json()).toBeNull();
+    const info = await page.request.get(new URL("/api/info", urls.loginUrl).href);
+    expect(info.status()).toBe(401);
+  });
+
+  test(`@admin A rejected automatic switch keeps the new connection and reports the failure`, async ({ page }) => {
+    await manager.openDropdown();
+    const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
+    expect(primaryId).toBeTruthy();
+    await manager.closeDropdown();
+    const currentSession = await manager.getSession();
+    expect(currentSession.ok()).toBe(true);
+    const unchangedSession = await currentSession.json();
+    expect(unchangedSession).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+    const { user: { host, port } }: { user: { host: string; port: number } } = unchangedSession;
+    let updates = 0;
+    await page.route("**/api/auth/session", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      updates += 1;
+      await route.fulfill({ json: unchangedSession });
+    });
+    const added = manager.waitForAddConnectionResponse();
+    await manager.submitAdditionalConnection(READ_WRITE_USERNAME, user.password, { host, port });
+    expect((await added).ok()).toBe(true);
+    await expect(manager.errorToast("Connection added but switch failed")).toBeVisible();
+    await expect(manager.addDialog).toBeVisible();
+    await manager.closeAddDialog();
+    await manager.openDropdown();
+    await expect(manager.connectionItems).toHaveCount(2);
+    await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+    await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
+    const session = await manager.getSession();
+    expect(session.ok()).toBe(true);
+    expect(await session.json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+    expect(updates).toBe(1);
   });
 
   test(`@admin Verify a rejected additional connection keeps the form editable for retry`, async ({ page }) => {
@@ -231,10 +288,132 @@ test.describe("Connection Manager Tests: own session", () => {
     expect(cleanup.map((result) => (result.status === "fulfilled" ? result.value : result.reason))).toEqual(cleanup.map(() => 200));
   });
 
+  test(`@admin Verify a self-password change answered after a connection switch keeps the new connection signed in`, async ({ page }) => {
+    const username = getRandomString("selfPassword");
+    const usersPage = new SettingsUsersPage(page);
+    const patchConnectionIds: (string | undefined)[] = [];
+    let signOutRequests = 0;
+    let markPatchReceived!: () => void;
+    const patchReceived = new Promise<void>((resolve) => { markPatchReceived = resolve; });
+    let releasePatch!: () => void;
+    const patchReleased = new Promise<void>((resolve) => { releasePatch = resolve; });
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/auth/signout") signOutRequests += 1;
+    });
+    await page.route(/\/api\/user(?:\/.*)?$/, async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") {
+        await route.fulfill({ json: { result: [{ username, role: "Admin", keys: ["*"] }] } });
+      } else if (request.method() === "PATCH") {
+        patchConnectionIds.push(request.headers()["x-connection-id"]);
+        markPatchReceived();
+        await patchReleased;
+        await route.fulfill({ json: {
+          message: "User role updated",
+          requiresReauthentication: true,
+          aclSaveStatus: "saved",
+          reauthenticationConnection: { host: "localhost", port: SECONDARY_SERVER.port, username, tls: false },
+        } });
+      } else {
+        await route.fallback();
+      }
+    });
+
+    await manager.submitAdditionalConnection(ADMIN_USERNAME, "", SECONDARY_SERVER);
+    await expect(manager.addDialog).toBeHidden();
+    await manager.openDropdown();
+    const primaryId = await manager.getConnectionIdOnPort(PRIMARY_PORT);
+    const secondaryId = await manager.getConnectionIdOnPort(SECONDARY_SERVER.port);
+    expect(primaryId).toBeTruthy();
+    expect(secondaryId).toBeTruthy();
+    await expect(manager.activeMarkerOnPort(SECONDARY_SERVER.port)).toHaveCount(1);
+    await manager.closeDropdown();
+
+    await page.goto(urls.settingsUrl);
+    await usersPage.navigateToUserTab();
+    await usersPage.clickUserCheckboxBtn(username);
+    await usersPage.clickOnEditUserBtn();
+    await usersPage.fillEditUserForm({ password: "NewPassword1!" });
+    await usersPage.clickOnSubmitEditUser();
+    await patchReceived;
+    expect(patchConnectionIds).toEqual([secondaryId]);
+
+    // Close the drawer and switch while the PATCH on the secondary connection is pending.
+    await usersPage.closeUserForm();
+    const switchedSession = manager.waitForSessionUpdate();
+    await manager.openDropdown();
+    await manager.selectConnectionOnPort(PRIMARY_PORT);
+    expect(await (await switchedSession).json()).toMatchObject({ activeConnectionId: primaryId });
+    releasePatch();
+
+    await expect(usersPage.warningToastDescription.filter({ hasText: "changed after you switched connections" }))
+      .toContainText(`${username}@localhost:${SECONDARY_SERVER.port}`);
+    expect(new URL(page.url()).pathname).toBe(new URL(urls.settingsUrl).pathname);
+    expect(signOutRequests).toBe(0);
+    expect(await page.evaluate(
+      (keys) => keys.map((key) => window.sessionStorage.getItem(key)),
+      [PASSWORD_CHANGE_NOTICE_KEY, PASSWORD_CHANGE_LOGOUT_TARGET_KEY],
+    )).toEqual([null, null]);
+    const session = await manager.getSession();
+    expect(session.ok()).toBe(true);
+    expect(await session.json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+  });
+
   test.describe("with an added read-write connection", () => {
     test.beforeEach(async () => {
-      await manager.submitAdditionalConnection(READ_WRITE_USERNAME, user.password);
+      const session = await manager.getSession();
+      expect(session.ok()).toBe(true);
+      const { user: { host, port } }: { user: { host: string; port: number } } = await session.json();
+      await manager.submitAdditionalConnection(READ_WRITE_USERNAME, user.password, { host, port });
       await expect(manager.addDialog).toBeHidden();
+    });
+
+    test(`@admin A pending removal cannot be dismissed until the request finishes`, async ({ page }) => {
+      await manager.openDropdown();
+      const inactiveId = await manager.getConnectionId(ADMIN_USERNAME);
+      const activeId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      if (!inactiveId || !activeId) throw new Error("Expected both connection IDs");
+      let releaseDelete!: () => void;
+      const deleteGate = new Promise<void>(resolve => { releaseDelete = resolve; });
+      let notifyDelete!: () => void;
+      const deleteStarted = new Promise<void>(resolve => { notifyDelete = resolve; });
+      let deleteCount = 0;
+      await page.route("**/api/connections/*", async route => {
+        if (route.request().method() !== "DELETE") {
+          await route.continue();
+          return;
+        }
+        deleteCount += 1;
+        notifyDelete();
+        await deleteGate;
+        await route.continue();
+      });
+      const deleteResponse = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `/api/connections/${inactiveId}` &&
+        response.request().method() === "DELETE");
+      try {
+        await manager.requestRemoval(ADMIN_USERNAME);
+        await manager.confirmRemoval();
+        await deleteStarted;
+        await expect(manager.logoutCancel).toBeDisabled();
+        await manager.dismissRemovalWithEscape();
+        await expect(manager.logoutDialog).toBeVisible();
+        const pending = await page.request.get(new URL("/api/connections", page.url()).href);
+        expect(pending.ok()).toBe(true);
+        const { connections }: { connections: { id: string }[] } = await pending.json();
+        expect(connections.map(connection => connection.id)).toEqual(expect.arrayContaining([inactiveId, activeId]));
+        expect(connections).toHaveLength(2);
+      } finally {
+        releaseDelete();
+      }
+      expect((await deleteResponse).ok()).toBe(true);
+      await expect(manager.logoutDialog).toBeHidden();
+      await expect(manager.connectionItems).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+      const remaining = await page.request.get(new URL("/api/connections", page.url()).href);
+      expect(remaining.ok()).toBe(true);
+      expect((await remaining.json()).connections).toEqual([expect.objectContaining({ id: activeId })]);
+      expect(deleteCount).toBe(1);
     });
 
     test(`@admin Verify adding a connection selects it and activates its role`, async () => {
@@ -246,6 +425,111 @@ test.describe("Connection Manager Tests: own session", () => {
       const session = await manager.getSession();
       expect(session.ok()).toBe(true);
       expect(await session.json()).toMatchObject({ activeConnectionId: secondaryId, user: { role: user.ReadWrite } });
+    });
+
+    test(`@admin A connection removal interrupted by a network error can be retried`, async ({ page }) => {
+      await manager.openDropdown();
+      const inactiveId = await manager.getConnectionId(ADMIN_USERNAME);
+      const activeId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      if (!inactiveId || !activeId) throw new Error("Expected both connection IDs");
+      let attempts = 0;
+      await page.route(`**/api/connections/${inactiveId}`, async route => {
+        if (route.request().method() !== "DELETE") {
+          await route.continue();
+          return;
+        }
+        attempts += 1;
+        if (attempts === 1) await route.abort("connectionfailed");
+        else await route.continue();
+      });
+
+      await manager.requestRemoval(ADMIN_USERNAME);
+      await manager.confirmRemoval();
+      await expect(manager.errorToast("Failed to remove connection")).toBeVisible();
+      await expect(manager.logoutDialog).toBeHidden();
+      await expect(manager.connectionItems).toHaveCount(2);
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+      const retained = await page.request.get(new URL("/api/connections", page.url()).href);
+      expect(retained.ok()).toBe(true);
+      const { connections }: { connections: { id: string }[] } = await retained.json();
+      expect(connections).toHaveLength(2);
+      expect(connections.map(connection => connection.id)).toEqual(expect.arrayContaining([inactiveId, activeId]));
+      const session = await manager.getSession();
+      expect(session.ok()).toBe(true);
+      expect(await session.json()).toMatchObject({ activeConnectionId: activeId, user: { role: user.ReadWrite } });
+
+      const removal = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `/api/connections/${inactiveId}` &&
+        response.request().method() === "DELETE");
+      await manager.requestRemoval(ADMIN_USERNAME);
+      await manager.confirmRemoval();
+      expect((await removal).ok()).toBe(true);
+      await expect(manager.logoutDialog).toBeHidden();
+      await expect(manager.connectionItems).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+      const remaining = await page.request.get(new URL("/api/connections", page.url()).href);
+      expect(remaining.ok()).toBe(true);
+      expect((await remaining.json()).connections).toEqual([expect.objectContaining({ id: activeId })]);
+      expect(attempts).toBe(2);
+    });
+
+    test(`@admin Selecting the active connection does not update the session`, async ({ page }) => {
+      await manager.openDropdown();
+      const activeId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      expect(activeId).toBeTruthy();
+      let updates = 0;
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/auth/session") updates += 1;
+      });
+      await manager.selectConnection(READ_WRITE_USERNAME);
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+      const session = await manager.getSession();
+      expect(session.ok()).toBe(true);
+      expect(await session.json()).toMatchObject({ activeConnectionId: activeId, user: { role: user.ReadWrite } });
+      expect(await manager.getLastActiveConnectionId()).toBe(activeId);
+      expect(updates).toBe(0);
+    });
+
+    test(`@admin A rejected connection switch preserves the active connection and can be retried`, async ({ page }) => {
+      await manager.openDropdown();
+      const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
+      const activeId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      expect(primaryId).toBeTruthy();
+      expect(activeId).toBeTruthy();
+      const currentSession = await manager.getSession();
+      expect(currentSession.ok()).toBe(true);
+      const unchangedSession = await currentSession.json();
+      expect(unchangedSession).toMatchObject({ activeConnectionId: activeId, user: { role: user.ReadWrite } });
+      let updates = 0;
+      await page.route("**/api/auth/session", async (route) => {
+        if (route.request().method() !== "POST") {
+          await route.continue();
+          return;
+        }
+        updates += 1;
+        if (updates === 1) {
+          await route.fulfill({ json: unchangedSession });
+        } else {
+          await route.continue();
+        }
+      });
+      await manager.selectConnection(ADMIN_USERNAME);
+      await expect(manager.errorToast("Failed to switch connection")).toBeVisible();
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
+      const rejectedSession = await manager.getSession();
+      expect(rejectedSession.ok()).toBe(true);
+      expect(await rejectedSession.json()).toMatchObject({ activeConnectionId: activeId, user: { role: user.ReadWrite } });
+
+      const retriedUpdate = manager.waitForSessionUpdate();
+      await manager.selectConnection(ADMIN_USERNAME);
+      expect(await (await retriedUpdate).json()).toMatchObject({ activeConnectionId: primaryId, user: { role: "Admin" } });
+      await manager.openDropdown();
+      await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+      await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
+      expect(updates).toBe(2);
     });
 
     test(`@admin Verify the selected connection persists across reload with both connections present`, async () => {

@@ -352,12 +352,16 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
         const lintDisposable = attachGrammarLinting(monaco, e, engineRef.current, setIsQueryValid);
         e.onDidDispose(() => lintDisposable.dispose());
 
-        // eslint-disable-next-line no-bitwise
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
-            submitQuery.current?.click();
-        });
+        const actions: monaco.IDisposable[] = [];
 
-        e.addAction({
+        actions.push(e.addAction({
+            id: 'run-history-shortcut',
+            label: 'Run query',
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+            run: () => { submitQuery.current?.click(); },
+        }));
+
+        actions.push(e.addAction({
             id: 'escape-focus-search',
             label: 'Focus search',
             keybindings: [monaco.KeyCode.Escape],
@@ -365,14 +369,16 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
             run: () => {
                 searchQueryRef.current?.focus();
             },
-        });
+        }));
 
-        // eslint-disable-next-line no-bitwise
-        e.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
-            e.trigger('keyboard', 'type', { text: '\n' });
-        });
+        actions.push(e.addAction({
+            id: 'newline-history',
+            label: 'Insert newline',
+            keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+            run: () => { e.trigger('keyboard', 'type', { text: '\n' }); },
+        }));
 
-        e.addAction({
+        actions.push(e.addAction({
             id: 'submit',
             label: 'Submit Query',
             keybindings: [monaco.KeyCode.Enter],
@@ -381,21 +387,27 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
                 submitQuery.current?.click();
             },
             precondition: '!suggestWidgetVisible',
-        });
+        }));
 
-        /* eslint-disable no-bitwise */
         // Enable the Monaco find widget in the history editor.
-        e.addAction({
+        actions.push(e.addAction({
             id: 'open-find-history',
             label: 'Find',
             keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF],
             run: (editor) => { editor.getAction('actions.find')?.run(); },
-        });
+        }));
         // Prevent browser reload shortcuts from reloading the page inside the history editor.
         // Users can press Escape to leave the editor, then reload normally.
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR, () => { });
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR, () => { });
-        /* eslint-enable no-bitwise */
+        actions.push(e.addAction({
+            id: 'prevent-reload-history',
+            label: 'Prevent reload',
+            keybindings: [
+                monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR,
+                monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR,
+            ],
+            run: () => {},
+        }));
+        e.onDidDispose(() => actions.forEach((action) => action.dispose()));
     };
 
     // The only way this panel runs a query. Both entry points — the Run button and
