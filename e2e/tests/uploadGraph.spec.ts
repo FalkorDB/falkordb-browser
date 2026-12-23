@@ -221,6 +221,60 @@ test.describe("Upload Graph – Cypher batch", () => {
     await expect(graph.uploadConfirm).toBeHidden();
   });
 
+  test(`@admin Leaving during Cypher processing cleans up an uncertain staged file afterwards`, async () => {
+    graphName = getRandomString("uploadPendingExit");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    let releaseProcessing!: () => void;
+    const processingHeld = new Promise<void>(resolve => { releaseProcessing = resolve; });
+    let deleteCalls = 0;
+    await page.route("**/api/upload", route => route.fulfill({ json: { id: "pending-file" } }));
+    await page.route(`**/api/graph/${graphName}/upload`, async route => {
+      await processingHeld;
+      await route.abort("connectionreset");
+    });
+    await page.route("**/api/upload/pending-file", async route => {
+      deleteCalls += 1;
+      await route.fulfill({ status: 204 });
+    });
+    try {
+      await graph.openUploadDialog(graphName);
+      await graph.setUploadFile(CYPHER_FIXTURE);
+      const processingStarted = page.waitForRequest(`**/api/graph/${graphName}/upload`);
+      await graph.submitUpload();
+      await processingStarted;
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+      expect(deleteCalls).toBe(0);
+      releaseProcessing();
+      await expect.poll(() => deleteCalls).toBe(1);
+    } finally {
+      releaseProcessing();
+    }
+  });
+
+  for (const failure of ["server", "network"]) {
+    test(`@admin A ${failure} failure deleting an abandoned upload is reported`, async () => {
+      graphName = getRandomString("uploadDeleteError");
+      await apiCall.addGraph(graphName);
+      const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+      const page = await browser.getPage();
+      await page.route("**/api/upload", route => route.fulfill({ json: { id: "delete-error-file" } }));
+      await page.route(`**/api/graph/${graphName}/upload`, route => route.abort("connectionreset"));
+      await page.route("**/api/upload/delete-error-file", route =>
+        failure === "server" ? route.fulfill({ status: 500 }) : route.abort("connectionreset"));
+      await graph.openUploadDialog(graphName);
+      await graph.setUploadFile(CYPHER_FIXTURE);
+      await graph.submitUpload();
+      await expect(graph.errorToast).toContainText("Upload state uncertain");
+      const logged = page.waitForEvent("console", {
+        predicate: message => message.type() === "error" && message.text().includes("Could not remove abandoned Cypher upload:"),
+      });
+      await graph.clickUploadCancel();
+      await logged;
+    });
+  }
+
   for (const leave of ["leaving the page during a CSV upload", "closing the tab"]) {
     test(`@admin An uncertain Cypher batch's staged file is deleted on ${leave}`, async () => {
       graphName = getRandomString("uploadLeave");
