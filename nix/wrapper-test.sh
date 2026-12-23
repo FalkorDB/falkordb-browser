@@ -96,6 +96,21 @@ for i in 2 3 4 5 6 7 8; do
 done
 [ "$(wc -l <"$tmp/state3/secrets.env")" -eq 2 ] || fail "concurrent first starts save more than one set of secrets"
 
+# A record cut short by a failed write (no newline, value incomplete) is replaced, never
+# extended: appending a new key onto the fragment would load a corrupt key on the next start.
+mkdir -p "$tmp/state5"
+printf 'AUTH_SECRET=%s\nENCRYPTION_KEY=0123abc' "$auth" >"$tmp/state5/secrets.env"
+out=$(run FALKORDB_BROWSER_STATE_DIR="$tmp/state5")
+partial_key=$(value_of ENCRYPTION_KEY "$out")
+hex64 "$partial_key" || fail "a partial saved ENCRYPTION_KEY is used: '$partial_key'"
+[ "$(value_of AUTH_SECRET "$out")" = "$auth" ] || fail "a complete saved AUTH_SECRET is lost next to a partial record"
+out=$(run FALKORDB_BROWSER_STATE_DIR="$tmp/state5")
+[ "$(value_of ENCRYPTION_KEY "$out")" = "$partial_key" ] || fail "a key generated after a partial record is not reused"
+[ "$(cat "$tmp/state5/secrets.env")" = "$(printf 'AUTH_SECRET=%s\nENCRYPTION_KEY=%s' "$auth" "$partial_key")" ] \
+  || fail "secrets.env keeps a partial record: $(cat "$tmp/state5/secrets.env")"
+[ ! -e "$tmp/state5/secrets.env.tmp" ] || fail "the temporary secrets file is left behind"
+[ "$(stat -c %a "$tmp/state5/secrets.env")" = 600 ] || fail "a rewritten secrets.env is not 0600"
+
 out=$(run FALKORDB_BROWSER_STATE_DIR="$state" AUTH_SECRET= ENCRYPTION_KEY=)
 [ "$(value_of AUTH_SECRET "$out")" = "$auth" ] || fail "an empty AUTH_SECRET is not treated as unset"
 
