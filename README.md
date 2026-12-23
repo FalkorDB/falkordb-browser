@@ -380,7 +380,7 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   protected-mode no
   aclfile /var/lib/falkordb/data/users.acl
   EOF
-  docker run -d --rm --name falkordb-reauth-acl -p 6381:6379 \
+  docker run -d --rm --name falkordb-reauth-acl -p 127.0.0.1:6381:6379 \
     -v /tmp/falkordb-reauth-acl:/var/lib/falkordb/data \
     -e "REDIS_ARGS=/var/lib/falkordb/data/redis.conf" \
     falkordb/falkordb:v4.18.10
