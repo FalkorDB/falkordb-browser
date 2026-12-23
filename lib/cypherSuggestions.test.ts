@@ -182,19 +182,31 @@ describe("maskCommentsAndStrings", () => {
     assert.equal(maskCommentsAndStrings("RETURN 'a b"), "RETURN     ");
     assert.equal(maskCommentsAndStrings('RETURN "a b'), "RETURN     ");
   });
-  it("keeps backtick identifiers, and comment or quote markers inside them, as they are", () => {
-    const query = "MATCH (`a/*b`) RETURN `it's`, c";
-    assert.equal(maskCommentsAndStrings(query), query);
-    assert.equal(maskCommentsAndStrings("RETURN 1 AS `a``/*b`, c // x"), "RETURN 1 AS `a``/*b`, c     ");
-    assert.equal(maskCommentsAndStrings("RETURN `a /* b"), "RETURN `a /* b");
+  it("masks an unclosed string that ends in a lone backslash", () => {
+    assert.equal(maskCommentsAndStrings("RETURN 'a\\"), "RETURN    ");
+    assert.equal(maskCommentsAndStrings('RETURN "a\\'), "RETURN    ");
+    assert.equal(maskCommentsAndStrings("RETURN 'a\\' b' c"), "RETURN         c");
   });
-  it("masks backtick identifiers when asked", () => {
-    assert.equal(maskCommentsAndStrings("RETURN 1 AS `x\ny`, c", true), "RETURN 1 AS   \n  , c");
+  it("masks backtick identifiers whole, so comment or quote markers inside start nothing", () => {
+    assert.equal(maskCommentsAndStrings("MATCH (`a/*b`) RETURN `it's`, c"), "MATCH (      ) RETURN       , c");
+    assert.equal(maskCommentsAndStrings("RETURN 1 AS `a``/*b`, c // x"), "RETURN 1 AS         , c     ");
+    assert.equal(maskCommentsAndStrings("RETURN `a\n/* b"), "RETURN   \n    ");
   });
-  it("stays linear on many unclosed comment openers", () => {
-    // Was quadratic: each unclosed /* rescanned the rest of the text.
-    const query = `RETURN \`${"/* ".repeat(20000)}\` AS x, ${"/* ".repeat(20000)}`;
-    assert.equal(maskCommentsAndStrings(query).trimEnd(), `RETURN \`${"/* ".repeat(20000)}\` AS x,`);
+  it("keeps backtick identifiers visible when asked", () => {
+    const query = "MATCH (`a/*b`) RETURN `it's`, c // x";
+    assert.equal(maskCommentsAndStrings(query, true), "MATCH (`a/*b`) RETURN `it's`, c     ");
+  });
+  it("stays linear on many unclosed comment openers or escaped quotes", () => {
+    // Was quadratic: each unclosed /* or ' rescanned the rest of the text.
+    const comments = `RETURN \`${"/* ".repeat(20000)}\` AS x, ${"/* ".repeat(20000)}`;
+    assert.equal(maskCommentsAndStrings(comments, true).trimEnd(), `RETURN \`${"/* ".repeat(20000)}\` AS x,`);
+    // One unclosed string of escaped quotes that ends in a lone backslash.
+    const quotes = `RETURN '${"\\'".repeat(20000)}\\`;
+    assert.equal(maskCommentsAndStrings(quotes).trim(), "RETURN");
+  });
+  it("finds no variables, functions or labels inside a backtick alias", () => {
+    assert.deepEqual(extractVariableCandidates("MATCH (n) RETURN 1 AS `(m) [r] x AS y`"), ["n"]);
+    assert.deepEqual(extractFunctionArgIdents("RETURN 1 AS `id(nod)`"), []);
   });
 });
 

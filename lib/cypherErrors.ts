@@ -458,8 +458,7 @@ export function getCypherErrorHint(
   context?: CypherErrorHintContext
 ): CypherErrorHint | undefined {
   if (!raw) return undefined;
-  // Identifiers masked too: text such as `CALL x(` inside a backtick alias is not a clause.
-  const query = context?.query ? maskCommentsAndStrings(context.query, true) : "";
+  const query = context?.query ? maskCommentsAndStrings(context.query) : "";
   const unknown = raw.match(/^Unknown function '([a-z_]\w*(?:\.[a-z_]\w*)*)'/i);
   const procedureName = unknown?.[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   let specificId: string | undefined;

@@ -32,9 +32,18 @@ describe("locateFunctionToken", () => {
     assert.equal(locateFunctionToken("RETURN foo", "foo"), undefined);
     assert.equal(locateFunctionToken("RETURN 'foo(' ", "foo"), undefined);
   });
+  it("ignores a call written inside a backtick alias", () => {
+    assert.deepEqual(locateFunctionToken("RETURN 1 AS `/* lenght( */`, lenght('x')", "lenght"),
+      { start: 29, end: 35, validOccurrenceCount: 1 });
+  });
 });
 
 describe("locateVariableToken", () => {
+  it("matches a backtick identifier whole, never a word inside one", () => {
+    assert.deepEqual(locateVariableToken("RETURN prsn, 1 AS `'prsn'`", "prsn", true), { start: 7, end: 11, validOccurrenceCount: 1 });
+    assert.equal(locateVariableToken("RETURN 1 AS `my prsn`", "prsn"), undefined);
+    assert.deepEqual(locateVariableToken("MATCH (`my var`) RETURN `my var`", "my var", true), { start: 25, end: 31, validOccurrenceCount: 2 });
+  });
   it("locates a standalone variable (incl. at index 0)", () => {
     assert.deepEqual(locateVariableToken("MATCH (person) RETURN prsn", "prsn"), { start: 22, end: 26, validOccurrenceCount: 1 });
     assert.equal(locateVariableToken("prsn RETURN prsn", "prsn")?.validOccurrenceCount, 2);
@@ -277,6 +286,11 @@ describe("codeActionEditsForMarkers", () => {
 
 describe("analyzeSchemaWarnings", () => {
   const labels = ["Person", "Admin"];
+
+  it("does not read a node pattern inside a backtick alias", () => {
+    assert.deepEqual(analyzeSchemaWarnings("RETURN 1 AS `'(x:Persn)'`", labels), []);
+    assert.deepEqual(analyzeSchemaWarnings("RETURN 1 AS `(x:Persn)`", labels), []);
+  });
 
   it("returns nothing when the schema is not loaded", () => {
     assert.deepEqual(analyzeSchemaWarnings("MATCH (n:Persn)", []), []);
