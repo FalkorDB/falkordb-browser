@@ -217,13 +217,17 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
      answer and resolve 4–6 as not valid, track 3 in a new issue") and the line
      *Reply `apply` to take this course, or list the items to change.*
 
-   Do not change code for the reported findings until the maintainer answers. Then apply the
-   answer in **one push** and reply on each thread with what was done (commit SHA, issue link)
-   or why it was not, then resolve it. Never resolve silently or dismiss without an answer.
+   Do not change code for the reported findings until the maintainer answers. Findings that
+   arrive before the maintainer answers are added to the report (update the comment), so the
+   one answer covers them. Then apply the answer in **one push** and reply on each thread with
+   what was done (commit SHA, issue link) or why it was not, then resolve it. Never resolve
+   silently or dismiss without an answer.
 3. **No further mandatory review rounds.** AI comments that arrive after that push are triaged
    once: answer and resolve the not-valid ones with evidence, and fix a Critical one right away.
-   Add Important and Minor ones to the report as a short follow-up for the maintainer instead of
-   starting another round. An accepted risk goes into an issue that the reply links to.
+   List the Important and Minor ones as a follow-up in the report, in the same format, and ask
+   the maintainer for one answer; apply it in one push without waiting for another review, then
+   answer and resolve each thread (an accepted risk links the issue that tracks it). A finding
+   without a thread is recorded in the report with its outcome.
 4. **A superpowers code review of the full PR diff is done.** Use the
    [superpowers](https://github.com/obra/superpowers) `requesting-code-review` skill: dispatch a
    reviewer subagent on `$(gh pr view --json baseRefOid --jq .baseRefOid)..HEAD` (the PR's actual base). Then handle the findings
