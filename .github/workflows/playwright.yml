@@ -27,13 +27,37 @@ env:
   FALKORDB_6X_IMAGE: falkordb/falkordb:6.2.1
 
 jobs:
+  decide:
+    name: Choose FalkorDB server lines
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      lines: ${{ steps.lines.outputs.lines }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Choose the server lines
+        id: lines
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/falkordb-lines.mjs
+
   smoke-tests:
     name: Smoke tests (FalkorDB ${{ matrix.falkordb }}.x)
+    needs: decide
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
     services:
       falkordb:
         image: ${{ matrix.falkordb == 4 && 'falkordb/falkordb:v4.22.5' || 'falkordb/falkordb:6.2.1' }}
@@ -164,14 +188,14 @@ jobs:
 
   test-shards:
     name: Run tests (FalkorDB ${{ matrix.falkordb }}.x, shard ${{ matrix.shard }}/6)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     services:
       falkordb:
@@ -383,13 +407,13 @@ jobs:
 
   run-stateless-tests:
     name: Run stateless tests (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     # A FalkorDB of its own: the tests count the server's connections to it.
     services:
@@ -516,13 +540,13 @@ jobs:
 
   run-tls-tests:
     name: Run TLS tests (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -758,13 +782,13 @@ jobs:
 
   run-cluster-tests:
     name: Run cluster tests (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -906,13 +930,13 @@ jobs:
 
   run-smoke-docker-tests:
     name: Run smoke tests against local docker build (FalkorDB ${{ matrix.falkordb }}.x)
-    needs: setup-and-build
+    needs: [decide, setup-and-build]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        falkordb: [4, 6]
+        falkordb: ${{ fromJSON(needs.decide.outputs.lines) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

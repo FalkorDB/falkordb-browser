@@ -208,7 +208,8 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
 * **Docker security scans** build the image with a fresh Alpine package upgrade, even
-  when other build layers are cached. For local builds that need current security fixes,
+  when other build layers are cached. The image scan runs on pushes to `main` and
+  `staging` and daily (**Daily security scan**), not on pull requests. For local builds that need current security fixes,
   use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
@@ -232,6 +233,12 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   coverage when Playwright runs. If the trusted base has moved smoke coverage to a
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
   smoke coverage; before that migration, Build must still produce its smoke coverage.
+  A pull request may test the 6.x line only (see the Playwright entry below): the gate
+  accepts its missing 4.x jobs only when the trusted base chooses lines per trigger and
+  the gate's own copy of the line policy (the default branch's) allows 6.x only for every
+  file the pull request changes. It still requires every 6.x job and upload, and measures
+  the pull request on its own uploads: no 4.x coverage is carried forward, since a 4.x
+  report covers the files the pull request changes. Pushes always test both lines.
   When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. Before each success it checks
   for PR retargeting and changes to the coverage workflow definitions; unrelated
@@ -306,7 +313,10 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   ```
   The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
   testing. A 6.x tag has no `v` prefix; a 4.x tag does.
-  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases.
+  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases:
+  pushes to `main` and `staging` test both, and a pull request tests 6.x only unless it
+  changes server-sensitive code (Cypher handling, the query routes, e2e or smoke tests,
+  the driver, Docker files; the list is in `.github/scripts/falkordb-lines.mjs`).
   Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
   Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
   drift canary** tests floating releases and a pinned 4.x image.
