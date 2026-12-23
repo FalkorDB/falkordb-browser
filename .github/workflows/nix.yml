@@ -1,0 +1,69 @@
+name: Nix
+
+# Builds the Nix package (flake.nix) and smoke-tests the built production server against a
+# real FalkorDB, so a change that breaks Nix users is caught on its PR. Unit tests, lint,
+# coverage and e2e run elsewhere and are not repeated here. No path filters: a lockfile-only
+# Dependabot PR is exactly the change most likely to break the Nix build.
+# See docs/design/nix-support-plan.md.
+on:
+  push:
+    branches: ["main", "staging"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    name: Nix build and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # Same tag as the 6.x line in playwright.yml: bump every copy together.
+      falkordb:
+        image: falkordb/falkordb:6.2.1
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          # Authenticated GitHub API calls, so fetching nixpkgs is not rate-limited.
+          github_access_token: ${{ github.token }}
+
+      # Evaluation only, for every system, so an output that breaks on aarch64 or macOS
+      # still fails here.
+      - name: Evaluate the flake
+        run: nix flake check --no-build --all-systems
+
+      - name: Build the package
+        run: nix build -L .#falkordb-browser --out-link result
+
+      - name: Test the start wrapper and build the dev shell
+        run: nix build -L .#checks.x86_64-linux.wrapper .#checks.x86_64-linux.devShell --no-link
+
+      - name: Smoke-test the production server
+        env:
+          FALKORDB_BROWSER_STATE_DIR: ${{ runner.temp }}/falkordb-browser
+        run: |
+          ./result/bin/falkordb-browser > "$RUNNER_TEMP/server.log" 2>&1 &
+          bash nix/smoke.sh http://127.0.0.1:3000
+
+      - name: Show the server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/server.log" || true

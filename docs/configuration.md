@@ -198,6 +198,21 @@ When FalkorDB runs in a different container, mount the same `falkordb-import`
 volume to `/var/lib/FalkorDB/import` there as well and configure
 `IMPORT_FOLDER /var/lib/FalkorDB/import/` on the DB side.
 
+## Nix package
+
+`nix run` / `./result/bin/falkordb-browser` (see the [README](../README.md#nix-and-nixos))
+reads the same environment variables as the image, plus two of its own:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FALKORDB_BROWSER_STATE_DIR` | `$XDG_STATE_HOME/falkordb-browser`, else `~/.local/state/falkordb-browser` | Writable state, created `0700`: `api_tokens.json` (the `API_TOKEN_STORAGE_PATH` default), `import/` (the `CSV_LOCAL_TEMP_DIR` default) and `secrets.env` |
+| `FALKORDB_BROWSER_HOST` | `127.0.0.1` | Address to listen on. The image's `HOSTNAME` is not used, because shells often export it as the machine name |
+
+As in the image, an empty `AUTH_SECRET`, `NEXTAUTH_SECRET` or `ENCRYPTION_KEY` counts as
+unset, and a well-known placeholder secret stops the start. Unlike the image, a generated
+`AUTH_SECRET` or `ENCRYPTION_KEY` is saved to `secrets.env` (`0600`) and reused, so sessions
+and encrypted credentials survive a restart; an explicit environment value always wins.
+
 ## CSV import storage
 
 HTTP CSV header validation inspects and retains at most 8 KiB, then cancels the

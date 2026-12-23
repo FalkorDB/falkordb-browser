@@ -27,6 +27,7 @@ Stack: TypeScript (strict), React 19, Next.js 16, Tailwind 4, Radix UI, `falkord
 | `.github/scripts/` | Coverage report and gate scripts (with their own tests) |
 | `docs/design/` | Design/implementation plans (see "Documentation") |
 | `helm/`, `docker/`, `Dockerfile` | Deployment |
+| `flake.nix`, `nix/` | Nix package, dev shell, Playwright FHS env, start wrapper and its tests (`docs/design/nix-support-plan.md`) |
 
 ## Commands
 
@@ -44,6 +45,8 @@ npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/gener
 ```
 
 Desktop / mobile: `cd desktop && npm test` / `cd mobile && npm test` (also `npm run lint`).
+Nix: `nix develop` (shell with Node 24), `nix build` / `nix run` (production server), `nix flake check`
+(package, dev shell, `nix/wrapper-test.sh`), `nix run .#e2e -- <cmd>` (Playwright on NixOS).
 Before opening a PR run at least `npm run lint`, `npx tsc --noEmit` and `npm run test:coverage`.
 
 ## Testing and coverage — the bar is ≥ 95% (CI enforces 85%)
@@ -175,6 +178,7 @@ A change is not done until the docs that describe it are updated **in the same P
 | Env vars / config | `.env.local.template`, `docs/configuration.md`, `README.md` (Quick start and source setup), `helm/falkordb-browser/values.yaml` + its `README.md`, and the Helm templates if the value must reach the pod |
 | The Cypher grammar | `lib/falkordb-cypher/generated/.grammar-src/Cypher.g4`, run `npm run generate:grammar`, commit the artifacts |
 | Desktop / mobile shell | `desktop/README.md` / `mobile/README.md` |
+| Nix files, the start wrapper, or what `next build` reads | `docs/design/nix-support-plan.md`, README "Nix and NixOS", the `.claude/skills/nix-*` skills; a new top-level file the build reads goes in the `fileset` in `nix/package.nix`; a new placeholder secret goes in `nix/wrapper.sh` too (`nix/wrapper-test.sh` checks the three lists match) |
 | Test/coverage tooling or the gate | `README.md` "Testing", this file, `codecov.yml` comments |
 | Architecture, state ownership, data flow, a non-trivial new subsystem | the matching doc in `docs/design/` (or a new one) |
 | Any rule in this file | this file (`CLAUDE.md` imports it, so nothing else to sync) |
