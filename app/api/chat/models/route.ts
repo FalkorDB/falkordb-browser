@@ -221,6 +221,8 @@ const fetchLocalModels = async (
     }
 
     if (isRedirectResponse(response)) {
+        // Release the connection: the timeout that would have ended it is already cleared.
+        await response.body?.cancel().catch(() => {});
         throw new Error(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
     }
     if (!response.ok) {

@@ -54,6 +54,8 @@ export async function requestAiCompletion(input: {
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(responses ? 240_000 : 30_000)]),
   });
   if (local && isRedirectResponse(response)) {
+    // Release the connection instead of leaving the unread body to the timeout.
+    await response.body?.cancel().catch(() => {});
     return { ok: false, error: LOCAL_ENDPOINT_REDIRECT_MESSAGE, status: 502 };
   }
   // A failure body that can't be read still carries the provider's status, so report that

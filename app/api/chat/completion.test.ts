@@ -117,6 +117,27 @@ describe("shared AI completion transport", () => {
     assert.deepEqual(result, { ok: false, error: LOCAL_ENDPOINT_REDIRECT_MESSAGE, status: 502 });
   });
 
+  it("cancels a refused redirect's body, even when cancelling fails", async (t) => {
+    for (const failing of [false, true]) {
+      let cancelled = 0;
+      const body = new ReadableStream({
+        cancel() {
+          cancelled += 1;
+          if (failing) throw new Error("socket already closed");
+        },
+      });
+      t.mock.method(globalThis, "fetch", async () => new Response(body, { status: 302, headers: { Location: "http://10.0.0.1/" } }));
+      const result = await requestAiCompletion({
+        ...input,
+        target: { source: "local", localProvider: "ollama", localEndpoint: "http://localhost:11434" },
+        model: "ollama::m",
+      });
+      assert.deepEqual(result, { ok: false, error: LOCAL_ENDPOINT_REDIRECT_MESSAGE, status: 502 }, String(failing));
+      assert.equal(cancelled, 1, String(failing));
+      t.mock.restoreAll();
+    }
+  });
+
   for (const example of [
     { status: 401, error: {}, expected: /API key/ },
     { status: 429, error: { code: "insufficient_quota" }, expected: /quota.*billing/ },
