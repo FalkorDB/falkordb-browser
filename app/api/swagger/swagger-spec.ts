@@ -3228,7 +3228,7 @@ const swaggerSpec = {
             headers: {
               "Set-Cookie": {
                 schema: { type: "string" },
-                description: "Set for a browser session with an active connection after its own password is changed. PAT self-updates may not set this five-minute HttpOnly handoff cookie."
+                description: "Set for a browser session with an active connection after its own password is changed. PAT self-updates do not set this five-minute HttpOnly handoff cookie."
               }
             },
             content: {
@@ -3262,7 +3262,7 @@ const swaggerSpec = {
                         },
                         reauthenticationConnection: {
                           type: "object",
-                          description: "When reauthentication is required, the database connection to use for the next sign-in. TLS material is retained server-side in a short-lived HttpOnly handoff; the user must enter the new password.",
+                          description: "When reauthentication is required, the database connection to use for the next sign-in; the user must enter the new password. For a browser session, TLS material is retained server-side in a short-lived HttpOnly handoff (see Set-Cookie). A PAT self-update creates no handoff, so a caller whose connection needs a CA or client certificate must supply that material again.",
                           required: ["host", "port", "username", "tls"],
                           properties: {
                             host: { type: "string" },

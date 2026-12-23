@@ -62,7 +62,7 @@ describe("User password update OpenAPI documentation", () => {
     const response = successResponse.content["application/json"].schema as JsonSchema;
     assert.equal(successResponse.headers?.["Set-Cookie"]?.schema?.type, "string");
     assert.match(successResponse.headers?.["Set-Cookie"]?.description ?? "", /browser session with an active connection/);
-    assert.match(successResponse.headers?.["Set-Cookie"]?.description ?? "", /PAT self-updates may not set/);
+    assert.match(successResponse.headers?.["Set-Cookie"]?.description ?? "", /PAT self-updates do not set/);
     assert.equal(response.headers, undefined);
 
     const variants = response.oneOf ?? [];
@@ -80,7 +80,8 @@ describe("User password update OpenAPI documentation", () => {
     assert.deepEqual(reauthenticationVariant.properties?.aclSaveStatus?.enum, ["saved", "failed", "unknown"]);
     const connection = reauthenticationVariant.properties?.reauthenticationConnection;
     assert.equal(connection?.type, "object");
-    assert.match(String(connection?.description ?? ""), /TLS material is retained server-side/);
+    assert.match(String(connection?.description ?? ""), /For a browser session, TLS material is retained server-side/);
+    assert.match(String(connection?.description ?? ""), /PAT self-update creates no handoff/);
     assert.deepEqual(connection?.required, ["host", "port", "username", "tls"]);
     assert.deepEqual(connection?.properties, {
       host: { type: "string" },
