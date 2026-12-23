@@ -202,17 +202,28 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
 1. CI is green, including `coverage/project` and `coverage/patch` (≥ 85%) and build, with
    **no dangling tests**: none failing, flaky or newly skipped, and none passing only on retry (rule 8 above).
    Patch coverage must also reach **95%**, above what CI enforces.
-2. **Every AI review comment is resolved and answered** (CodeRabbit, Copilot code review,
-   Codecov, etc. — see `.coderabbit.yaml`). For each thread either fix it and reply with what
-   changed (commit SHA), or reply with a concrete reason it does not apply; then resolve the
-   thread. Never resolve silently, never dismiss without an answer, and re-check for new
-   comments after every push, since each push can trigger a fresh review round.
-   Verify a suggestion before applying it — AI reviewers are sometimes wrong; do not
-   blindly add code that makes the change bigger or less clear.
-3. **At least 3 AI review rounds are done.** A round is: a batch of AI review comments arrives,
-   you fix or answer every thread, push, and the reviewers re-review the new commit. Do not
-   declare the PR ready after fewer than 3 rounds. If the reviewers go quiet earlier, say so
-   and ask the user rather than declaring it ready.
+2. **One AI review round, then a decision report.** Wait for the first batch of AI review
+   comments (CodeRabbit, Copilot code review, Codecov, etc. — see `.coderabbit.yaml`),
+   including findings in review bodies that have no thread. Verify every finding against the
+   code before judging it — AI reviewers are sometimes wrong. Then post **one** PR comment titled
+   "AI review: decisions needed", sorted by *verified* severity (not the reviewer's label):
+   - **Critical**: data loss, a security hole or a broken main flow. **Important**: a real bug
+     a user or operator can hit. **Minor**: an edge case, a test-only issue or docs.
+     **Not valid**: wrong; show the evidence (a test, a log, a command output).
+   - For each finding: what is wrong, a concrete example or reproduction, what happens if it
+     is fixed and if it is not, one or more fixes with pros and cons (size, risk, scope), and
+     a recommendation. Do not blindly add code that makes the change bigger or less clear.
+   - End with the recommended course of action in one place (e.g. "fix 1 and 2 in this PR,
+     answer and resolve 4–6 as not valid, track 3 in a new issue") and the line
+     *Reply `apply` to take this course, or list the items to change.*
+
+   Do not change code for the reported findings until the maintainer answers. Then apply the
+   answer in **one push** and reply on each thread with what was done (commit SHA, issue link)
+   or why it was not, then resolve it. Never resolve silently or dismiss without an answer.
+3. **No further mandatory review rounds.** AI comments that arrive after that push are triaged
+   once: answer and resolve the not-valid ones with evidence, and fix a Critical one right away.
+   Add Important and Minor ones to the report as a short follow-up for the maintainer instead of
+   starting another round. An accepted risk goes into an issue that the reply links to.
 4. **A superpowers code review of the full PR diff is done.** Use the
    [superpowers](https://github.com/obra/superpowers) `requesting-code-review` skill: dispatch a
    reviewer subagent on `$(gh pr view --json baseRefOid --jq .baseRefOid)..HEAD` (the PR's actual base). Then handle the findings
@@ -224,14 +235,15 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
    `copilot plugin install superpowers@superpowers-marketplace`; Claude Code
    `/plugin install superpowers@claude-plugins-official`. If the skills still cannot load, say
    so and ask the user; do not skip this step silently.
-5. **In the last round, watch CI to the end.** After the final push, wait for every check to
-   finish (`gh pr checks <PR> --watch`) and confirm they all pass, then re-check the threads one
-   more time: a late review or a red check starts another round.
+5. **After the final push, watch CI to the end** (`gh pr checks <PR> --watch`) and confirm every
+   check passes. A red check must be fixed; a late AI comment is handled as in item 3 and does
+   not restart the review.
 6. **The PR template checklist is ticked** for every item above: tests, docs, design docs, code
-   quality, AI threads after 3 rounds, superpowers review, CI. Tick each one as soon as it is
-   true, and keep the checklist current after every round.
+   quality, AI review decision report, superpowers review, CI. Tick each one as soon as it is
+   true, and keep the checklist current after every push.
 7. **Human review never blocks the agent.** Items 1–6 are the agent's work: finish all of them
-   without waiting for a human, then report the PR as ready for human review. Human review is
+   without waiting for a human, except the maintainer's answer to the decision report (item 2),
+   then report the PR as ready for human review. Human review is
    a separate, last step owned by the maintainers, and its checklist item is the only one the
    agent leaves unticked. When a human does comment, handle those threads like AI threads (fix
    or answer, then resolve), and redo items 1–6 for the new commits.
