@@ -219,9 +219,10 @@ workflows pin actions by commit SHA — keep that when editing `.github/workflow
 
    Do not change code for the reported findings until the maintainer answers. Findings that
    arrive before the maintainer answers are added to the report (update the comment), so the
-   one answer covers them. Then apply the answer in **one push** and reply on each thread with
-   what was done (commit SHA, issue link) or why it was not, then resolve it. Never resolve
-   silently or dismiss without an answer.
+   one answer covers them. An answer covers only the items in the report when the maintainer
+   gave it; ask again for any item added later. Then apply the answer in **one push** and reply
+   on each thread with what was done (commit SHA, issue link) or why it was not, then resolve
+   it. Never resolve silently or dismiss without an answer.
 3. **No further mandatory review rounds.** AI comments that arrive after that push are triaged
    once: answer and resolve the not-valid ones with evidence, and fix a Critical one right away.
    List the Important and Minor ones as a follow-up in the report, in the same format, and ask
