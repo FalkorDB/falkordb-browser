@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect, type APIResponse } from "@playwright/test";
 import { test } from "../infra/coverage";
 import ApiCalls from "../logic/api/apiCalls";
 import { getRandomString, softCleanup } from "../infra/utils";
@@ -10,8 +10,13 @@ import urls from "../config/urls.json";
 // process share the environment, so the name comes from it, with the server's default.
 const TOKEN_GRAPH = process.env.PAT_FALKORDB_GRAPH_NAME || "token_management";
 const graphUrl = (name: string, path = "") => `${urls.api.graphUrl}${encodeURIComponent(name)}${path}`;
-// The same name with its first character percent-encoded, which the routes decode.
-const encodedTokenGraph = `%${TOKEN_GRAPH.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}${encodeURIComponent(TOKEN_GRAPH.slice(1))}`;
+// The same name with every UTF-8 byte percent-encoded, which the routes decode.
+const encodedTokenGraph = [...new TextEncoder().encode(TOKEN_GRAPH)]
+  .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`)
+  .join("");
+// /api/graph/config and /api/graph/stubs are fixed routes, so a URL naming a token graph of
+// that name never reaches a graph (unit-tested in lib/tokenStorageGraph.test.ts).
+const NAME_IS_FIXED_ROUTE = ["config", "stubs"].includes(TOKEN_GRAPH);
 const NOT_FOUND = { message: "Graph not found" };
 const origin = new URL(urls.api.graphUrl).origin;
 
@@ -20,12 +25,9 @@ test.describe("Token storage graph", () => {
     process.env.PAT_FALKORDB_HOST === undefined && process.env.API_TOKEN_FALKORDB_URL === undefined,
     "the server under test stores API tokens in a file, so it has no token graph",
   );
-  test.skip(
-    ["config", "stubs"].includes(TOKEN_GRAPH),
-    "/api/graph/config and /api/graph/stubs are fixed routes, so these URLs never reach a graph of that name (unit-tested in lib/tokenStorageGraph.test.ts)",
-  );
 
   test("@admin every route for the token graph answers 404", async ({ request }) => {
+    test.skip(NAME_IS_FIXED_ROUTE, "these URLs reach the fixed config or stubs route, not a graph");
     const url = graphUrl(TOKEN_GRAPH);
     const headers = { Origin: origin };
     const responses = {
@@ -50,12 +52,15 @@ test.describe("Token storage graph", () => {
     await api.addGraph(graph);
     try {
       const headers = { Origin: origin };
-      const responses = {
+      const responses: Record<string, APIResponse> = {
         "rename from": await request.patch(graphUrl(`${graph}-renamed`), { data: { sourceName: TOKEN_GRAPH }, headers }),
-        "rename to": await request.patch(graphUrl(TOKEN_GRAPH), { data: { sourceName: graph }, headers }),
         "duplicate from": await request.patch(graphUrl(`${graph}-copy`, "/duplicate"), { data: { sourceName: TOKEN_GRAPH }, headers }),
-        "duplicate to": await request.patch(graphUrl(TOKEN_GRAPH, "/duplicate"), { data: { sourceName: graph }, headers }),
       };
+      // The "to" cases name the token graph in the URL, which a fixed route would answer.
+      if (!NAME_IS_FIXED_ROUTE) {
+        responses["rename to"] = await request.patch(graphUrl(TOKEN_GRAPH), { data: { sourceName: graph }, headers });
+        responses["duplicate to"] = await request.patch(graphUrl(TOKEN_GRAPH, "/duplicate"), { data: { sourceName: graph }, headers });
+      }
       for (const [name, response] of Object.entries(responses)) {
         expect(response.status(), name).toBe(404);
         expect(await response.json(), name).toEqual(NOT_FOUND);
