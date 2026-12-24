@@ -1045,7 +1045,7 @@ test.describe('Canvas Tests', () => {
     // removed even when an assertion fails, so none are left in the database.
 
     test("@admin Large 3D graphs use the packaged worker and export clean data after pinning", async () => {
-        test.setTimeout(120000);
+        test.setTimeout(180000);
         const graphName = getRandomString("canvas-worker");
         const graph = await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
@@ -1087,10 +1087,10 @@ test.describe('Canvas Tests', () => {
             await expect(page.getByTestId("layoutControl")).toHaveText("Force");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousLayoutPackets);
 
-            const pinned = await canvas.evaluate(element => {
+            await graph.clickAnimationControl();
+            await expect(graph.animationControl).toHaveAttribute("aria-checked", "true");
+            const pinState = () => canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
-                c.setAnimation(true);
-                c.setPinOnDragEnd(true);
                 const nodes = c.getGraphData().nodes;
                 return {
                     count: nodes.length,
@@ -1103,9 +1103,10 @@ test.describe('Canvas Tests', () => {
                         !["x", "y", "z", "vx", "vy", "vz", "fx", "fy", "fz"].some(key => key in node)),
                 };
             });
-            expect(pinned).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
+            await graph.pinControl.click();
+            await expect.poll(pinState, { timeout: 30000 }).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
             const previousPackets = await packets();
-            await canvas.evaluate(element => (element as FalkorDBCanvas).setPinOnDragEnd(false));
+            await graph.pinControl.click();
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
                 !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined)))).toBe(true);
