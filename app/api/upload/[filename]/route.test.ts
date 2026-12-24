@@ -18,12 +18,13 @@ globalThis.__downloadTestSession = async (request) => {
     if (request.headers.get("x-denied")) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    return { user: { id: request.headers.get("x-user") ?? "download-test-owner" } };
+    return { user: { username: request.headers.get("x-user") ?? "download-test-owner", host: "db.example", port: 6379 } };
 };
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../../lib/storageQuota.ts", import.meta.url).href, context);
             if (specifier === "@/app/api/auth/[...nextauth]/options") return { url: authModule, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "../../utils" || specifier === "../file-validation") return nextResolve(`${specifier}.ts`, context);
@@ -44,7 +45,7 @@ registerHooks({
 
 const { GET } = await import("./route.ts");
 const filename = "a3bb189e-8bf9-4c8b-8b4c-3c2f5c5d5e5f.cypher";
-const directory = getUploadsDirectory("download-test-owner");
+const directory = getUploadsDirectory("download-test-owner@db.example:6379");
 const filepath = `${directory}/${filename}`;
 
 before(async () => {

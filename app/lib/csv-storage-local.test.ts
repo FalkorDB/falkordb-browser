@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Readable } from "stream";
+import { PassThrough, Readable } from "stream";
 import { verifyCsvCapability } from "./csv-key.ts";
 import { StorageQuotaError } from "./storageQuota.ts";
 
@@ -224,6 +224,22 @@ test("store refuses an upload over the user's quota, after deleting expired file
     fs.utimesSync(abandoned, 0, 0);
     await limited.store(owner, key, streamOf("a,b"));
     assert.deepEqual(fs.readdirSync(dir), [`${key}.csv`]);
+});
+
+test("cleanupExpired keeps the partial file of an upload that is still running", async () => {
+    const owner = "d".repeat(32);
+    const partial = path.join(getCsvTempBaseDir(), owner, `${KEY_1}.csv.part`);
+    const body = new PassThrough();
+    body.write("a,b");
+    const storage = new LocalCsvStorage();
+    const stored = storage.store(owner, KEY_1, body);
+    while (!fs.existsSync(partial)) await new Promise((resolve) => { setImmediate(resolve); });
+
+    await storage.cleanupExpired(Date.now() + 60_000);
+    assert.ok(fs.existsSync(partial));
+    body.end();
+    await stored;
+    assert.equal(fs.readFileSync(partial.replace(".part", ""), "utf8"), "a,b");
 });
 
 test("cleanupExpired treats an uninitialized storage directory as empty", async () => {

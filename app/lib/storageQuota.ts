@@ -17,11 +17,11 @@ export class StorageQuotaError extends Error {
 
 export interface StorageLimits {
     userBytes: number;
-    totalBytes?: number;
+    totalBytes: number;
 }
 
-/** Bytes of all files in `<base>/<owner>/`, for one owner and for all of them. */
-async function measure(base: string, owner: string): Promise<{ user: number; total: number }> {
+/** Bytes of all files under `<base>/<owner>/`, for one owner and for all, without the ones to `skip`. */
+async function measure(base: string, owner: string, skip: (file: string) => boolean): Promise<{ user: number; total: number }> {
     const usage = { user: 0, total: 0 };
     const entries = await fs.promises.readdir(base, { recursive: true, withFileTypes: true })
         .catch((error: NodeJS.ErrnoException) => {
@@ -30,22 +30,28 @@ async function measure(base: string, owner: string): Promise<{ user: number; tot
         });
     const ownerDir = path.join(base, owner);
     await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+        const file = path.join(entry.parentPath, entry.name);
+        if (skip(file)) return;
         // A file may be deleted meanwhile, which only frees space.
-        const size = await fs.promises.stat(path.join(entry.parentPath, entry.name)).then((stat) => stat.size, () => 0);
+        const size = await fs.promises.stat(file).then((stat) => stat.size, () => 0);
         usage.total += size;
         if (entry.parentPath === ownerDir) usage.user += size;
     }));
     return usage;
 }
 
+type Upload = { owner: string; file: string; bytes: number };
+
 /**
- * The files are measured once, when an upload starts. What this process has written since is
- * added on top, so uploads that run at the same time cannot exceed the limits together. Space
- * freed during an upload counts from the next one.
+ * The stored files are measured once, when an upload starts. The bytes accepted for uploads
+ * that this process is still writing, or starts later, are added on top, whether they reached
+ * the disk or not, so uploads that run at the same time cannot exceed the limits together.
+ * Space freed during an upload counts from the next one.
  */
 export class StorageQuota {
-    private written = 0;
-    private readonly writtenBy = new Map<string, number>();
+    private readonly uploads = new Set<Upload>();
+    /** Bytes accepted since no upload was running. */
+    private readonly accepted = { total: 0, by: new Map<string, number>() };
     private readonly base: string;
     private readonly limits: StorageLimits;
 
@@ -54,32 +60,56 @@ export class StorageQuota {
         this.limits = limits;
     }
 
-    private by(owner: string): number {
-        return this.writtenBy.get(owner) ?? 0;
+    isWriting(file: string): boolean {
+        return [...this.uploads].some((upload) => upload.file === file);
     }
 
-    /** A stream that passes `owner`'s upload on, and fails with StorageQuotaError at a limit. */
-    async meter(owner: string): Promise<Transform> {
-        // Read before measuring: a chunk written meanwhile counts twice, never zero times.
-        const writtenBefore = this.written;
-        const writtenByBefore = this.by(owner);
-        const used = await measure(this.base, owner);
-        const { userBytes, totalBytes = Infinity } = this.limits;
-
-        return new Transform({
-            transform: (chunk: Buffer, _encoding, callback) => {
-                this.written += chunk.length;
-                this.writtenBy.set(owner, this.by(owner) + chunk.length);
-                if (used.user + this.by(owner) - writtenByBefore > userBytes) {
-                    callback(new StorageQuotaError(413, `Your uploaded files may use up to ${Math.floor(userBytes / MB)} MB. Unused files are deleted automatically; try again later.`));
-                } else if (used.total + this.written - writtenBefore > totalBytes) {
-                    callback(new StorageQuotaError(507, "The server's storage for uploaded files is full. Try again later."));
-                } else {
-                    callback(null, chunk);
-                }
-            },
-        });
+    /**
+     * Runs `write`, which writes `owner`'s upload to `file` through the given stream. The
+     * stream fails with StorageQuotaError at a limit.
+     */
+    async store<T>(owner: string, file: string, write: (meter: Transform) => Promise<T>): Promise<T> {
+        const { accepted, uploads } = this;
+        const { userBytes, totalBytes } = this.limits;
+        const by = () => accepted.by.get(owner) ?? 0;
+        const running = [...uploads];
+        const sum = (list: Upload[]) => list.reduce((bytes, other) => bytes + other.bytes, 0);
+        const baseUser = sum(running.filter((other) => other.owner === owner)) - by();
+        const baseTotal = sum(running) - accepted.total;
+        const upload = { owner, file, bytes: 0 };
+        uploads.add(upload);
+        try {
+            const used = await measure(this.base, owner, (path) => this.isWriting(path));
+            return await write(new Transform({
+                transform: (chunk: Buffer, _encoding, callback) => {
+                    if (used.user + baseUser + by() + chunk.length > userBytes) {
+                        callback(new StorageQuotaError(413, `Your uploaded files may use up to ${Math.floor(userBytes / MB)} MB. Unused files are deleted automatically; try again later.`));
+                    } else if (used.total + baseTotal + accepted.total + chunk.length > totalBytes) {
+                        callback(new StorageQuotaError(507, "The server's storage for uploaded files is full. Try again later."));
+                    } else {
+                        upload.bytes += chunk.length;
+                        accepted.total += chunk.length;
+                        accepted.by.set(owner, by() + chunk.length);
+                        callback(null, chunk);
+                    }
+                },
+            }));
+        } finally {
+            uploads.delete(upload);
+            if (uploads.size === 0) {
+                accepted.total = 0;
+                accepted.by.clear();
+            }
+        }
     }
+}
+
+/**
+ * Whom an upload belongs to: a database user, not a login session. A session's ID is new on
+ * every login, so a limit per session would start over with each one.
+ */
+export function uploadUserId(user: { username?: string; host: string; port: number }): string {
+    return `${user.username || "default"}@${user.host.toLowerCase()}:${user.port}`;
 }
 
 /** A positive number of `unit`s from an environment variable, or the default. */

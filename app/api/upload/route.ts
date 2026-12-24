@@ -8,7 +8,7 @@ import { randomUUID } from "crypto";
 import Busboy from "busboy";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../utils";
 import { getClient } from "../auth/[...nextauth]/options";
-import { StorageQuotaError } from "../../lib/storageQuota";
+import { StorageQuotaError, uploadUserId } from "../../lib/storageQuota";
 import {
   expireUpload,
   getAllowedFileType,
@@ -229,16 +229,13 @@ async function streamToDisk(
       storePending = true;
       fs.promises
         .mkdir(uploadsDir, { recursive: true })
-        .then(() => uploadQuota.meter(getUploadOwner(userId)))
-        .then((quotaMeter) => {
+        .then(() => {
           if (sizeLimitHit) {
             fileStream.resume();
             storeSettled = true;
             settleIfReady();
             return;
           }
-          const writeStream = fs.createWriteStream(tempFilePath);
-
           const sizeLimit = BINARY_EXTENSIONS.has(extension) ? MAX_DUMP_SIZE : MAX_FILE_SIZE;
           let bytesWritten = 0;
 
@@ -253,8 +250,9 @@ async function streamToDisk(
             },
           });
 
-          pipeline(fileStream, sizeGuard, quotaMeter, writeStream)
-            .then(async () => {
+          uploadQuota
+            .store(getUploadOwner(userId), tempFilePath, async (meter) => {
+              await pipeline(fileStream, sizeGuard, meter, fs.createWriteStream(tempFilePath));
               if (!sizeLimitHit) {
                 await fs.promises.rename(tempFilePath, filePath);
                 storedFilename = filename;
@@ -265,6 +263,7 @@ async function streamToDisk(
               settleIfReady();
             })
             .catch(async (err: unknown) => {
+              fileStream.resume(); // drain so busboy can finish cleanly
               await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
                 if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
               });
@@ -341,8 +340,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const userId = uploadUserId(session.user);
     // Always parse multipart and stream file bytes to disk.
-    const result = await streamToDisk(request, session.user.id);
+    const result = await streamToDisk(request, userId);
 
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status, headers: corsHeaders });
@@ -350,7 +350,7 @@ export async function POST(request: NextRequest) {
 
     const { filename } = result;
     const extension = path.extname(filename).toLowerCase();
-    const filePath = getUploadFilePath(filename, session.user.id);
+    const filePath = getUploadFilePath(filename, userId);
 
     if (!filePath) {
       return NextResponse.json({ error: "Invalid file name." }, { status: 400, headers: corsHeaders });

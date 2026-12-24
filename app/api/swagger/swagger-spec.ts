@@ -751,6 +751,7 @@ const swaggerSpec = {
             },
           },
           "500": { description: "Failed to store or validate the upload" },
+          "507": { description: "The server's storage for uploaded files is full" },
         },
       },
     },

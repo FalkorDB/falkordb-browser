@@ -109,8 +109,10 @@ export class LocalCsvStorage implements CsvStorageProvider {
         try {
             // Without a scheduled cleanup, abandoned files would use up the quota for good.
             await this.cleanupExpired(getCsvTempCleanupCutoffMs());
-            await pipeline(body, await this.quota.meter(owner), fs.createWriteStream(tempPath));
-            await fs.promises.rename(tempPath, filePath);
+            await this.quota.store(owner, tempPath, async (meter) => {
+                await pipeline(body, meter, fs.createWriteStream(tempPath));
+                await fs.promises.rename(tempPath, filePath);
+            });
         } catch (err) {
             await fs.promises.unlink(tempPath).catch(() => undefined);
             throw err;
@@ -160,6 +162,8 @@ export class LocalCsvStorage implements CsvStorageProvider {
             for (const file of files) {
                 if (!file.isFile() || !TEMP_CSV_FILENAME.test(file.name)) continue;
                 const filePath = path.join(ownerPath, file.name);
+                // A stalled upload may be older than the cutoff and still finish.
+                if (this.quota.isWriting(filePath)) continue;
                 try {
                     // eslint-disable-next-line no-await-in-loop
                     const stat = await fs.promises.stat(filePath);

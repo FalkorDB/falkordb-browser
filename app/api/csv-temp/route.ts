@@ -5,6 +5,7 @@ import { getCsvStorageProvider, getResolvedCsvStorageMode } from "@/app/lib/csv-
 import { generateCsvKey, hashOwner } from "@/app/lib/csv-key";
 import { CSV_UPLOAD_ENABLED } from "@/lib/graphUpload";
 import { streamCsvUpload } from "./stream-csv";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 export const OPTIONS = corsPreflight;
 
@@ -40,7 +41,7 @@ export async function POST(request: NextRequest) {
         );
     }
 
-    const owner = hashOwner(session.user.id);
+    const owner = hashOwner(uploadUserId(session.user));
     const key = generateCsvKey();
 
     // In cloud modes, CSV bytes must go directly from browser -> storage via
