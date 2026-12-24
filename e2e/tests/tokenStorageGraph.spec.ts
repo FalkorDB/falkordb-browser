@@ -14,9 +14,25 @@ const graphUrl = (name: string, path = "") => `${urls.api.graphUrl}${encodeURICo
 const encodedTokenGraph = [...new TextEncoder().encode(TOKEN_GRAPH)]
   .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`)
   .join("");
-// /api/graph/config and /api/graph/stubs are fixed routes, so a URL naming a token graph of
-// that name never reaches a graph (unit-tested in lib/tokenStorageGraph.test.ts).
-const NAME_IS_FIXED_ROUTE = ["config", "stubs"].includes(TOKEN_GRAPH);
+// /api/graph/config, /api/graph/config/<name> and /api/graph/stubs are fixed routes: a URL
+// of that shape naming a token graph called config or stubs never reaches a graph, so it
+// has nothing to refuse. Same rule as lib/tokenStorageGraph.ts (segments after the name).
+const FIXED_ROUTE_DEPTH: Record<string, number> = { config: 1, stubs: 0 };
+const reachesFixedRoute = (path: string) => Object.hasOwn(FIXED_ROUTE_DEPTH, TOKEN_GRAPH)
+  && path.split("/").filter(Boolean).length <= FIXED_ROUTE_DEPTH[TOKEN_GRAPH];
+
+/**
+ * Sends each request and expects the token graph's 404, except one whose URL names the token
+ * graph (`path`: what follows the name) in a shape a fixed route answers.
+ */
+async function expectNotFound(cases: { name: string; path?: string; send: () => Promise<APIResponse> }[]) {
+  for (const { name, path, send } of cases) {
+    if (path !== undefined && reachesFixedRoute(path)) continue;
+    const response = await send();
+    expect(response.status(), name).toBe(404);
+    expect(await response.json(), name).toEqual(NOT_FOUND);
+  }
+}
 const NOT_FOUND = { message: "Graph not found" };
 const origin = new URL(urls.api.graphUrl).origin;
 
@@ -27,23 +43,26 @@ test.describe("Token storage graph", () => {
   );
 
   test("@admin every route for the token graph answers 404", async ({ request }) => {
-    test.skip(NAME_IS_FIXED_ROUTE, "these URLs reach the fixed config or stubs route, not a graph");
     const url = graphUrl(TOKEN_GRAPH);
     const headers = { Origin: origin };
-    const responses = {
-      "GET query": await request.get(url, { params: { query: "MATCH (t:Token) RETURN t" } }),
-      "POST query": await request.post(url, { data: { query: "MATCH (t:Token) RETURN t" }, headers }),
-      "DELETE": await request.delete(url, { headers }),
-      "GET export": await request.get(`${url}/export`),
-      "GET info": await request.get(`${url}/info`, { params: { type: "(label)" } }),
-      "encoded name": await request.get(`${urls.api.graphUrl}${encodedTokenGraph}/count`),
+    await expectNotFound([
+      { name: "GET query", path: "", send: () => request.get(url, { params: { query: "MATCH (t:Token) RETURN t" } }) },
+      { name: "POST query", path: "", send: () => request.post(url, { data: { query: "MATCH (t:Token) RETURN t" }, headers }) },
+      { name: "DELETE", path: "", send: () => request.delete(url, { headers }) },
+      { name: "GET export", path: "/export", send: () => request.get(`${url}/export`) },
+      { name: "GET info", path: "/info", send: () => request.get(`${url}/info`, { params: { type: "(label)" } }) },
+      { name: "GET node count", path: "/count/nodes", send: () => request.get(`${url}/count/nodes`) },
       // The proxy's page matcher skips prefetches; its API matcher must not.
-      "prefetch header": await request.get(`${url}/export`, { headers: { Purpose: "prefetch", "Next-Router-Prefetch": "1" } }),
-    };
-    for (const [name, response] of Object.entries(responses)) {
-      expect(response.status(), name).toBe(404);
-      expect(await response.json(), name).toEqual(NOT_FOUND);
-    }
+      { name: "prefetch header", path: "/count/nodes", send: () => request.get(`${url}/count/nodes`, { headers: { Purpose: "prefetch", "Next-Router-Prefetch": "1" } }) },
+    ]);
+  });
+
+  test("@admin an encoded token graph name answers 404 too", async ({ request }) => {
+    // Next.js matches fixed segments before decoding, so an encoded config or stubs reaches
+    // the graph routes as well: this one is never a fixed route, whatever the name.
+    const response = await request.get(`${urls.api.graphUrl}${encodedTokenGraph}/count`);
+    expect(response.status()).toBe(404);
+    expect(await response.json()).toEqual(NOT_FOUND);
   });
 
   test("@admin the token graph cannot be a rename or duplicate source or target", async ({ request }) => {
@@ -52,19 +71,13 @@ test.describe("Token storage graph", () => {
     await api.addGraph(graph);
     try {
       const headers = { Origin: origin };
-      const responses: Record<string, APIResponse> = {
-        "rename from": await request.patch(graphUrl(`${graph}-renamed`), { data: { sourceName: TOKEN_GRAPH }, headers }),
-        "duplicate from": await request.patch(graphUrl(`${graph}-copy`, "/duplicate"), { data: { sourceName: TOKEN_GRAPH }, headers }),
-      };
-      // The "to" cases name the token graph in the URL, which a fixed route would answer.
-      if (!NAME_IS_FIXED_ROUTE) {
-        responses["rename to"] = await request.patch(graphUrl(TOKEN_GRAPH), { data: { sourceName: graph }, headers });
-        responses["duplicate to"] = await request.patch(graphUrl(TOKEN_GRAPH, "/duplicate"), { data: { sourceName: graph }, headers });
-      }
-      for (const [name, response] of Object.entries(responses)) {
-        expect(response.status(), name).toBe(404);
-        expect(await response.json(), name).toEqual(NOT_FOUND);
-      }
+      // The "from" cases send the name in the body; their URL names another graph.
+      await expectNotFound([
+        { name: "rename from", send: () => request.patch(graphUrl(`${graph}-renamed`), { data: { sourceName: TOKEN_GRAPH }, headers }) },
+        { name: "duplicate from", send: () => request.patch(graphUrl(`${graph}-copy`, "/duplicate"), { data: { sourceName: TOKEN_GRAPH }, headers }) },
+        { name: "rename to", path: "", send: () => request.patch(graphUrl(TOKEN_GRAPH), { data: { sourceName: graph }, headers }) },
+        { name: "duplicate to", path: "/duplicate", send: () => request.patch(graphUrl(TOKEN_GRAPH, "/duplicate"), { data: { sourceName: graph }, headers }) },
+      ]);
       // The source graph is untouched and still listed; the token graph is not.
       const list = await request.get(urls.api.graphUrl.replace(/\/$/, ""));
       const { opts } = await list.json() as { opts: string[] };
