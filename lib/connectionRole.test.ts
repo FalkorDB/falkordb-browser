@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { ErrorReply } from "@redis/client";
-import { confirmRole, detectRole, lowerRole, type ConnectionRole } from "./connectionRole.ts";
+import { confirmRole, detectRole, lowerRole, RoleUnknownError, type ConnectionRole } from "./connectionRole.ts";
 
 const DENIED = new ErrorReply("NOPERM User u has no permissions to run this command");
 const REJECTED: Record<string, Error> = {
@@ -35,18 +35,22 @@ describe("detectRole", () => {
     });
 
     it("does not take an unclear reply to the admin probe as Admin", async () => {
-        for (const reply of [new ErrorReply("ERR unknown command 'ACL'"), new Error("Socket closed unexpectedly")]) {
-            await assert.rejects(detectRole(connectionOf("Admin", { ACL: reply })), reply);
+        for (const reply of [new ErrorReply("ERR unknown command 'ACL'"), null]) {
+            await assert.rejects(detectRole(connectionOf("Admin", { ACL: reply })), RoleUnknownError);
         }
-        await assert.rejects(detectRole(connectionOf("Admin", { ACL: null })), /accepted an invalid rule/);
     });
 
     it("does not take an unclear reply to the write probe as write access", async () => {
-        for (const reply of [new ErrorReply("ERR unknown command 'GRAPH.QUERY'"), new Error("Socket closed unexpectedly")]) {
-            await assert.rejects(detectRole(connectionOf("Read-Write", { "GRAPH.QUERY": reply })), reply);
-            await assert.rejects(confirmRole(connectionOf("Read-Write", { "GRAPH.QUERY": reply }), "Read-Write"), reply);
+        for (const reply of [new ErrorReply("ERR unknown command 'GRAPH.QUERY'"), null]) {
+            await assert.rejects(detectRole(connectionOf("Read-Write", { "GRAPH.QUERY": reply })), RoleUnknownError);
+            await assert.rejects(confirmRole(connectionOf("Read-Write", { "GRAPH.QUERY": reply }), "Read-Write"), RoleUnknownError);
         }
-        await assert.rejects(detectRole(connectionOf("Read-Write", { "GRAPH.QUERY": null })), /accepted a missing query/);
+    });
+
+    it("passes on a lost connection as it is, so the caller can reconnect", async () => {
+        const lost = new Error("Socket closed unexpectedly");
+        await assert.rejects(detectRole(connectionOf("Admin", { ACL: lost })), lost);
+        await assert.rejects(detectRole(connectionOf("Read-Write", { "GRAPH.QUERY": lost })), lost);
     });
 });
 

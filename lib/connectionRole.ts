@@ -15,6 +15,19 @@ export function lowerRole(a: ConnectionRole, b: ConnectionRole): ConnectionRole 
     return ROLES.indexOf(a) <= ROLES.indexOf(b) ? a : b;
 }
 
+/**
+ * The server answered a probe in a way that shows neither role. The connection itself works,
+ * so this is a temporary refusal, not a dead socket and not an invalid session.
+ */
+export class RoleUnknownError extends Error {
+    constructor(reply: string) {
+        super(`Could not determine the database user's role: ${reply}`);
+    }
+}
+
+/** A server reply that proves nothing; a lost connection stays the error it is. */
+const unclear = (error: unknown) => (error instanceof ErrorReply ? new RoleUnknownError(error.message) : error);
+
 const isDenied = (error: unknown) => error instanceof ErrorReply && error.message.startsWith("NOPERM");
 
 /**
@@ -28,9 +41,9 @@ async function canManageUsers(connection: CommandConnection): Promise<boolean> {
     } catch (error) {
         if (isDenied(error)) return false;
         if (error instanceof ErrorReply && error.message.includes("Error in ACL SETUSER modifier")) return true;
-        throw error;
+        throw unclear(error);
     }
-    throw new Error("ACL SETUSER accepted an invalid rule; the user's role is unknown");
+    throw new RoleUnknownError("ACL SETUSER accepted an invalid rule");
 }
 
 /**
@@ -43,9 +56,9 @@ async function canWrite(connection: CommandConnection): Promise<boolean> {
     } catch (error) {
         if (isDenied(error)) return false;
         if (error instanceof ErrorReply && error.message.includes("wrong number of arguments")) return true;
-        throw error;
+        throw unclear(error);
     }
-    throw new Error("GRAPH.QUERY accepted a missing query; the user's role is unknown");
+    throw new RoleUnknownError("GRAPH.QUERY accepted a missing query");
 }
 
 export async function detectRole(connection: CommandConnection): Promise<ConnectionRole> {

@@ -1402,3 +1402,71 @@ test("getClient does not raise a stored role when it has to reconnect", async (t
     assert.equal(current.clients.length, 1);
     assert.equal(result.user.role, "Read-Only");
 });
+
+const unclearReply = new ErrorReply("ERR unknown command 'ACL'");
+
+async function assertRoleUnknown(result: unknown) {
+    assert.ok(result instanceof NextResponse);
+    assert.equal(result.status, 503);
+    // The browser signs out on this header, which would drop every saved connection.
+    assert.equal(result.headers.get("X-Session-Invalid"), null);
+    assert.match((await result.json()).message, /try again/);
+}
+
+test("newClient closes and forgets a client whose role it cannot detect", async () => {
+    const current = reset();
+    current.aclError = unclearReply;
+
+    await assert.rejects(options.newClient({}, "unknown-role"), /Could not determine/);
+
+    assert.equal(current.clients[0].client.closeCount, 1);
+    await options.closeCachedConnection("unknown-role");
+    assert.equal(current.clients[0].client.closeCount, 1);
+});
+
+test("getClient keeps the session and the healthy client when the role check is unclear", async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord({ role: "Admin" }));
+    const request = () => options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    // While reconnecting: the new client is closed.
+    current.aclError = unclearReply;
+    await assertRoleUnknown(await request());
+    assert.equal(current.clients[0].client.closeCount, 1);
+
+    // On a cached client: it is kept, and works again once the check does.
+    current.aclError = undefined;
+    assert.ok("client" in await request());
+    current.aclError = unclearReply;
+    await assertRoleUnknown(await request());
+    current.aclError = undefined;
+    const recovered = await request();
+    assert.ok("client" in recovered);
+    assert.strictEqual(recovered.client, current.clients[1].client);
+    assert.equal(current.clients[1].client.closeCount, 0);
+    assert.equal(current.clients.length, 2);
+});
+
+test("getClient does not report an API token as revoked when the role check is unclear", async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.after(() => options.closeCachedConnection("pat:pat-unclear"));
+    const current = reset();
+    current.headers = new Headers({ Authorization: "Bearer personal-token" });
+    current.jwtPayload = {
+        sub: "pat-user", jti: "pat-unclear", pbv: 1, username: "alice", role: "Admin", host: "db.example", port: 6380, tls: false,
+    };
+    const request = () => options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    current.aclError = unclearReply;
+    await assertRoleUnknown(await request());
+    assert.equal(current.clients[0].client.closeCount, 1);
+    current.aclError = undefined;
+    assert.ok("client" in await request());
+    current.aclError = unclearReply;
+    await assertRoleUnknown(await request());
+    assert.equal(current.clients[1].client.closeCount, 0);
+    assert.equal(current.clients.length, 2);
+});

@@ -113,7 +113,12 @@ when it is made outside the browser. An upgrade needs a new login or a new token
 
 A downgrade does not revoke anything: if the user gets the permission back later, sessions
 and tokens from before the downgrade have their old role again. To end them for good,
-revoke the user's API tokens and have them sign in again.
+revoke the user's API tokens and have them sign out of every browser they are signed in
+to; signing in again does not end an older session. Sessions also end on their own at
+most 24 hours after sign-in.
+
+If the database gives an unexpected answer to the permission check, the request is refused
+with 503 and the session is kept.
 
 Replacing a user's role also clears existing ACL selectors, so selectors cannot
 retain permissions outside the replacement role and key patterns.
