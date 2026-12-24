@@ -44,7 +44,13 @@ describe("parseAllowedHosts", () => {
     });
 
     it("keeps a colon-bearing value that is not a valid IPv6 literal as-is", () => {
-        assert.deepEqual(parseAllowedHosts("[gg::1]"), [{ host: "gg::1", port: null }]);
+        assert.deepEqual(parseAllowedHosts("gg::1:2"), [{ host: "gg::1:2", port: null }]);
+    });
+
+    it("throws when brackets hold anything but an IPv6 address, instead of widening the list", () => {
+        for (const value of ["[gg::1]", "[db.internal]:6379", "db.internal:6379,[db.internal]"]) {
+            assert.throws(() => parseAllowedHosts(value), /must look like \[::1\]/, value);
+        }
     });
 
     it("throws on an invalid explicit port instead of allowing any port", () => {
