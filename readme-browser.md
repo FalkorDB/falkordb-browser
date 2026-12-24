@@ -94,7 +94,8 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
 ### Authentication & access control
 - Uses **NextAuth** (credentials-backed) for authentication.
 - UI capabilities are role-aware:
-  - **Read-Only** users cannot create graphs.
+  - **Read-Only** users cannot create graphs, and cannot run `LOAD CSV`: FalkorDB allows it
+    in read-only mode, where it could read the database's import folder or fetch URLs.
   - **Admin** users can access database configuration and user-management sections in settings.
 
 ### Settings
