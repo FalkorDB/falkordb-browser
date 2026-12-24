@@ -1472,6 +1472,6 @@ test.describe("Chat API validation", () => {
     const response = await apiCall.postChatModels({ key: apiKey }, false);
 
     expect(response.status).toBe(401);
-    expect(response.body.error).toBe("Unauthorized");
+    expect(response.body.error).toBe("Not authenticated");
   });
 });
