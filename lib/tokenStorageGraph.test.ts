@@ -93,7 +93,10 @@ describe("isTokenStorageGraphPath", () => {
         }
         const config = { ...url, PAT_FALKORDB_GRAPH_NAME: "config" };
         assert.equal(isTokenStorageGraphPath("/api/graph/config/RESULTSET_SIZE", config), false);
-        assert.equal(isTokenStorageGraphPath("/api/graph/%63onfig/MAX_QUEUED_QUERIES", config), false);
+        // Next.js matches the fixed name against the raw path, so an encoded one reaches the graph routes.
+        assert.equal(isTokenStorageGraphPath("/api/graph/%63onfig/count", config), true);
+        assert.equal(isTokenStorageGraphPath("/api/graph/%63onfig/0", config), true);
+        assert.equal(isTokenStorageGraphPath("/api/graph/%63onfig", config), true);
         assert.equal(isTokenStorageGraphPath("/api/graph/stubs/export", { ...url, PAT_FALKORDB_GRAPH_NAME: "stubs" }), true);
         assert.equal(isTokenStorageGraphPath("/api/graph/toString", { ...url, PAT_FALKORDB_GRAPH_NAME: "toString" }), true);
     });
