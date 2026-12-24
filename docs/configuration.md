@@ -1,6 +1,6 @@
 # Configuration and operations
 
-How to run FalkorDB Browser in production: public URLs, authentication, sessions, token storage, preconfigured connections and CSV import storage. Most environment variables are listed in [`.env.local.template`](../.env.local.template); a few, such as `API_TOKEN_FALKORDB_URL`, the `PAT_FALKORDB_*` variables and `NODE_EXTRA_CA_CERTS`, are documented only on this page. Kubernetes users set the same values through the [Helm chart](../helm/falkordb-browser/README.md).
+How to run FalkorDB Browser in production: public URLs, authentication, sessions, token storage, preconfigured connections, CSV import storage and limits. Most environment variables are listed in [`.env.local.template`](../.env.local.template); a few, such as `API_TOKEN_FALKORDB_URL`, the `PAT_FALKORDB_*` variables and `NODE_EXTRA_CA_CERTS`, are documented only on this page. Kubernetes users set the same values through the [Helm chart](../helm/falkordb-browser/README.md).
 
 FalkorDB Browser supports FalkorDB 4.x and 6.x, including Valkey-backed 6.x images and
 Redis-backed `-redis` images.
@@ -329,15 +329,26 @@ Notes:
 - For local non-TLS MinIO (`http://localhost:9000`), prefer `CSV_STORAGE=local` with `CSV_LOCAL_LOAD_URI_MODE=file`.
 - MinIO console is available at `http://localhost:9001` (user/password: `minioadmin`/`minioadmin`).
 
+## Limits
+
+| Limit | Default | When exceeded | Setting |
+| --- | --- | --- | --- |
+| Size of a Cypher query request | 10 MB | `413` | not configurable |
+| Size of any other API request, such as a chat message, a property value or a UDF library | 1 MB | `413` | not configurable |
+| Size of a "Fix with AI" or "Optimize" request | 64 KB | `413` | not configurable |
+| API requests from one address to one group of routes, per minute | 200 | `429` | `RATE_LIMIT_MAX_REQUESTS` (`0` turns it off) |
+| Sign-ins with the preconfigured connection from one address, per minute | 10 | `429` | `PRECONFIGURED_SIGN_IN_MAX_REQUESTS` (`0` turns it off) |
+
+The query limit covers the whole request, so a query with many quotes or line breaks reaches it
+a little earlier. To import more data than fits in one query, use `LOAD CSV` or split the query.
+File uploads have their own limits; see [CSV import storage](#csv-import-storage).
+
 ## Query execution
 
 Aborting a graph-query request stops its SSE output, but does not cancel an
 already-running database query: the current driver has no per-query cancellation
 API. Existing query timeouts still apply; shared database connections are not
 closed to cancel an individual request.
-
-An API request may carry up to 10 MB for a Cypher query and 1 MB for anything else; a
-larger one is refused with `413`. File uploads have their own limits.
 
 Query-stream infrastructure failures return a generic server-error message;
 raw backend details remain in server logs. Query/input errors retain their
