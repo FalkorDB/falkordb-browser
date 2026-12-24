@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "../../../test-env.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
@@ -201,12 +202,7 @@ test("PATCH returns a server error when session resolution fails", async (t) => 
 });
 
 test("PATCH refuses the token graph as the source before selecting it", async (t) => {
-    const saved = process.env.PAT_FALKORDB_HOST;
-    t.after(() => {
-        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
-        else process.env.PAT_FALKORDB_HOST = saved;
-    });
-    process.env.PAT_FALKORDB_HOST = "tokens";
+    replaceEnv(t, tokenStorageEnv(true));
     const state = harness();
 
     const response = await PATCH(patchRequest({ sourceName: "token_management" }), routeParams());

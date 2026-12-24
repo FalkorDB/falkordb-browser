@@ -24,6 +24,7 @@ describe("usesFalkorDBTokenStorage", () => {
         const saved = { ...process.env };
         try {
             delete process.env.API_TOKEN_FALKORDB_URL;
+            delete process.env.FALKORDB_ALLOWED_HOSTS;
             process.env.PAT_FALKORDB_HOST = "tokens";
             process.env.PAT_FALKORDB_GRAPH_NAME = "tok";
             assert.equal(usesFalkorDBTokenStorage(), true);
@@ -80,6 +81,21 @@ describe("isTokenStorageGraphPath", () => {
             "/api/graph/%E0%A4%A",
         ]) assert.equal(isTokenStorageGraphPath(path, url), false, path);
         assert.equal(isTokenStorageGraphPath("/api/graph/token_management", {}), false);
+    });
+
+    it("leaves the fixed config and stubs routes alone, but not deeper graph routes", () => {
+        for (const name of ["config", "stubs"]) {
+            const env = { ...url, PAT_FALKORDB_GRAPH_NAME: name };
+            assert.equal(isTokenStorageGraphPath(`/api/graph/${name}`, env), false, name);
+            assert.equal(isTokenStorageGraphPath(`/api/graph/${name}/`, env), false, name);
+            assert.equal(isTokenStorageGraphPath(`/api/graph/${name}/count/nodes`, env), true, name);
+            assert.equal(isTokenStorageGraphPath(`/api/graph/${name}/node/1/label`, env), true, name);
+        }
+        const config = { ...url, PAT_FALKORDB_GRAPH_NAME: "config" };
+        assert.equal(isTokenStorageGraphPath("/api/graph/config/RESULTSET_SIZE", config), false);
+        assert.equal(isTokenStorageGraphPath("/api/graph/%63onfig/MAX_QUEUED_QUERIES", config), false);
+        assert.equal(isTokenStorageGraphPath("/api/graph/stubs/export", { ...url, PAT_FALKORDB_GRAPH_NAME: "stubs" }), true);
+        assert.equal(isTokenStorageGraphPath("/api/graph/toString", { ...url, PAT_FALKORDB_GRAPH_NAME: "toString" }), true);
     });
 
     it("compares a malformed escape raw instead of throwing", () => {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { ErrorReply } from "@redis/client";
 import { NextRequest, NextResponse } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "../../test-env.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
@@ -421,12 +422,7 @@ test("PATCH renames from the validated source to the route graph", async () => {
 });
 
 test("PATCH refuses the token graph as the rename source", async (t) => {
-    const saved = process.env.PAT_FALKORDB_HOST;
-    t.after(() => {
-        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
-        else process.env.PAT_FALKORDB_HOST = saved;
-    });
-    process.env.PAT_FALKORDB_HOST = "tokens";
+    replaceEnv(t, tokenStorageEnv(true));
     const state = harness({ renameResult: true });
 
     const response = await PATCH(patchRequest("graph-one", { sourceName: "token_management" }), routeParams());

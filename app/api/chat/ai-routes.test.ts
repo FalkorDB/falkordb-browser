@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "../test-env.ts";
 
 const fixUrl = import.meta.resolve("./fix/route.ts");
 const optimizeUrl = import.meta.resolve("./optimize/route.ts");
@@ -187,12 +188,7 @@ test("both endpoints map provider errors, timeouts and cancellations", async (t)
 });
 
 test("optimizer refuses the token graph before reading its plan", async (t) => {
-    const saved = process.env.PAT_FALKORDB_HOST;
-    t.after(() => {
-        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
-        else process.env.PAT_FALKORDB_HOST = saved;
-    });
-    process.env.PAT_FALKORDB_HOST = "tokens";
+    replaceEnv(t, tokenStorageEnv(true));
     const calls = session();
     const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({}));
 

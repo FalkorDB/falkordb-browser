@@ -3,7 +3,8 @@
  * (`API_TOKEN_FALKORDB_URL` or `PAT_FALKORDB_HOST`). If that FalkorDB is also one users
  * connect to, the graph is reachable like any other: every user could read all token
  * records, and a Read-Write user could change or delete them. The browser therefore
- * hides it from the graph list and refuses it on every graph route.
+ * hides it from the graph list and refuses it on every graph route. It only knows the
+ * name, not which database holds the tokens, so the name is reserved on every connection.
  *
  * That only covers access through the browser: anyone with database credentials can still
  * reach it with another client. `sharedTokenStoreWarning` tells operators to keep the token
@@ -30,9 +31,16 @@ export function isTokenStorageGraph(name: string, env: Env = process.env): boole
     return usesFalkorDBTokenStorage(env) && name === tokenGraphName(env);
 }
 
+/**
+ * Fixed routes under `/api/graph` and how many path segments follow their name:
+ * `/config`, `/config/<name>` and `/stubs` are not graph routes. Deeper paths such as
+ * `/config/count/nodes` do reach the graph routes, so they stay checked.
+ */
+const FIXED_GRAPH_ROUTES: Record<string, number> = { config: 1, stubs: 0 };
+
 /** Whether an `/api/graph/<graph>/…` path names the token graph. */
 export function isTokenStorageGraphPath(pathname: string, env: Env = process.env): boolean {
-    const [, api, graphs, segment] = pathname.split("/");
+    const [, api, graphs, segment, ...rest] = pathname.split("/");
     if (api !== "api" || graphs !== "graph" || !segment) return false;
     let name = segment;
     try {
@@ -40,6 +48,7 @@ export function isTokenStorageGraphPath(pathname: string, env: Env = process.env
     } catch {
         // Malformed escapes: compare the raw segment; the route rejects it anyway.
     }
+    if (Object.hasOwn(FIXED_GRAPH_ROUTES, name) && rest.filter(Boolean).length <= FIXED_GRAPH_ROUTES[name]) return false;
     return isTokenStorageGraph(name, env);
 }
 

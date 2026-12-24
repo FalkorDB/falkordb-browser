@@ -6,6 +6,7 @@ import {
     isPreconfiguredSignIn,
 } from "@/lib/rateLimitKey";
 import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraphPath } from "@/lib/tokenStorageGraph";
+import { getCorsHeaders } from "@/app/api/utils";
 
 /**
  * Simple in-memory sliding-window rate limiter.
@@ -155,9 +156,10 @@ export async function proxy(request: NextRequest) {
     // surface as "Failed to parse upload." while localhost still works.
     // Keep API rate limiting above, but skip CSP nonce/header mutation here.
     if (pathname.startsWith("/api/")) {
-        // Every graph route, whatever its method or sub-path, as if the graph did not exist.
-        if (isTokenStorageGraphPath(pathname)) {
-            return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404 });
+        // Every graph route, whatever its sub-path, as if the graph did not exist. A CORS
+        // preflight still gets the route's normal answer, so trusted origins can read the 404.
+        if (request.method !== "OPTIONS" && isTokenStorageGraphPath(pathname)) {
+            return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
         }
         return NextResponse.next();
     }

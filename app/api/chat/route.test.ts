@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { NextRequest, NextResponse } from "next/server.js";
 import ts from "typescript";
+import replaceEnv, { tokenStorageEnv } from "../test-env.ts";
 
 type ChatFixture = {
     session: unknown;
@@ -192,12 +193,7 @@ test("chat forwards UDF context only when the graph module supports it", async (
 
 test("chat treats the token graph as missing while tokens are stored in FalkorDB", async (t) => {
     t.mock.method(console, "error", () => {});
-    const saved = process.env.PAT_FALKORDB_HOST;
-    t.after(() => {
-        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
-        else process.env.PAT_FALKORDB_HOST = saved;
-    });
-    process.env.PAT_FALKORDB_HOST = "tokens";
+    replaceEnv(t, tokenStorageEnv(true));
     const { current, graphQueries } = fixture({ graphs: ["people", "token_management"] });
 
     const response = await post({ ...body, graphName: "token_management" });

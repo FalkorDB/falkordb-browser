@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { registerHooks } from "node:module";
 import { NextRequest } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "./api/test-env.ts";
 
 const PROXY_URL = new URL("../proxy.ts", import.meta.url).href;
 const RATE_LIMIT_KEY_URL = new URL("../lib/rateLimitKey.ts", import.meta.url).href;
@@ -37,6 +38,9 @@ const hooks = registerHooks({
             }
             if (specifier === "@/lib/tokenStorageGraph") {
                 return nextResolve(new URL("../lib/tokenStorageGraph.ts", import.meta.url).href, context);
+            }
+            if (specifier === "@/app/api/utils") {
+                return nextResolve(new URL("./api/utils.ts", import.meta.url).href, context);
             }
             if (specifier === "next/server") {
                 return nextResolve("next/server.js", context);
@@ -213,13 +217,8 @@ test("production CSP omits development eval permission and retains security dire
 
 test("proxy answers every route of the token graph with 404 while tokens are stored in FalkorDB", async (t) => {
     setRateLimits("0", "0");
-    const saved = process.env.PAT_FALKORDB_HOST;
-    t.after(() => {
-        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
-        else process.env.PAT_FALKORDB_HOST = saved;
-    });
 
-    delete process.env.PAT_FALKORDB_HOST;
+    replaceEnv(t, tokenStorageEnv(false));
     assert.equal((await proxy(request("/api/graph/token_management"))).status, 200);
 
     process.env.PAT_FALKORDB_HOST = "tokens";
@@ -236,4 +235,18 @@ test("proxy answers every route of the token graph with 404 while tokens are sto
     }
     assert.equal((await proxy(request("/api/graph/people"))).status, 200);
     assert.equal((await proxy(request("/api/graph"))).status, 200);
+});
+
+test("the token graph's 404 carries CORS headers, and its preflight reaches the route", async (t) => {
+    setRateLimits("0", "0");
+    replaceEnv(t, { ...tokenStorageEnv(true), ALLOWED_ORIGINS: "https://trusted.example" });
+    const headers = { origin: "https://trusted.example" };
+
+    const rejected = await proxy(request("/api/graph/token_management", { method: "DELETE", headers }));
+    assert.equal(rejected.status, 404);
+    assert.equal(rejected.headers.get("Access-Control-Allow-Origin"), "https://trusted.example");
+
+    const preflight = await proxy(request("/api/graph/token_management", { method: "OPTIONS", headers }));
+    assert.equal(preflight.status, 200);
+    assert.equal(preflight.headers.get("x-middleware-next"), "1");
 });
