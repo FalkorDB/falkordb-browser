@@ -18,6 +18,10 @@
 
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { globToRegExp } from './glob.mjs';
+import { serverLines } from './falkordb-lines.mjs';
+
+export { globToRegExp };
 
 const GITHUB = 'https://api.github.com';
 const CODECOV = 'https://api.codecov.io/api/v2/github';
@@ -91,6 +95,17 @@ export const MATRIX_PLAYWRIGHT = {
   ])),
 };
 
+// The jobs of a pull request that tests the 6.x line only (falkordb-lines.mjs).
+// Its coverage is its own uploads: no 4.x coverage is carried forward, since a 4.x
+// report covers the very sources the pull request changes.
+export const MATRIX_PLAYWRIGHT_6X = Object.fromEntries(Object.entries(MATRIX_PLAYWRIGHT)
+  .filter(([name]) => !name.includes('(FalkorDB 4.x')));
+
+/** Whether a Playwright workflow's matrices take the `decide` job's server lines. */
+export function choosesLines(workflow) {
+  return /^\s*falkordb:\s*\$\{\{\s*fromJSON\(needs\.decide\.outputs\.lines\)\s*\}\}\s*(?:#.*)?$/m.test(workflow);
+}
+
 // The branches the gate guards (branch protection requires it there).
 const PROTECTED = ['main', 'staging'];
 
@@ -142,30 +157,6 @@ function matrixJobs(workflow) {
   });
 }
 
-/** A GitHub path filter glob as a regular expression over a repository path. */
-export function globToRegExp(glob) {
-  let re = '';
-  for (let i = 0; i < glob.length; i += 1) {
-    const c = glob[i];
-    if (c === '*' && glob[i + 1] === '*') {
-      // `**/` matches any number of directories, `**` anything.
-      if (glob[i + 2] === '/') {
-        re += '(?:.*/)?';
-        i += 2;
-      } else {
-        re += '.*';
-        i += 1;
-      }
-    } else if (c === '*') {
-      re += '[^/]*';
-    } else if (c === '?') {
-      re += '[^/]';
-    } else {
-      re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    }
-  }
-  return new RegExp(`^${re}$`);
-}
 
 /**
  * The `paths` and `paths-ignore` filters of one event (`push` or
@@ -637,6 +628,7 @@ export async function gate({
   const baseDefinitions = new Map();
   let matrix = false;
   let baseMatrixSmoke = false;
+  let baseChoosesLines = false;
   for (const [name, { file }] of Object.entries(COVERAGE_WORKFLOWS)) {
     const definitions = new Map();
     for (const ref of new Set([baseSha, sha])) {
@@ -654,6 +646,7 @@ export async function gate({
         const coverageJobs = matrixJobs(workflow);
         if (coverageJobs.length) matrix = true;
         if (ref === baseSha && coverageJobs.some((job) => job.id === 'smoke-tests' && job.smoke)) baseMatrixSmoke = true;
+        if (ref === baseSha && choosesLines(workflow)) baseChoosesLines = true;
       }
     }
     // A changed workflow cannot exploit the 300-file limit to hide a base
@@ -718,10 +711,25 @@ export async function gate({
   // path-filtered Playwright workflow did not run. Before that migration,
   // retain the legacy Build smoke requirement even if the head uses a matrix.
   const matrixRequirements = matrix && (expected.includes('Playwright Tests') || baseMatrixSmoke);
+  // A pull request may leave the 4.x line out only when the trusted base chooses
+  // lines per trigger, this gate's own copy of the line policy (the default
+  // branch's, not the pull request's) allows 6.x only for every file it changes,
+  // renames' old paths included, and no 4.x job ran. Its 6.x jobs are still
+  // required: a broken build fails them too.
+  const ran = playwrightRun ? jobs.get(playwrightRun.id) : [];
+  const changedPaths = changes.flatMap((change) => [change.filename, change.previous_filename].filter(Boolean));
+  const skips4x = Boolean(pr) && matrixRequirements && baseChoosesLines
+    && expected.includes('Playwright Tests')
+    && !serverLines('pull_request', changedPaths, changes.length).includes(4)
+    && !ran.some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name) && !Object.hasOwn(MATRIX_PLAYWRIGHT_6X, job.name));
   const workflows = matrixRequirements ? {
     ...COVERAGE_WORKFLOWS,
     Build: { ...COVERAGE_WORKFLOWS.Build, flags: ['unit'], jobs: { build: COVERAGE_WORKFLOWS.Build.jobs.build } },
-    'Playwright Tests': { ...COVERAGE_WORKFLOWS['Playwright Tests'], flags: ['e2e', 'smoke'], jobs: MATRIX_PLAYWRIGHT },
+    'Playwright Tests': {
+      ...COVERAGE_WORKFLOWS['Playwright Tests'],
+      flags: ['e2e', 'smoke'],
+      jobs: skips4x ? MATRIX_PLAYWRIGHT_6X : MATRIX_PLAYWRIGHT,
+    },
   } : COVERAGE_WORKFLOWS;
   const failed = unsuccessful(expected, runs, jobs, workflows);
   if (failed.length) {

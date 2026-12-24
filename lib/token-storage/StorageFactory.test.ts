@@ -91,3 +91,30 @@ test("either a token database URL or a PAT host selects FalkorDB storage", (t) =
     StorageFactory.reset();
   }
 });
+
+test("FalkorDB token storage warns when users may connect to the token store", (t) => {
+  clearEnvironment(t);
+  const savedAllowed = process.env.FALKORDB_ALLOWED_HOSTS;
+  t.after(() => {
+    if (savedAllowed === undefined) delete process.env.FALKORDB_ALLOWED_HOSTS;
+    else process.env.FALKORDB_ALLOWED_HOSTS = savedAllowed;
+  });
+  const warn = t.mock.method(console, "warn", () => {});
+  process.env.API_TOKEN_FALKORDB_URL = "falkor://tokens.example:6390";
+
+  delete process.env.FALKORDB_ALLOWED_HOSTS;
+  assert.ok(StorageFactory.getStorage() instanceof FalkorDBTokenStorage);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0].arguments[0]), /tokens\.example:6390, which users can also connect to/);
+
+  StorageFactory.reset();
+  process.env.FALKORDB_ALLOWED_HOSTS = "users.example";
+  StorageFactory.getStorage();
+  assert.equal(warn.mock.callCount(), 1);
+
+  StorageFactory.reset();
+  delete process.env.FALKORDB_ALLOWED_HOSTS;
+  process.env.API_TOKEN_FALKORDB_URL = "not a url";
+  assert.ok(StorageFactory.getStorage() instanceof FalkorDBTokenStorage);
+  assert.equal(warn.mock.callCount(), 1);
+});

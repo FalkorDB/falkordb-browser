@@ -2,6 +2,7 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { NextResponse, NextRequest } from "next/server";
 import { duplicateGraph, validateBody } from "../../../validate-body";
 import { getCorsHeaders, corsPreflight } from "../../../utils";
+import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraph } from "@/lib/tokenStorageGraph";
 
 export const OPTIONS = corsPreflight;
 
@@ -40,6 +41,10 @@ export async function PATCH(
       }
 
       const { sourceName } = validation.data;
+      // The proxy refuses the token graph as the target; the source comes from the body.
+      if (isTokenStorageGraph(sourceName)) {
+        return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
+      }
       const copy = await client.selectGraph(sourceName).copy(graphId);
 
       // The name of the graph the copy created, which the UI then selects

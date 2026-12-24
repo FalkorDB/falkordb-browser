@@ -90,11 +90,13 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+  # The image scan takes ~4 minutes and is not a required check: it runs on pushes
+  # to main and staging, and daily-security-scan.yml rescans every day.
   security-scan:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
       security-events: write
     steps:
       - name: Checkout
@@ -167,70 +169,6 @@ jobs:
         if: always() && steps.check-sarif.outputs.sarif_exists == 'true'
         with:
           sarif_file: 'trivy-results.sarif'
-
-      - name: Generate Trivy report for PR
-        if: github.event_name == 'pull_request'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        continue-on-error: true
-        with:
-          image-ref: 'falkordb/falkordb-browser:test'
-          format: 'table'
-          output: 'trivy-results.txt'
-          ignore-unfixed: true
-          scanners: 'vuln'
-          vuln-type: 'os,library'
-          severity: 'HIGH,CRITICAL'
-          version: 'v0.72.0'
-          skip-setup-trivy: true
-
-      - name: Comment PR with Trivy results
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const fs = require('fs');
-            
-            let comment;
-            if (fs.existsSync('trivy-results.txt')) {
-              const report = fs.readFileSync('trivy-results.txt', 'utf8');
-              comment = `## 🔒 Trivy Security Scan Results\n\n\`\`\`\n${report}\n\`\`\`\n`;
-            } else {
-              comment = `## 🔒 Trivy Security Scan Results\n\n✅ No HIGH or CRITICAL vulnerabilities detected in the Docker image.`;
-            }
-            
-            // Find existing comment
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-            
-            const botComment = comments.find(comment => 
-              comment.user.type === 'Bot' && 
-              comment.body.includes('🔒 Trivy Security Scan Results')
-            );
-            
-            try {
-              if (botComment) {
-                // Update existing comment
-                await github.rest.issues.updateComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: botComment.id,
-                  body: comment
-                });
-              } else {
-                // Create new comment
-                await github.rest.issues.createComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: context.issue.number,
-                  body: comment
-                });
-              }
-            } catch (error) {
-              console.error('Error posting comment:', error);
-            }
 
       - name: Enforce HIGH/CRITICAL vulnerability threshold
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

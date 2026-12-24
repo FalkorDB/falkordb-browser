@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { ErrorReply } from "@redis/client";
 import { NextRequest, NextResponse } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "../../test-env.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../utils.ts", import.meta.url).href;
@@ -13,6 +14,8 @@ const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const queryStreamUrl = new URL("../../query-stream.ts", import.meta.url).href;
 const tutorialTtlUrl = new URL("../tutorial-ttl.ts", import.meta.url).href;
 const tutorialDemoGraphsUrl = new URL("../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
+const readOnlyLoadCsvUrl = new URL("../../../../lib/readOnlyLoadCsv.ts", import.meta.url).href;
+const tokenStorageGraphUrl = new URL("../../../../lib/tokenStorageGraph.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphPrimaryRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery(graph, query, isReadOnly, options) { return globalThis.__graphPrimaryRouteTest.runQuery(graph, query, isReadOnly, options); }";
 
@@ -55,6 +58,8 @@ registerHooks({
             }
             if (specifier === "../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
             if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
+            if (specifier === "@/lib/readOnlyLoadCsv") return { url: readOnlyLoadCsvUrl, shortCircuit: true };
+            if (specifier === "@/lib/tokenStorageGraph") return nextResolve(tokenStorageGraphUrl, context);
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         if (context.parentURL === utilsUrl && specifier === "./run-query.ts") {
@@ -418,6 +423,17 @@ test("PATCH renames from the validated source to the route graph", async () => {
     }]);
 });
 
+test("PATCH refuses the token graph as the rename source", async (t) => {
+    replaceEnv(t, tokenStorageEnv(true));
+    const state = harness({ renameResult: true });
+
+    const response = await PATCH(patchRequest("graph-one", { sourceName: "token_management" }), routeParams());
+
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { message: "Graph not found" });
+    assert.deepEqual(state.renameCalls, []);
+});
+
 test("PATCH reports a destination name conflict", async (t) => {
     t.mock.method(console, "error", () => {});
     const state = harness({ renameResult: null });
@@ -626,4 +642,71 @@ test("PATCH still renames a demo graph without an expiry, a demo graph to a demo
     assert.equal((await PATCH(patchRequest("renamed", { sourceName: "graph-one" }), routeParams("renamed"))).status, 200);
     assert.equal(ordinary.renameCalls.length, 1);
     assert.deepEqual(ordinary.pttlCalls, []);
+});
+
+// A read-only session must not run LOAD CSV: GRAPH.RO_QUERY would let it read the
+// database's import folder or fetch URLs. The check fails closed (lib/readOnlyLoadCsv.ts):
+// every spelling counts, and so does a mention in a string or comment.
+const LOAD_CSV_QUERIES = [
+    "LOAD CSV FROM 'file://secret.csv' AS row RETURN row",
+    "load   csv WITH HEADERS from 'https://example.com/x.csv' AS row RETURN row",
+    "/* leading comment */ LOAD\nCSV FROM 'file://x.csv' AS r RETURN r",
+    "CALL { LOAD CSV FROM 'file://x.csv' AS r RETURN r } RETURN 1",
+    "MATCH (n) RETURN 1 AS v UNION LOAD CSV FROM 'file://x.csv' AS r RETURN 1 AS v",
+    // A naive scanner ends this `//` comment at the CR and hides the clause in a string.
+    "//\r'\nLOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
+    // A full toUpperCase() turns ß into SS and shifts every later index off the query.
+    "// ß\nLOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
+    // FalkorDB 4.x reads the parameter p=1 and then runs LOAD CSV.
+    "CYPHER p=1LOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
+    "RETURN 'LOAD CSV' AS text",
+    "MATCH (n) // LOAD CSV\nRETURN n",
+];
+const NOT_LOAD_CSV = ["MATCH (n) RETURN n", "MATCH (n) RETURN n.loadCsv", "RETURN 'uploadCsv' AS x"];
+
+test("POST refuses LOAD CSV for a read-only session before running anything", async () => {
+    for (const [role, path] of [["Read-Only", "graph-one"], ["Admin", "graph-one?readOnly=true"]]) {
+        for (const query of LOAD_CSV_QUERIES) {
+            const state = harness({ role });
+            const response = await POST(postRequest(path, { query }), routeParams());
+            assert.equal(response.status, 403, `${role} ${query}`);
+            assert.deepEqual(await response.json(), { message: "Read-only users cannot run LOAD CSV" });
+            assert.deepEqual(state.runQueryCalls, [], query);
+            assert.deepEqual(state.selectedGraphIds, [], query);
+        }
+    }
+});
+
+test("POST still runs a read-only query without the LOAD CSV keywords", async () => {
+    for (const query of NOT_LOAD_CSV) {
+        const state = harness({ role: "Read-Only", queryResult: { data: [] } });
+        const response = await POST(postRequest("graph-one", { query }), routeParams());
+        assert.deepEqual(await eventPayload(response, "result"), { data: [] }, query);
+        assert.deepEqual(state.runQueryCalls.map(({ query: q, isReadOnly }) => ({ q, isReadOnly })), [{ q: query, isReadOnly: true }]);
+    }
+});
+
+test("POST keeps LOAD CSV for writable sessions", async () => {
+    const state = harness({ role: "Read-Write", queryResult: { data: [] } });
+    const response = await POST(postRequest("graph-one", { query: LOAD_CSV_QUERIES[0] }), routeParams());
+    assert.deepEqual(await eventPayload(response, "result"), { data: [] });
+    assert.equal(state.runQueryCalls[0].isReadOnly, false);
+});
+
+test("GET refuses LOAD CSV for a read-only session through its SSE error", async () => {
+    for (const [role, extra] of [["Read-Only", ""], ["Admin", "&readOnly=true"]]) {
+        for (const query of LOAD_CSV_QUERIES) {
+            const state = harness({ role });
+            const response = await GET(request(`graph-one?query=${encodeURIComponent(query)}${extra}`), routeParams());
+            assert.deepEqual(await eventPayload(response, "error"), { message: "Read-only users cannot run LOAD CSV", status: 403 }, `${role} ${query}`);
+            assert.deepEqual(state.runQueryCalls, [], query);
+        }
+    }
+});
+
+test("GET keeps LOAD CSV for a writable session, though it always runs GRAPH.RO_QUERY", async () => {
+    const state = harness({ role: "Admin", queryResult: { data: [] } });
+    const response = await GET(request(`graph-one?query=${encodeURIComponent(LOAD_CSV_QUERIES[0])}`), routeParams());
+    assert.deepEqual(await eventPayload(response, "result"), { data: [] });
+    assert.equal(state.runQueryCalls[0].isReadOnly, true);
 });

@@ -50,6 +50,8 @@ describe("AI assistance OpenAPI documentation", () => {
     ]);
     assert.equal(optimize.responses["413"].description, "Request body is too large");
     assert.equal(optimize.responses["500"].description, "Internal server error");
+    // A local endpoint that redirects is refused (requestAiCompletion).
+    for (const operation of [fix, optimize]) assert.match(operation.responses["502"].description, /redirect/);
   });
 });
 
@@ -96,5 +98,29 @@ describe("User password update OpenAPI documentation", () => {
       "aclSaveStatus",
       "reauthenticationConnection",
     ]);
+  });
+});
+
+describe("Graph query OpenAPI documentation", () => {
+  it("documents the refusal of LOAD CSV for read-only sessions", () => {
+    const graph = swaggerSpec.paths["/api/graph/{graph}"];
+    assert.match(graph.post.responses["403"].description, /read-only session.*LOAD CSV/);
+    assert.match(graph.get.responses["200"].description, /LOAD CSV.*status 403/);
+  });
+});
+
+describe("Token graph OpenAPI documentation", () => {
+  it("documents that the token graph is hidden and refused", () => {
+    assert.match(swaggerSpec.info.description, /token_management.*404/s);
+    assert.match(swaggerSpec.paths["/api/graph"].get.description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/graph/{graph}"].patch.responses["404"].description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/graph/{graph}/duplicate"].patch.responses["404"].description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/chat/optimize"].post.responses["404"].description, /token graph/);
+  });
+});
+
+describe("Model list OpenAPI documentation", () => {
+  it("documents that a redirect from a local endpoint is refused with 502", () => {
+    assert.match(swaggerSpec.paths["/api/chat/models"].post.responses["502"].description, /redirect/);
   });
 });

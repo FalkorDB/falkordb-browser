@@ -62,6 +62,23 @@ show a separate error; no preliminary database probe is made. The former
 have been removed. Normal login still accepts user-supplied database addresses,
 so deployments should restrict outbound network access as appropriate.
 
+`POST /api/auth/tokens/credentials` is reachable **without an application
+session** (it exists so a CLI or external caller can exchange database
+credentials for a token) and takes the destination host and port from the
+request. On a public or shared deployment that is an SSRF/pivot surface: the
+server will connect wherever the caller points it. Set `FALKORDB_ALLOWED_HOSTS`
+to a comma-separated allowlist of `host` or `host:port` entries (an entry with
+no port allows any port on that host) to restrict every connection the server
+makes on a user's behalf — the credentials route, URL login and reconnect. A
+destination that is not on the list is refused with the same error as an
+unreachable host, so the response does not reveal which internal ports are open.
+A malformed value (an invalid port, a missing host, or separators with no hosts)
+fails closed: every connection is refused and the server log names the problem.
+Leaving it **unset** keeps the current behaviour (any address), which suits
+self-hosted and development use where the server is trusted to reach arbitrary
+databases. When you also configure a [preconfigured connection](#start-already-connected-preconfigured-connection),
+include its host in the allowlist.
+
 Session connections must have an active stored connection record. Removing the
 last connection requires a fresh login; old sessions without a connection ID
 must also sign in again instead of reconnecting from cookie fields.
@@ -80,6 +97,28 @@ Ambiguous legacy graph keys that could belong to another connection are left
 untouched rather than copied across scopes; this can require manual recovery.
 
 ## Users and roles
+
+The browser derives a user's role from their database permissions:
+
+| Role | Database permission |
+| --- | --- |
+| Admin | may run `ACL SETUSER` |
+| Read-Write | may run `GRAPH.QUERY` |
+| Read-Only | neither |
+
+Being allowed to read ACLs (`ACL GETUSER`) does not make a user an Admin. The role is
+stored at login, and in an API token when it is created. Every request confirms it with
+the database, so a downgrade applies at once to open sessions and existing tokens, even
+when it is made outside the browser. An upgrade needs a new login or a new token.
+
+A downgrade does not revoke anything: if the user gets the permission back later, sessions
+and tokens from before the downgrade have their old role again. To end them for good,
+revoke the user's API tokens and have them sign out of every browser they are signed in
+to; signing in again does not end an older session. Sessions also end on their own at
+most 24 hours after sign-in.
+
+If the database gives an unexpected answer to the permission check, the request is refused
+with 503 and the session is kept.
 
 Replacing a user's role also clears existing ACL selectors, so selectors cannot
 retain permissions outside the replacement role and key patterns.
@@ -114,6 +153,18 @@ or hostname verification.
 
 Redis URL schemes default to port 6379; the FalkorDB URL aliases and legacy
 `PAT_FALKORDB_*` fallback retain their existing port 6380 default.
+
+**Keep the token store away from users.** Token records live in the graph named by
+`PAT_FALKORDB_GRAPH_NAME` (default `token_management`). The browser hides that graph
+from the graph list and answers 404 for it on every graph route. It cannot tell which
+database a session uses, so the name is reserved on **every** connection: a user graph
+with the same name elsewhere is hidden too (its data is untouched). Choose a name no
+user graph has. Anyone with credentials for the database that holds it can still read or
+change token records with another client (`redis-cli`, an SDK). Point
+`API_TOKEN_FALKORDB_URL` at a FalkorDB users do not log in to, and keep it out of
+`FALKORDB_ALLOWED_HOSTS`. When token storage is first used (the first login or API token
+request), the browser logs a warning if users may connect to the token store: when
+`FALKORDB_ALLOWED_HOSTS` is unset, or lists the token store's host and port.
 
 ## Start already connected (preconfigured connection)
 

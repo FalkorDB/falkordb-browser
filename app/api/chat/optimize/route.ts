@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildOptimizeMessages, parseOptimizeResponse } from "@/lib/aiOptimize";
 import { resolveFixTarget } from "@/lib/aiFix";
+import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraph } from "@/lib/tokenStorageGraph";
 import { getClient } from "../../auth/[...nextauth]/options";
 import { optimizeRequest, validateBody } from "../../validate-body";
 import { getCorsHeaders, corsPreflight } from "../../utils";
@@ -47,6 +48,10 @@ export async function POST(request: NextRequest) {
   const resolved = resolveFixTarget({ modelSource, model, key, localProvider, localEndpoint });
   if (!resolved.ok) {
     return NextResponse.json({ error: resolved.error }, { status: 400, headers: getCorsHeaders(request) });
+  }
+
+  if (isTokenStorageGraph(graphName)) {
+    return NextResponse.json({ error: TOKEN_GRAPH_NOT_FOUND.message }, { status: 404, headers: getCorsHeaders(request) });
   }
 
   let plan: readonly string[];

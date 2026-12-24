@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { getCorsHeaders, corsPreflight } from "@/app/api/utils";
+import { isTokenStorageGraph } from "@/lib/tokenStorageGraph";
 
 export const OPTIONS = corsPreflight;
 
@@ -22,7 +23,8 @@ export async function GET(request: Request) {
       // writes a `<name>_schema` graph any more. Deployments upgraded from the
       // versions that did still hold them, and they are not graphs the user
       // picked — keep hiding them rather than re-exposing them here.
-      const graphNames = result.filter((name) => !name.endsWith("_schema"));
+      // The token graph, when tokens are stored in this database, is not the user's either.
+      const graphNames = result.filter((name) => !name.endsWith("_schema") && !isTokenStorageGraph(name));
 
       return NextResponse.json({ opts: graphNames }, { status: 200, headers: getCorsHeaders(request) });
     } catch (error) {
