@@ -867,7 +867,7 @@ const swaggerSpec = {
         ],
         responses: {
           "200": {
-            description: "Query executed successfully (Server-Sent Events stream)"
+            description: "Query executed successfully (Server-Sent Events stream). Errors arrive as an `error` event with a status; a read-only session's LOAD CSV query is refused this way with status 403 before it runs."
           }
         }
       },
@@ -927,6 +927,9 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request"
+          },
+          "403": {
+            description: "A read-only session sent a query with LOAD CSV, refused before it runs: FalkorDB runs LOAD CSV in read-only mode, where it could read the database's import folder or fetch URLs"
           },
           "500": {
             description: "Internal server error"

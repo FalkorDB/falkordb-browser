@@ -6,8 +6,13 @@ import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
 import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../tutorial-ttl";
 import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
+import { containsLoadCsv } from "@/lib/graphUpload";
 
 export const OPTIONS = corsPreflight;
+
+// FalkorDB runs LOAD CSV inside GRAPH.RO_QUERY, so a read-only session could make the
+// database read files in its import folder or fetch URLs. Refused before the query runs.
+const READ_ONLY_LOAD_CSV = "Read-only users cannot run LOAD CSV";
 
 async function streamQuery(
   request: NextRequest,
@@ -120,6 +125,12 @@ export async function POST(
             return NextResponse.json(
               { message: "Invalid parameter query" },
               { status: 400, headers: getCorsHeaders(request) }
+            );
+          }
+          if (isReadOnly && containsLoadCsv(body.query)) {
+            return NextResponse.json(
+              { message: READ_ONLY_LOAD_CSV },
+              { status: 403, headers: getCorsHeaders(request) }
             );
           }
           const timeout = Number(body.timeout ?? 0) * 1000;
@@ -237,9 +248,13 @@ export async function GET(
       return queryStreamError(session, headers);
     }
 
-    const { client } = session;
+    const { client, user } = session;
     const { graph: graphId } = await params;
     const query = request.nextUrl.searchParams.get("query");
+    // GET always runs GRAPH.RO_QUERY; only a read-only session is refused LOAD CSV.
+    if (query && resolveReadOnly(request, user.role) && containsLoadCsv(query)) {
+      return queryStreamError(Response.json({ message: READ_ONLY_LOAD_CSV }, { status: 403 }), headers);
+    }
     const timeout = Number(request.nextUrl.searchParams.get("timeout")) * 1000;
     return streamQuery(request, client, graphId, query, timeout, true);
   } catch (error) {

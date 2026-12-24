@@ -100,3 +100,11 @@ describe("User password update OpenAPI documentation", () => {
     ]);
   });
 });
+
+describe("Graph query OpenAPI documentation", () => {
+  it("documents the refusal of LOAD CSV for read-only sessions", () => {
+    const graph = swaggerSpec.paths["/api/graph/{graph}"];
+    assert.match(graph.post.responses["403"].description, /read-only session.*LOAD CSV/);
+    assert.match(graph.get.responses["200"].description, /LOAD CSV.*status 403/);
+  });
+});
