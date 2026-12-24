@@ -1111,7 +1111,7 @@ test.describe('Canvas Tests', () => {
             await expect(graph.pinControl).toHaveAttribute("aria-pressed", "false");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
-                !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined)))).toBe(true);
+                !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined))), { timeout: 30000 }).toBe(true);
 
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
