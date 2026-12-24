@@ -1177,6 +1177,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // on `supportsOffload`.
   const refreshOffloadedGraphs = useCallback(async (pinnedConnectionId?: string | null) => {
     if (!supportsOffload) return;
+    const tutorialActivationId = tutorialActivationRef.current.id;
 
     // `activeConnectionId` changes before the JWT catches up, so the request is
     // pinned to it by header the same way /api/DBVersion and /api/ldap are —
@@ -1201,6 +1202,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const seq = (stubsSeqRef.current += 1);
     const isCurrent = () => getActiveConnectionIdGlobal() === connectionId
       && getConnectionEpoch() === epoch
+      && tutorialActivationRef.current.id === tutorialActivationId
       && stubsSeqRef.current === seq;
 
     try {
@@ -2761,10 +2763,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const ctx = contextGenRef.current;
     const cid = getActiveConnectionIdGlobal();
     const epoch = getConnectionEpoch();
+    const tutorialActivation = tutorialActivationRef.current;
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => getConnectionEpoch() === epoch
+    const isCurrent = () => tutorialActivationRef.current === tutorialActivation
+      && getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
       && optionsSeqRef.current === oseq;
     const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;

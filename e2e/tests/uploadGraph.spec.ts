@@ -8,6 +8,7 @@ import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
 import GraphPage from "../logic/POM/graphPage";
+import HeaderComponent from "../logic/POM/headerComponent";
 import TableView from "../logic/POM/tableView";
 import urls from "../config/urls.json";
 
@@ -162,6 +163,194 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(uploadedFileNames).toEqual([CYPHER_FILE_NAME, CYPHER_FILE_NAME]);
     expect(processingPayloads).toEqual([{ fileId: "retry-file" }]);
   });
+
+  test(`@admin An uncertain failure reuses staged upload on retry`, async () => {
+    graphName = getRandomString("uploadUncertain");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    const processingPayloads: Array<{ fileId: string }> = [];
+    let uploadCalls = 0;
+    let processingCalls = 0;
+    await page.route("**/api/upload", async (route) => {
+      uploadCalls += 1;
+      await route.fulfill({ json: { id: `staged-${uploadCalls}` } });
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, async (route) => {
+      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
+      processingCalls += 1;
+      if (processingCalls === 1) {
+        await route.abort("connectionreset");
+        return;
+      }
+      await route.fulfill({ json: { message: "Retry accepted" } });
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await graph.clickUploadConfirm();
+    await expect(graph.toast).toContainText("Retry accepted");
+    await expect(graph.uploadConfirm).toBeHidden();
+    expect(uploadCalls).toBe(1);
+    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
+  test(`@admin An unreadable processing response does not restage the batch on retry`, async () => {
+    graphName = getRandomString("uploadUnreadableResponse");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    const processingPayloads: Array<{ fileId: string }> = [];
+    let uploadCalls = 0;
+    await page.route("**/api/upload", async route => {
+      uploadCalls += 1;
+      await route.fulfill({ json: { id: `staged-${uploadCalls}` } });
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, async route => {
+      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
+      if (processingPayloads.length === 1) {
+        await route.fulfill({ status: 200, contentType: "application/json", body: "{" });
+        return;
+      }
+      await route.fulfill({ status: 404, json: { message: "Uploaded file not found." } });
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    const retry = page.waitForResponse(response =>
+      response.request().method() === "POST"
+      && new URL(response.url()).pathname === `/api/graph/${graphName}/upload`);
+    await graph.submitUpload();
+    expect((await retry).status()).toBe(404);
+    expect(uploadCalls).toBe(1);
+    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
+  test(`@admin Canceling an uncertain Cypher batch deletes its staged file`, async () => {
+    graphName = getRandomString("uploadAbandoned");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    let deleteCalls = 0;
+    await page.route("**/api/upload", (route) => route.fulfill({ json: { id: "abandoned-file" } }));
+    await page.route(`**/api/graph/${graphName}/upload`, (route) => route.abort("connectionreset"));
+    await page.route("**/api/upload/abandoned-file", async (route) => {
+      if (route.request().method() === "DELETE") {
+        deleteCalls += 1;
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      await route.continue();
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await graph.clickUploadCancel();
+    await expect.poll(() => deleteCalls).toBe(1);
+    await expect(graph.uploadConfirm).toBeHidden();
+  });
+
+  test(`@admin Leaving during Cypher processing cleans up an uncertain staged file afterwards`, async () => {
+    graphName = getRandomString("uploadPendingExit");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    let releaseProcessing!: () => void;
+    const processingHeld = new Promise<void>(resolve => { releaseProcessing = resolve; });
+    let deleteCalls = 0;
+    await page.route("**/api/upload", route => route.fulfill({ json: { id: "pending-file" } }));
+    await page.route(`**/api/graph/${graphName}/upload`, async route => {
+      await processingHeld;
+      await route.abort("connectionreset");
+    });
+    await page.route("**/api/upload/pending-file", async route => {
+      deleteCalls += 1;
+      await route.fulfill({ status: 204 });
+    });
+    try {
+      await graph.openUploadDialog(graphName);
+      await graph.setUploadFile(CYPHER_FIXTURE);
+      const processingStarted = page.waitForRequest(`**/api/graph/${graphName}/upload`);
+      await graph.submitUpload();
+      await processingStarted;
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+      expect(deleteCalls).toBe(0);
+      releaseProcessing();
+      await expect.poll(() => deleteCalls).toBe(1);
+    } finally {
+      releaseProcessing();
+    }
+  });
+
+  for (const failure of ["server", "network"]) {
+    test(`@admin A ${failure} failure deleting an abandoned upload is reported`, async () => {
+      graphName = getRandomString("uploadDeleteError");
+      await apiCall.addGraph(graphName);
+      const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+      const page = await browser.getPage();
+      await page.route("**/api/upload", route => route.fulfill({ json: { id: "delete-error-file" } }));
+      await page.route(`**/api/graph/${graphName}/upload`, route => route.abort("connectionreset"));
+      await page.route("**/api/upload/delete-error-file", route =>
+        failure === "server" ? route.fulfill({ status: 500 }) : route.abort("connectionreset"));
+      await graph.openUploadDialog(graphName);
+      await graph.setUploadFile(CYPHER_FIXTURE);
+      await graph.submitUpload();
+      await expect(graph.errorToast).toContainText("Upload state uncertain");
+      const logged = page.waitForEvent("console", {
+        predicate: message => message.type() === "error" && message.text().includes("Could not remove abandoned Cypher upload:"),
+      });
+      await graph.clickUploadCancel();
+      await logged;
+    });
+  }
+
+  for (const leave of ["leaving the page during a CSV upload", "closing the tab"]) {
+    test(`@admin An uncertain Cypher batch's staged file is deleted on ${leave}`, async () => {
+      graphName = getRandomString("uploadLeave");
+      await apiCall.addGraph(graphName);
+      // Starting on settings lets Back leave the graph page without a full page load.
+      const header = await browser.createNewPage(HeaderComponent, urls.settingsUrl);
+      const page = await browser.getPage();
+      await header.clickOnGraphsButton();
+      await expect(page).toHaveURL(/\/graph/);
+      const graph = new GraphPage(page);
+      let deleteCalls = 0;
+      let releaseCsv = () => {};
+      const csvHeld = new Promise<void>((resolve) => { releaseCsv = resolve; });
+      await page.route("**/api/upload", (route) => route.fulfill({ json: { id: "left-file" } }));
+      await page.route(`**/api/graph/${graphName}/upload`, (route) => route.abort("connectionreset"));
+      await page.route("**/api/upload/left-file", async (route) => {
+        deleteCalls += 1;
+        await route.fulfill({ status: 204 });
+      });
+      await page.route("**/api/csv-temp/direct", async (route) => {
+        await csvHeld;
+        await route.abort();
+      });
+      await graph.openUploadDialog(graphName);
+      await graph.setUploadFile(CYPHER_FIXTURE);
+      await graph.submitUpload();
+      await expect(graph.errorToast).toContainText("Upload state uncertain");
+
+      if (leave === "closing the tab") {
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+      } else {
+        await graph.selectUploadTab("csv");
+        await graph.setUploadFile(CSV_FIXTURE);
+        const csvStarted = page.waitForRequest("**/api/csv-temp/direct");
+        await graph.csvUploadTempConfirm.click();
+        await csvStarted;
+        expect(deleteCalls).toBe(0);
+        await page.goBack();
+        await expect(page).toHaveURL(/\/settings/);
+      }
+      await expect.poll(() => deleteCalls).toBe(1);
+      releaseCsv();
+    });
+  }
 
   test(`@admin Validate rejected Cypher processing can be cancelled and reopened without stale files`, async () => {
     graphName = getRandomString("uploadProcessError");
@@ -439,17 +628,39 @@ test.describe("Upload Graph – Load CSV", () => {
   test(`@admin A malformed direct upload target keeps the CSV available for a successful retry`, async () => {
     graphName = getRandomString("csvDirectRetry");
     await apiCall.addGraph(graphName);
-    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    browser = new BrowserWrapper({ bypassCSP: true });
+    const graph = await browser.createNewPage(GraphPage);
     const page = await browser.getPage();
+    const csvBody = fs.readFileSync(CSV_FIXTURE);
     const uploaded: Array<{ body: Buffer; method: string | undefined; marker: string | string[] | undefined }> = [];
     const imports: unknown[] = [];
-    let preparations = 0;
+    const preflights: Array<{ origin: string | undefined; method: string | undefined; headers: string | undefined }> = [];
     const storage = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
+        if (request.method === "OPTIONS") {
+          preflights.push({
+            origin: request.headers.origin,
+            method: request.headers["access-control-request-method"],
+            headers: request.headers["access-control-request-headers"],
+          });
+          const preflightHeaders: Record<string, string> = {
+            "Access-Control-Allow-Methods": "PUT",
+            "Vary": "Origin, Access-Control-Request-Headers",
+          };
+          if (request.headers.origin) preflightHeaders["Access-Control-Allow-Origin"] = request.headers.origin;
+          if (request.headers["access-control-request-headers"]) {
+            preflightHeaders["Access-Control-Allow-Headers"] = request.headers["access-control-request-headers"];
+          }
+          response.writeHead(204, preflightHeaders);
+          response.end();
+          return;
+        }
         uploaded.push({ body: Buffer.concat(chunks), method: request.method, marker: request.headers["x-upload-marker"] });
-        response.writeHead(200);
+        const uploadHeaders: Record<string, string> = { "Vary": "Origin" };
+        if (request.headers.origin) uploadHeaders["Access-Control-Allow-Origin"] = request.headers.origin;
+        response.writeHead(200, uploadHeaders);
         response.end();
       });
     });
@@ -460,23 +671,31 @@ test.describe("Upload Graph – Load CSV", () => {
     try {
       const address = storage.address();
       assert.ok(address && typeof address !== "string");
-      await page.route("**/api/csv-temp/direct", async (route) => {
-        preparations += 1;
-        await route.fulfill({ json: preparations === 1
-          ? { key: "direct-key", upload: { type: "s3-presigned-put", method: "POST" } }
-          : { key: "direct-key", upload: {
-            type: "s3-presigned-put", method: "PUT", url: new URL("/mock-direct-csv", page.url()).href,
-            headers: { "x-upload-marker": "fixture" },
-          } } });
-      });
-      await page.route("**/mock-direct-csv", (route) =>
-        route.continue({ url: `http://127.0.0.1:${address.port}/mock-direct-csv` }));
-      await page.route(`**/api/graph/${graphName}/load-csv`, async (route) => {
-        imports.push(route.request().postDataJSON());
-        await route.fulfill({ json: { message: "Direct import accepted" } });
-      });
-      await page.route("**/api/csv-temp/direct-key", (route) => route.fulfill({ status: 204 }));
-
+      const mockStorageOrigin = `http://127.0.0.1:${address.port}`;
+      // Playwright routing auto-answers Chromium preflights, so stub only preparation in the page.
+      await page.addInitScript((storageOrigin) => {
+        const originalFetch = window.fetch;
+        let preparations = 0;
+        window.fetch = (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
+          if (url.pathname !== "/api/csv-temp/direct" || init?.method !== "POST") {
+            return originalFetch(input, init);
+          }
+          preparations += 1;
+          sessionStorage.setItem("upload-test-preparations", String(preparations));
+          const upload = preparations === 1
+            ? { type: "s3-presigned-put", method: "POST" }
+            : { type: "s3-presigned-put", method: "PUT", url: `${storageOrigin}/mock-direct-csv`,
+              headers: { "x-upload-marker": "fixture" } };
+          return Promise.resolve(new Response(JSON.stringify({ key: "direct-key", upload }), {
+            headers: { "Content-Type": "application/json" },
+          }));
+        };
+      }, mockStorageOrigin);
+      await page.goto(urls.graphUrl);
+      await page.waitForLoadState("networkidle");
+      await graph.waitForPageIdle();
+      await expect(page.getByTestId("graphPage")).toBeVisible();
       await graph.openUploadDialog(graphName);
       await graph.selectUploadTab("csv");
       await graph.setUploadFile(CSV_FIXTURE);
@@ -487,12 +706,21 @@ test.describe("Upload Graph – Load CSV", () => {
       expect(uploaded).toEqual([]);
 
       await graph.csvUploadTempConfirm.click();
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem("upload-test-preparations"))).toBe("2");
+      await expect.poll(() => preflights.length).toBe(1);
+      expect(preflights).toHaveLength(1);
+      expect(preflights[0]).toMatchObject({ origin: new URL(page.url()).origin, method: "PUT" });
+      expect(preflights[0].headers?.toLowerCase()).toContain("x-upload-marker");
       await expect(graph.loadCsvRunConfirm).toBeVisible();
-      expect(uploaded).toEqual([{ body: fs.readFileSync(CSV_FIXTURE), method: "PUT", marker: "fixture" }]);
+      expect(uploaded).toEqual([{ body: csvBody, method: "PUT", marker: "fixture" }]);
+      await page.route(`**/api/graph/${graphName}/load-csv`, async (route) => {
+        imports.push(route.request().postDataJSON());
+        await route.fulfill({ json: { message: "Direct import accepted" } });
+      });
+      await page.route("**/api/csv-temp/direct-key", (route) => route.fulfill({ status: 204 }));
       await graph.setLoadCsvBody(CSV_LOAD_BODY);
       await graph.clickLoadCsvRun();
       await expect(graph.toast).toContainText("Direct import accepted");
-      expect(preparations).toBe(2);
       expect(imports).toEqual([{ key: "direct-key", withHeaders: true, body: CSV_LOAD_BODY }]);
     } finally {
       await new Promise<void>((resolve, reject) => storage.close((error) => error ? reject(error) : resolve()));

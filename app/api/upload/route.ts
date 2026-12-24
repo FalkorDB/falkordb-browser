@@ -12,6 +12,7 @@ import {
   getAllowedFileType,
   getUploadFilePath,
   getUploadsDirectory,
+  removeExpiredUploads,
   validateContentFromPath,
   MAX_FILE_SIZE,
 } from "./file-validation";
@@ -333,6 +334,8 @@ export async function POST(request: NextRequest) {
         { status: 403, headers: corsHeaders }
       );
     }
+
+    void removeExpiredUploads();
 
     // Always parse multipart and stream file bytes to disk.
     const result = await streamToDisk(request, session.user.id);

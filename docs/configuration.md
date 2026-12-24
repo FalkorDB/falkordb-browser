@@ -132,6 +132,14 @@ or hostname verification.
 Redis URL schemes default to port 6379; the FalkorDB URL aliases and legacy
 `PAT_FALKORDB_*` fallback retain their existing port 6380 default.
 
+## Tutorial graph expiry
+
+Tutorial expiry renewal requires a database that supports `PEXPIRE XX`
+(Redis 7 or newer). On older servers, renewal fails rather than risking an
+expiry on a persistent graph; an active tutorial's sample graphs can therefore
+expire after their initial 30-minute lifetime. The pinned 4.x and 6.x images are
+covered by the server smoke-test matrix.
+
 ## Start already connected (preconfigured connection)
 
 For GitOps-style deployments the connection can be baked into the environment,

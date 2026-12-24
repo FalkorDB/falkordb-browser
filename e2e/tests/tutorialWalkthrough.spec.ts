@@ -153,6 +153,37 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@readwrite the built-in Read-Write role can start the tutorial", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        const sessionResponse = await page.request.get(`${urls.localHost}/api/auth/session`);
+        expect(sessionResponse.ok()).toBe(true);
+        const session = await sessionResponse.json() as Session;
+        expect(session.user.role).toBe("Read-Write");
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+
+        const graphNames = new Set<string>();
+        page.on("request", request => {
+            const match = new URL(request.url()).pathname.match(/^\/api\/graph\/(tutorial-social-(?:demo|test)-[a-zA-Z0-9-]+)$/);
+            if (match) graphNames.add(match[1]);
+        });
+        const graphResults = ["demo", "test"].map(kind => page.waitForResponse(response =>
+            response.request().method() === "POST"
+            && new URL(response.url()).pathname.startsWith(`/api/graph/tutorial-social-${kind}-`)));
+        try {
+            const [responses] = await Promise.all([Promise.all(graphResults), page.goto(urls.graphUrl)]);
+            for (const response of responses) {
+                expect(response.ok()).toBe(true);
+                expect(await response.text()).toContain("event: result");
+            }
+            await expect(tutorial.stepHeading).toHaveText("Welcome to FalkorDB Browser");
+            expect(graphNames.size).toBe(2);
+        } finally {
+            await browser.closeBrowser();
+            await removeTutorialGraphs(apiCall, graphNames);
+        }
+    });
+
     test("@admin read-only sessions do not start or replay the tutorial", async ({ page }) => {
         test.setTimeout(60_000);
         await page.addInitScript(() => {

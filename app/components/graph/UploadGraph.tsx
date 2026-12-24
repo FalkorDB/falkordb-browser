@@ -167,6 +167,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
 
     // ── cypher batch ─────────────────────────────────────────────────────────
     const [cypherFiles, setCypherFiles] = useState<File[]>([]);
+    const pendingCypherUploadRef = useRef<{ file: File; id: string; graphName: string; connectionId: string | null } | null>(null);
 
     // ── load-csv ─────────────────────────────────────────────────────────────
     const [csvFiles, setCsvFiles] = useState<File[]>([]);
@@ -183,11 +184,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
     const cypherFormRef = useRef<HTMLFormElement>(null);
     const uploadCsvFormRef = useRef<HTMLFormElement>(null);
     const loadCsvFormRef = useRef<HTMLFormElement>(null);
+    const discardPendingCypherAfterRequestRef = useRef(false);
     // Synchronous re-entrancy guard shared by all three ingestion handlers.
     // `isLoading` is async React state, but Monaco's Enter keybinding calls
     // requestSubmit() directly, so two submits can race before it renders —
     // guarding here prevents executing a Cypher batch / LOAD CSV twice.
     const inFlightRef = useRef(false);
+    // Set only while a Cypher request may be using the staged file; a CSV request never does.
+    const cypherInFlightRef = useRef(false);
 
     const udfSuggestions = useMemo(() => buildUdfFunctionSuggestions(udfList), [udfList]);
 
@@ -233,6 +237,42 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
         () => (isControlled ? (open as boolean) : internalOpen),
         [isControlled, open, internalOpen]
     );
+
+    const discardPendingCypherUpload = useCallback(() => {
+        if (cypherInFlightRef.current) {
+            discardPendingCypherAfterRequestRef.current = true;
+            return;
+        }
+        const pending = pendingCypherUploadRef.current;
+        if (!pending) return;
+        pendingCypherUploadRef.current = null;
+        void fetch(`/api/upload/${encodeURIComponent(pending.id)}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            keepalive: true,
+        }).then((response) => {
+            if (!response.ok && response.status !== 404) {
+                console.error("Could not remove abandoned Cypher upload:", response.status);
+            }
+        }).catch((error: unknown) => {
+            console.error("Could not remove abandoned Cypher upload:", error);
+        });
+    }, []);
+
+    useEffect(() => {
+        // Closing or reloading the tab does not unmount the component.
+        window.addEventListener("pagehide", discardPendingCypherUpload);
+        return () => {
+            window.removeEventListener("pagehide", discardPendingCypherUpload);
+            discardPendingCypherUpload();
+        };
+    }, [discardPendingCypherUpload]);
+
+    const handleCypherFileDrop = (files: File[]) => {
+        const pending = pendingCypherUploadRef.current;
+        if (pending && (files.length !== 1 || files[0] !== pending.file)) discardPendingCypherUpload();
+        setCypherFiles(files);
+    };
 
     const cleanupUploadedCsv = useCallback((key: string) => {
         // Best-effort cleanup for cancel/exit paths. Leading slash so the request
@@ -386,6 +426,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
 
     useEffect(() => {
         if (!dialogOpen) {
+            discardPendingCypherUpload();
             setCypherFiles([]);
             setCsvFiles([]);
             setCsvKey(null);
@@ -401,7 +442,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             setPhase(null);
             setUploadPct(0);
         }
-    }, [dialogOpen]);
+    }, [dialogOpen, discardPendingCypherUpload]);
 
     const resetMode = useCallback(() => {
         if (csvKey) {
@@ -443,7 +484,18 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             return;
         }
         if (inFlightRef.current) return;
+        const cid = activeConnectionId;
+        const pending = pendingCypherUploadRef.current;
+        const matchingPending = pending?.file === cypherFiles[0]
+            && pending.graphName === graphName
+            && pending.connectionId === cid
+            ? pending
+            : null;
+        if (pending && !matchingPending) discardPendingCypherUpload();
+        let id = matchingPending?.id;
+        let processingRequestPending = false;
         inFlightRef.current = true;
+        cypherInFlightRef.current = true;
 
         try {
             setIsLoading(true);
@@ -451,23 +503,24 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             setUploadPct(0);
 
             // Pin the graph mutation to the connection active when the upload began.
-            const cid = activeConnectionId;
             const startEpoch = getConnectionEpoch();
 
-            const uploadResult = await uploadFileWithProgress("api/upload", cypherFiles[0], toast, setIndicator, setUploadPct);
-            if (!uploadResult.ok) return;
+            if (!id) {
+                const uploadResult = await uploadFileWithProgress("api/upload", cypherFiles[0], toast, setIndicator, setUploadPct);
+                if (!uploadResult.ok) return;
 
-            let id: string;
-            try {
-                const parsed = JSON.parse(uploadResult.body) as { id?: string };
-                if (!parsed.id) throw new Error("Missing id in upload response");
-                id = parsed.id;
-            } catch {
-                toast({ title: "Upload failed", description: "Unexpected response from server.", variant: "destructive" });
-                return;
+                try {
+                    const parsed = JSON.parse(uploadResult.body) as { id?: string };
+                    if (!parsed.id) throw new Error("Missing id in upload response");
+                    id = parsed.id;
+                } catch {
+                    toast({ title: "Upload failed", description: "Unexpected response from server.", variant: "destructive" });
+                    return;
+                }
             }
             setPhase("processing");
 
+            processingRequestPending = true;
             const processResult = await securedFetch(
                 `api/graph/${prepareArg(graphName)}/upload`,
                 { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: id }) },
@@ -475,7 +528,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 setIndicator,
                 cid
             );
-            if (!processResult.ok) return;
+            if (!processResult.ok) {
+                processingRequestPending = false;
+                pendingCypherUploadRef.current = null;
+                return;
+            }
+            const data = await processResult.json() as { message?: string } | null;
+            processingRequestPending = false;
+            pendingCypherUploadRef.current = null;
 
             // Keep Graph Info in sync after a successful Cypher batch upload.
             // Only mutate panel state for the currently active graph.
@@ -522,12 +582,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 }
             }
 
-            const data = await processResult.json() as { message?: string };
-            toast({ title: "Upload completed", description: data.message || "Graph data uploaded successfully." });
+            toast({ title: "Upload completed", description: data?.message || "Graph data uploaded successfully." });
             setCypherFiles([]);
             onSuccess?.();
             handleOpenChange(false, true);
         } catch {
+            if (id && processingRequestPending) {
+                pendingCypherUploadRef.current = { file: cypherFiles[0], id, graphName, connectionId: cid };
+            }
             toast({
                 title: "Upload state uncertain",
                 description: "The request may have completed. Refresh and verify graph data before retrying.",
@@ -535,6 +597,11 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             });
         } finally {
             inFlightRef.current = false;
+            cypherInFlightRef.current = false;
+            if (discardPendingCypherAfterRequestRef.current) {
+                discardPendingCypherAfterRequestRef.current = false;
+                discardPendingCypherUpload();
+            }
             setIsLoading(false);
             setPhase(null);
             setUploadPct(0);
@@ -922,7 +989,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                                 className="flex-col"
                                 maxFiles={1}
                                 disabled={isLoading}
-                                onFileDrop={setCypherFiles}
+                                onFileDrop={handleCypherFileDrop}
                                 onDropRejected={handleCypherDropRejected}
                                 accept={ACCEPTED_CYPHER}
                             />
@@ -942,7 +1009,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                                         </div>
                                         <button
                                             type="button"
-                                            onClick={() => setCypherFiles([])}
+                                            onClick={() => handleCypherFileDrop([])}
                                             className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
                                             title="Remove file"
                                             aria-label="Remove selected Cypher file"
