@@ -7,7 +7,13 @@
 import { ErrorReply } from "@redis/client";
 
 type CommandConnection = { sendCommand: (args: string[]) => Promise<unknown> };
-export type ConnectionRole = "Admin" | "Read-Write" | "Read-Only";
+const ROLES = ["Read-Only", "Read-Write", "Admin"] as const;
+export type ConnectionRole = typeof ROLES[number];
+
+/** The lower of the two roles. */
+export function lowerRole(a: ConnectionRole, b: ConnectionRole): ConnectionRole {
+    return ROLES.indexOf(a) <= ROLES.indexOf(b) ? a : b;
+}
 
 const isDenied = (error: unknown) => error instanceof ErrorReply && error.message.startsWith("NOPERM");
 
@@ -27,15 +33,19 @@ async function canManageUsers(connection: CommandConnection): Promise<boolean> {
     throw new Error("ACL SETUSER accepted an invalid rule; the user's role is unknown");
 }
 
-/** Without arguments, GRAPH.QUERY fails on its argument count when the user may run it. */
+/**
+ * Without arguments, GRAPH.QUERY fails on its argument count when the user may run it. As
+ * above, any other error is no proof and is thrown.
+ */
 async function canWrite(connection: CommandConnection): Promise<boolean> {
     try {
         await connection.sendCommand(["GRAPH.QUERY"]);
     } catch (error) {
         if (isDenied(error)) return false;
-        if (!(error instanceof ErrorReply)) throw error;
+        if (error instanceof ErrorReply && error.message.includes("wrong number of arguments")) return true;
+        throw error;
     }
-    return true;
+    throw new Error("GRAPH.QUERY accepted a missing query; the user's role is unknown");
 }
 
 export async function detectRole(connection: CommandConnection): Promise<ConnectionRole> {

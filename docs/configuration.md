@@ -111,6 +111,10 @@ stored at login, and in an API token when it is created. Every request confirms 
 the database, so a downgrade applies at once to open sessions and existing tokens, even
 when it is made outside the browser. An upgrade needs a new login or a new token.
 
+A downgrade does not revoke anything: if the user gets the permission back later, sessions
+and tokens from before the downgrade have their old role again. To end them for good,
+revoke the user's API tokens and have them sign in again.
+
 Replacing a user's role also clears existing ACL selectors, so selectors cannot
 retain permissions outside the replacement role and key patterns.
 

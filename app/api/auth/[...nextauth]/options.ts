@@ -48,7 +48,7 @@ import {
 } from "../tokenUtils";
 import { authCredentials } from "../../validate-body";
 import { classifyLoginError } from "@/lib/login-errors";
-import { confirmRole, detectRole } from "@/lib/connectionRole";
+import { confirmRole, detectRole, lowerRole } from "@/lib/connectionRole";
 import { parseAllowedHosts, isDestinationAllowed, destinationFromCredentials } from "@/lib/connectionHostPolicy";
 
 class DatabaseCredentialsSignin extends CredentialsSignin {
@@ -484,7 +484,8 @@ async function getConnectionClient(
       connInfo: {
         id: connId,
         username: tokenData.username,
-        role: role as Role,
+        // A new connection does not raise the role either; that takes a new login.
+        role: lowerRole(role, tokenData.role as Role),
         host: tokenData.host,
         port: tokenData.port,
         tls: tokenData.tls ?? false,
@@ -701,6 +702,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
 
       // Try to reuse existing connection (performance optimization)
       let client = connections.get(patConnectionKey);
+      let role: Role;
 
       if (client) {
         // Health check: verify connection is still alive
@@ -734,7 +736,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
       // No existing connection or health check failed - reconnect with decrypted password
       try {
         // Create new connection with retrieved password
-        const { client: reconnectedClient } = await newClient(
+        const { client: reconnectedClient, role: liveRole } = await newClient(
           {
             host: payload.host,
             port: payload.port.toString(),
@@ -749,6 +751,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
         );
 
         client = reconnectedClient;
+        role = lowerRole(liveRole, payload.role);
         // Connection is already cached in connections Map by newClient()
       } catch (connectionError) {
         // Re-throw ENCRYPTION_KEY errors to surface server misconfigurations
@@ -765,7 +768,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
       // At this point, client is guaranteed to be defined (either reused or recreated)
       const user: AuthenticatedUserWithPassword = {
         ...createUserFromJWTPayload(payload),
-        role: await confirmRole(await client.connection, payload.role),
+        role,
         password,
       };
 

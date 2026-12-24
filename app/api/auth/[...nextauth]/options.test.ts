@@ -71,6 +71,8 @@ type OptionsTestState = {
     jwtPayload: Record<string, unknown>;
     /** What the fake server answers an admin's role probe with. */
     invalidAclRule: Error;
+    /** What it answers a writer's with. */
+    missingQuery: Error;
     commands: string[];
     aclError?: Error;
     commandError?: Error;
@@ -95,7 +97,7 @@ declare global {
 const optionsUrl = new URL("./options.ts", import.meta.url).href;
 const providersModule = "data:text/javascript,export default (provider) => { globalThis.__optionsTest.provider = provider; return provider; };";
 const nextAuthModule = "data:text/javascript,export class CredentialsSignin extends Error { constructor() { super('CredentialsSignin'); this.code = 'credentials'; } }";
-const falkordbModule = "data:text/javascript,export class FalkorDB { static async connect(options) { const state = globalThis.__optionsTest; if (state.connectError) throw state.connectError; const client = { closeCount: 0, on(event, listener) { if (event === 'error') this.errorListener = listener; }, async close() { this.closeCount++; }, connection: Promise.resolve({ async ping() { if (state.pingError) throw state.pingError; }, async sendCommand(command) { state.commands.push(command[0]); if (command[0] === 'ACL') throw state.aclError ?? state.invalidAclRule; if (state.commandError) throw state.commandError; return 'OK'; } }) }; state.clients.push({ options, client }); return client; } }";
+const falkordbModule = "data:text/javascript,export class FalkorDB { static async connect(options) { const state = globalThis.__optionsTest; if (state.connectError) throw state.connectError; const client = { closeCount: 0, on(event, listener) { if (event === 'error') this.errorListener = listener; }, async close() { this.closeCount++; }, connection: Promise.resolve({ async ping() { if (state.pingError) throw state.pingError; }, async sendCommand(command) { state.commands.push(command[0]); if (command[0] === 'ACL') throw state.aclError ?? state.invalidAclRule; throw state.commandError ?? state.missingQuery; } }) }; state.clients.push({ options, client }); return client; } }";
 const uuidModule = "data:text/javascript,export function v4() { return 'uuid-' + (++globalThis.__optionsTest.uuidCounter); }";
 const jwtModule = "data:text/javascript,export async function getToken() { return globalThis.__optionsTest.jwtToken; }";
 const storageModule = "data:text/javascript,export default { getStorage() { const state = globalThis.__optionsTest; return { async fetchTokensByUserId(id) { if (state.fetchError) throw state.fetchError; return state.tokens.filter((token) => token.user_id === id); }, async fetchTokenById(id) { if (state.fetchError) throw state.fetchError; return state.tokens.find((token) => token.token_id === id) ?? null; }, async deleteToken(id) { state.deletedTokens.push(id); return true; }, async cleanupExpiredTokens() {} }; } };";
@@ -114,6 +116,7 @@ const connectionHostPolicyUrl = new URL("../../../../lib/connectionHostPolicy.ts
 
 globalThis.__optionsTest = {
     invalidAclRule: new ErrorReply("ERR Error in ACL SETUSER modifier 'probe': Syntax error"),
+    missingQuery: new ErrorReply("ERR wrong number of arguments for 'graph.query' command"),
     commands: [],
     clients: [],
     tokens: [],
@@ -1384,4 +1387,18 @@ test("getClient does not raise a stored role when the database user is upgraded"
     assert.ok("client" in result);
     assert.equal(result.user.role, "Read-Only");
     assert.deepEqual(current.commands, []);
+});
+
+test("getClient does not raise a stored role when it has to reconnect", async (t) => {
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord({ role: "Read-Only" }));
+
+    // Nothing is cached, and the new connection's user is an admin by now.
+    const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    assert.ok("client" in result);
+    assert.equal(current.clients.length, 1);
+    assert.equal(result.user.role, "Read-Only");
 });

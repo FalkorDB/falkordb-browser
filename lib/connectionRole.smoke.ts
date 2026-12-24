@@ -32,10 +32,12 @@ test(
 
             for (const role of ["Admin", "Read-Write", "Read-Only"]) {
                 await setRole(role);
-                const before = await admin.sendCommand(["ACL", "LIST"]);
+                // Only the probed user and this one: other smoke tests change their own users meanwhile.
+                const acls = () => Promise.all(["default", user].map((name) => admin.sendCommand(["ACL", "GETUSER", name])));
+                const before = await acls();
                 assert.equal(await detectRole(connection), role);
                 assert.equal(await confirmRole(connection, "Admin"), role);
-                assert.deepEqual(await admin.sendCommand(["ACL", "LIST"]), before);
+                assert.deepEqual(await acls(), before);
             }
 
             // Reading ACLs is not administering them.
