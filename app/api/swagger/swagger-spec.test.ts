@@ -124,3 +124,9 @@ describe("Model list OpenAPI documentation", () => {
     assert.match(swaggerSpec.paths["/api/chat/models"].post.responses["502"].description, /redirect/);
   });
 });
+
+describe("Request size OpenAPI documentation", () => {
+  it("names the limits and the 413 answer", () => {
+    assert.match(swaggerSpec.info.description, /10 MB for a Cypher query.*1 MB for other requests.*413/s);
+  });
+});

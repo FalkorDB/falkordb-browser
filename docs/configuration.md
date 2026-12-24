@@ -336,6 +336,9 @@ already-running database query: the current driver has no per-query cancellation
 API. Existing query timeouts still apply; shared database connections are not
 closed to cancel an individual request.
 
+An API request may carry up to 10 MB for a Cypher query and 1 MB for anything else; a
+larger one is refused with `413`. File uploads have their own limits.
+
 Query-stream infrastructure failures return a generic server-error message;
 raw backend details remain in server logs. Query/input errors retain their
 actionable messages.

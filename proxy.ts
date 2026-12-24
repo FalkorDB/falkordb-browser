@@ -6,6 +6,7 @@ import {
     isPreconfiguredSignIn,
 } from "@/lib/rateLimitKey";
 import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraphPath } from "@/lib/tokenStorageGraph";
+import { bodyTooLargeMessage, isBodyOverLimit, requestBodyLimit } from "@/lib/requestBodyLimit";
 import { getCorsHeaders } from "@/app/api/utils";
 
 /**
@@ -160,6 +161,13 @@ export async function proxy(request: NextRequest) {
         // preflight still gets the route's normal answer, so trusted origins can read the 404.
         if (request.method !== "OPTIONS" && isTokenStorageGraphPath(pathname)) {
             return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
+        }
+        const limit = requestBodyLimit(pathname);
+        if (limit !== null && await isBodyOverLimit(request, limit)) {
+            return NextResponse.json(
+                { message: bodyTooLargeMessage(limit) },
+                { status: 413, headers: getCorsHeaders(request) }
+            );
         }
         return NextResponse.next();
     }
