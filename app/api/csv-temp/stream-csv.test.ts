@@ -304,3 +304,16 @@ for (const [name, filename] of [["an oversized file", "big.csv"], ["a refused fi
         assert.ok(sent < 2 * 1024 * 1024, `read ${sent} bytes`);
     });
 }
+
+test("streamCsvUpload accepts a file of exactly the maximum size, and refuses one more byte", async (t) => {
+    const previous = process.env.CSV_MAX_FILE_SIZE_MB;
+    process.env.CSV_MAX_FILE_SIZE_MB = "1";
+    t.after(() => {
+        if (previous === undefined) delete process.env.CSV_MAX_FILE_SIZE_MB;
+        else process.env.CSV_MAX_FILE_SIZE_MB = previous;
+    });
+    const upload = (bytes: number) => run([{ field: "file", filename: "a.csv", content: Buffer.alloc(bytes, "a") }], collectingStore().store);
+
+    assert.deepEqual(await upload(1024 * 1024), { ok: true });
+    assert.deepEqual(await upload(1024 * 1024 + 1), { ok: false, error: "File exceeds the 1 MB limit.", status: 413 });
+});

@@ -131,7 +131,8 @@ export async function streamCsvUpload(
         try {
             busboy = Busboy({
                 headers: { "content-type": contentType },
-                limits: { files: 2, fields: 0, parts: 10, fileSize: maxSize },
+                // Busboy reports the limit once a file reaches it, not when a file exceeds it.
+                limits: { files: 2, fields: 0, parts: 10, fileSize: maxSize + 1 },
             });
         } catch (err) {
             console.error("csv busboy init error:", err);
