@@ -34,7 +34,8 @@ export function isTokenStorageGraph(name: string, env: Env = process.env): boole
 /**
  * Fixed routes under `/api/graph` and how many path segments follow their name:
  * `/config`, `/config/<name>` and `/stubs` are not graph routes. Deeper paths such as
- * `/config/count/nodes` do reach the graph routes, so they stay checked.
+ * `/config/count/nodes` do reach the graph routes, so they stay checked. Next.js matches
+ * these names against the raw path, so `/%63onfig/count` is a graph route too.
  */
 const FIXED_GRAPH_ROUTES: Record<string, number> = { config: 1, stubs: 0 };
 
@@ -48,7 +49,7 @@ export function isTokenStorageGraphPath(pathname: string, env: Env = process.env
     } catch {
         // Malformed escapes: compare the raw segment; the route rejects it anyway.
     }
-    if (Object.hasOwn(FIXED_GRAPH_ROUTES, name) && rest.filter(Boolean).length <= FIXED_GRAPH_ROUTES[name]) return false;
+    if (Object.hasOwn(FIXED_GRAPH_ROUTES, segment) && rest.filter(Boolean).length <= FIXED_GRAPH_ROUTES[segment]) return false;
     return isTokenStorageGraph(name, env);
 }
 

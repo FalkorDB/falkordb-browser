@@ -118,3 +118,16 @@ describe("Token graph OpenAPI documentation", () => {
     assert.match(swaggerSpec.paths["/api/chat/optimize"].post.responses["404"].description, /token graph/);
   });
 });
+
+describe("Model list OpenAPI documentation", () => {
+  it("documents that a redirect from a local endpoint is refused with 502", () => {
+    assert.match(swaggerSpec.paths["/api/chat/models"].post.responses["502"].description, /redirect/);
+  });
+});
+
+describe("Unavailable database OpenAPI documentation", () => {
+  it("documents that 503 keeps the session", () => {
+    assert.match(swaggerSpec.info.description, /503.*session or token stays valid/s);
+    assert.match(swaggerSpec.info.description, /Server-Sent Events.*`error` event/s);
+  });
+});

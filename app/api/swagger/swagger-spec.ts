@@ -4,7 +4,7 @@ const swaggerSpec = {
   info: {
     title: "FalkorDB Browser API",
     version: "1.4.6",
-    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.\n\nWhen API tokens are stored in FalkorDB, the graph name that holds them (`PAT_FALKORDB_GRAPH_NAME`, default `token_management`) is reserved on every connection: it is not listed, and every `/api/graph/{graph}` route answers 404 `{\"message\":\"Graph not found\"}` for it.",
+    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.\n\nFor a signed-in session or an existing token, an endpoint that uses a database connection answers 503 when that database cannot be reached or the caller's role in it cannot be checked. The session or token stays valid; try again. Endpoints that answer with Server-Sent Events send this status in an `error` event of a 200 response instead.\n\nWhen API tokens are stored in FalkorDB, the graph name that holds them (`PAT_FALKORDB_GRAPH_NAME`, default `token_management`) is reserved on every connection: it is not listed, and every `/api/graph/{graph}` route answers 404 `{\"message\":\"Graph not found\"}` for it.",
   },
   components: {
     securitySchemes: {
@@ -1029,6 +1029,54 @@ const swaggerSpec = {
           }
         }
       }
+    },
+    "/api/chat/models": {
+      get: {
+        tags: ["AI Assistance"],
+        summary: "List known AI models",
+        description: "List the models the server's AI library knows, for all providers or for one.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: "query", name: "provider", required: false, schema: { type: "string" }, description: "Only this provider's models" },
+        ],
+        responses: {
+          "200": { description: "`{ models }`" },
+          "401": { description: "Authentication failed" },
+          "500": { description: "Internal server error" },
+        },
+      },
+      post: {
+        tags: ["AI Assistance"],
+        summary: "Load live models from a provider or a local LLM server",
+        description: "With `source: local`, the endpoint must be a loopback address and its redirects are never followed.",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  source: { type: "string", enum: ["api-key", "local"], default: "api-key" },
+                  key: { type: "string", writeOnly: true, description: "Provider API key; required unless `source` is `local`" },
+                  localProvider: { type: "string", enum: ["ollama", "lmstudio"], default: "ollama" },
+                  endpoint: { type: "string", description: "Local LLM server address" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "`{ models }`, plus `providerName` for a local server" },
+          "400": { description: "The API key is missing or the provider rejected it" },
+          "401": { description: "Authentication failed" },
+          "429": { description: "The provider is rate limiting requests" },
+          "500": { description: "Internal server error, or the local endpoint is not allowed or answered with an error" },
+          "502": { description: "The provider failed, or the local LLM endpoint tried to redirect; the server refuses to follow it" },
+          "503": { description: "Could not connect to the local LLM server, or to the caller's database" },
+          "504": { description: "The provider or local LLM server timed out" },
+        },
+      },
     },
     "/api/chat/fix": {
       post: {

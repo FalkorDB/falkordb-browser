@@ -127,6 +127,7 @@ test("refuses to follow a redirect off a local endpoint, with redirect: manual",
         });
         const response = await POST(post({ source: "local", endpoint: "http://127.0.0.1:18080" }));
         assert.equal(init?.redirect, "manual", String(failing));
+        assert.equal(response.status, 502, String(failing));
         assert.match((await response.json()).error, /tried to redirect; refusing to follow/, String(failing));
         // The refused response's body is released rather than left holding the connection.
         assert.equal(cancelled, true, String(failing));
@@ -228,4 +229,20 @@ test("times out stalled live model requests", async (t) => {
     assert.deepEqual(await response.json(), {
         error: "Timed out loading live OpenAI models. Check the endpoint and try again.",
     });
+});
+
+test("passes on a temporary refusal as 503 instead of calling it unauthorized", async () => {
+    globalThis.__modelRouteSession = async () => NextResponse.json({ message: "Please try again." }, { status: 503 });
+    for (const response of [await GET(new NextRequest("http://localhost/api/chat/models")), await POST(post({ source: "local" }))]) {
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { error: "Please try again." });
+    }
+});
+
+test("passes on the empty answer to an abandoned request", async () => {
+    globalThis.__modelRouteSession = async () => new NextResponse(null, { status: 499 });
+    for (const response of [await GET(new NextRequest("http://localhost/api/chat/models")), await POST(post({ source: "local" }))]) {
+        assert.equal(response.status, 499);
+        assert.equal(await response.text(), "");
+    }
 });

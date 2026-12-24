@@ -57,17 +57,33 @@ class ModelFetchConnectionError extends Error {
     status = 503;
 }
 
+class LocalEndpointRedirectError extends Error {
+    constructor() {
+        super(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+    }
+
+    status = 502;
+}
+
 export const OPTIONS = corsPreflight;
+
+/** getClient's refusal in this route's `{ error }` shape, with its own status: 503 is not 401. */
+async function refused(response: NextResponse, request: NextRequest) {
+    // An abandoned request is answered without a body.
+    if (!response.body) return response;
+    const { message } = await response.json() as { message?: string };
+    return NextResponse.json(
+        { error: message ?? "Unauthorized" },
+        { status: response.status, headers: getCorsHeaders(request) }
+    );
+}
 
 export async function GET(request: NextRequest) {
     try {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const { searchParams } = new URL(request.url);
@@ -223,7 +239,7 @@ const fetchLocalModels = async (
     if (isRedirectResponse(response)) {
         // Release the connection: the timeout that would have ended it is already cleared.
         await response.body?.cancel().catch(() => {});
-        throw new Error(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+        throw new LocalEndpointRedirectError();
     }
     if (!response.ok) {
         throw new Error(`Could not load local ${LOCAL_PROVIDER_LABELS[provider]} models (${response.status}). Check that the local server is running.`);
@@ -266,10 +282,7 @@ export async function POST(request: NextRequest) {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const body = await request.json() as {
@@ -303,7 +316,7 @@ export async function POST(request: NextRequest) {
         }
         return NextResponse.json(
             { error: error instanceof Error ? error.message : "Internal server error" },
-            { status: error instanceof ModelFetchError || error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError || error instanceof ModelFetchConnectionError ? error.status : 500, headers: getCorsHeaders(request) }
+            { status: error instanceof ModelFetchError || error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError || error instanceof ModelFetchConnectionError || error instanceof LocalEndpointRedirectError ? error.status : 500, headers: getCorsHeaders(request) }
         );
     }
 }

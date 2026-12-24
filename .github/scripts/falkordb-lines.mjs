@@ -15,15 +15,17 @@ export const PULL_REQUEST_LINES = [6];
 
 // Changes that can behave differently on the 4.x server, or that the 4.x run
 // itself tests: Cypher error, diagnostic and grammar handling, LOAD CSV error
-// patterns, ACL and INFO replies, the query routes, server-backed tests, the
+// patterns, the read-only LOAD CSV check, ACL and INFO replies, the query routes, server-backed tests, the
 // database driver, the Docker image the docker smoke test builds, and this policy.
 // A pull request touching any of them tests both lines.
 export const BOTH_LINES_PATHS = [
   'lib/cypher*',
   'lib/falkordb-cypher/**',
   'lib/graphUpload.ts',
+  'lib/readOnlyLoadCsv.ts',
   'lib/aclGetUser.ts',
   'lib/connectionInfo.ts',
+  'lib/connectionRole.ts',
   'app/api/graph/**',
   'app/api/run-query.ts',
   'app/api/query-stream.ts',
