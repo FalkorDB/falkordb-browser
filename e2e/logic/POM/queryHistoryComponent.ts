@@ -181,9 +181,13 @@ export default class QueryHistory extends GraphPage {
     }
 
     async addHistoryQueryToFavorites(query: string, name: string): Promise<void> {
-        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
+        await this.clickHistoryFavorite(query);
         await interactWhenVisible(this.favoriteDialog.getByPlaceholder("Favorite name"), (el) => el.fill(name), "favorite name");
         await interactWhenVisible(this.favoriteDialog.getByRole("button", { name: "Save" }), (el) => el.click(), "save favorite");
+    }
+
+    async clickHistoryFavorite(query: string): Promise<void> {
+        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
     }
 
     async clickHistoryFavFilter(): Promise<void> {
