@@ -27,6 +27,14 @@ describe("hasLoadCsvKeywords", () => {
         assert.equal(hasLoadCsvKeywords(`//\r'\n${read}`), true);
     });
 
+    it("finds it after characters that grow when uppercased (ß → SS, ﬀ → FF)", () => {
+        assert.equal(hasLoadCsvKeywords(`// ß\n${read}`), true);
+        assert.equal(hasLoadCsvKeywords(`// ﬀﬀﬀ\n${read}`), true);
+        assert.equal(hasLoadCsvKeywords(`RETURN 'ß' AS x UNION ${read}`), true);
+        assert.equal(hasLoadCsvKeywords(`ßLOAD CSV FROM 'file://x' AS r RETURN r`), true);
+        assert.equal(hasLoadCsvKeywords("RETURN 'ß' AS loadß"), false);
+    });
+
     it("fails closed: a mention in a string or comment counts too", () => {
         assert.equal(hasLoadCsvKeywords("RETURN 'LOAD CSV' AS text"), true);
         assert.equal(hasLoadCsvKeywords("MATCH (n) // LOAD CSV\nRETURN n"), true);
@@ -52,10 +60,17 @@ describe("hasLoadCsvKeywords", () => {
         assert.equal(hasLoadCsvKeywords("LOAD /"), false);
     });
 
-    it("stays fast on input built to make a pattern backtrack", () => {
-        const start = performance.now();
-        assert.equal(hasLoadCsvKeywords(`LOAD ${"//".repeat(20000)}`), false);
-        assert.equal(hasLoadCsvKeywords("LOAD ".repeat(20000)), false);
-        assert.ok(performance.now() - start < 1000);
+    it("stays linear on input built to make a scan backtrack or repeat itself", () => {
+        for (const query of [
+            `LOAD ${"//".repeat(160000)}`,
+            "LOAD ".repeat(64000),
+            // Every LOAD opens a comment that never closes, or a line comment.
+            `RETURN '${"LOAD /* ".repeat(40000)}' AS t`,
+            `RETURN '${"LOAD // ".repeat(40000)}' AS t`,
+        ]) {
+            const start = performance.now();
+            assert.equal(hasLoadCsvKeywords(query), false);
+            assert.ok(performance.now() - start < 1000, `${query.slice(0, 20)}… (${query.length} B)`);
+        }
     });
 });

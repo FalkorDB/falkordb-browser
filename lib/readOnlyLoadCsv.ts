@@ -10,40 +10,60 @@
  * accepts any run of non-word characters and comments, as the servers do; `LOAD` and
  * `CSV` must each stand alone, so `n.loadCsv` or `uploadCsv` do not count.
  *
- * A linear scan, not a regular expression: a pattern in which a comment can also be
- * read as single `/` characters backtracks exponentially on crafted input.
+ * Only ASCII letters are case-folded: the servers match keywords in ASCII only, and a
+ * full `toUpperCase()` turns `ß` into `SS`, shifting every later index off the query.
+ *
+ * Linear in the query length, whatever its content: a single backward pass records where
+ * the separator starting at each position ends, so no comment is searched more than once.
  *
  * Framework-free so `node --test` can import it.
  */
 
-const isWordChar = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_]/.test(c);
+function isWordCode(code: number): boolean {
+    return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}
 
-/** The index just past the separator (non-word characters and comments) at `from`. */
-function skipSeparator(query: string, from: number): number {
-    let i = from;
-    while (i < query.length) {
-        if (query.startsWith("/*", i)) {
-            const end = query.indexOf("*/", i + 2);
-            i = end < 0 ? query.length : end + 2;
-        } else if (query.startsWith("//", i)) {
-            const end = query.indexOf("\n", i + 2);
-            i = end < 0 ? query.length : end + 1;
-        } else if (!isWordChar(query[i])) {
-            i += 1;
+const SLASH = 47;
+const STAR = 42;
+const NEWLINE = 10;
+
+/** For each position, the index just past the separator (non-word characters and comments) starting there. */
+function separatorEnds(query: string): Int32Array {
+    const n = query.length;
+    // The first `*/` and the first newline at or after each position; -1 when none.
+    const nextClose = new Int32Array(n + 2).fill(-1);
+    const nextNewline = new Int32Array(n + 2).fill(-1);
+    const end = new Int32Array(n + 1);
+    end[n] = n;
+    for (let i = n - 1; i >= 0; i -= 1) {
+        const code = query.charCodeAt(i);
+        const next = query.charCodeAt(i + 1);
+        nextClose[i] = code === STAR && next === SLASH ? i : nextClose[i + 1];
+        nextNewline[i] = code === NEWLINE ? i : nextNewline[i + 1];
+        if (code === SLASH && next === STAR) {
+            const close = nextClose[i + 2];
+            end[i] = close < 0 ? n : end[close + 2];
+        } else if (code === SLASH && next === SLASH) {
+            const newline = nextNewline[i + 2];
+            end[i] = newline < 0 ? n : end[newline + 1];
         } else {
-            break;
+            end[i] = isWordCode(code) ? i : end[i + 1];
         }
     }
-    return i;
+    return end;
 }
 
 export function hasLoadCsvKeywords(query: string): boolean {
-    const upper = query.toUpperCase();
+    // ASCII-only folding keeps every index pointing at the same character of `query`.
+    const upper = query.replace(/[a-z]+/g, (letters) => letters.toUpperCase());
+    let end: Int32Array | undefined;
     for (let at = upper.indexOf("LOAD"); at >= 0; at = upper.indexOf("LOAD", at + 1)) {
-        const end = at + 4;
-        if (isWordChar(query[at - 1]) || isWordChar(query[end])) continue;
-        const csv = skipSeparator(query, end);
-        if (csv > end && upper.startsWith("CSV", csv) && !isWordChar(query[csv + 3])) return true;
+        const after = at + 4;
+        if (at > 0 && isWordCode(upper.charCodeAt(at - 1))) continue;
+        if (isWordCode(upper.charCodeAt(after))) continue;
+        end ??= separatorEnds(query);
+        const csv = end[after];
+        if (csv > after && upper.startsWith("CSV", csv) && !isWordCode(upper.charCodeAt(csv + 3))) return true;
     }
     return false;
 }

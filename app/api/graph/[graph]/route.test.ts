@@ -641,6 +641,8 @@ const LOAD_CSV_QUERIES = [
     "MATCH (n) RETURN 1 AS v UNION LOAD CSV FROM 'file://x.csv' AS r RETURN 1 AS v",
     // A naive scanner ends this `//` comment at the CR and hides the clause in a string.
     "//\r'\nLOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
+    // A full toUpperCase() turns ß into SS and shifts every later index off the query.
+    "// ß\nLOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
     "RETURN 'LOAD CSV' AS text",
     "MATCH (n) // LOAD CSV\nRETURN n",
 ];
