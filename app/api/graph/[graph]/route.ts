@@ -7,6 +7,7 @@ import { QueryInputError, queryStream, queryStreamError } from "../../query-stre
 import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../tutorial-ttl";
 import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
 import { hasLoadCsvKeywords } from "@/lib/readOnlyLoadCsv";
+import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraph } from "@/lib/tokenStorageGraph";
 
 export const OPTIONS = corsPreflight;
 
@@ -192,6 +193,11 @@ export async function PATCH(
       }
 
       const { sourceName } = validation.data;
+
+      // The proxy refuses the token graph as the target; the source comes from the body.
+      if (isTokenStorageGraph(sourceName)) {
+        return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
+      }
 
       if (isTutorialDemoGraphName(sourceName)) {
         const expiry = await tutorialDemoGraphExpiry(client, sourceName);

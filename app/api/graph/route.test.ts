@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextResponse } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "../test-env.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphListRouteTest.getClient(request); }";
@@ -25,6 +26,9 @@ const hooks = registerHooks({
             }
             if (specifier === "@/app/api/utils") {
                 return nextResolve(new URL("../utils.ts", import.meta.url).href, context);
+            }
+            if (specifier === "@/lib/tokenStorageGraph") {
+                return nextResolve(new URL("../../../lib/tokenStorageGraph.ts", import.meta.url).href, context);
             }
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
@@ -122,4 +126,16 @@ test("GET returns a server error when session resolution fails", async (t) => {
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { message: "Internal server error" });
     assert.deepEqual(calls, []);
+});
+
+test("GET hides the token graph only while tokens are stored in FalkorDB", async (t) => {
+    const graphNames = ["people", "token_management"];
+
+    replaceEnv(t, tokenStorageEnv(false));
+    harness({ graphNames });
+    assert.deepEqual(await (await GET(request())).json(), { opts: graphNames });
+
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    harness({ graphNames });
+    assert.deepEqual(await (await GET(request())).json(), { opts: ["people"] });
 });

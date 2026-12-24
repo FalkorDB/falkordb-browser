@@ -39,7 +39,7 @@ npx tsc --noEmit          # type-check; `npm run build` (webpack) also type-chec
 npm test                  # unit tests: node --test, native TS type-stripping
 npm run test:coverage     # unit tests + 100% gate on the listed pure modules
 FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke   # 4.x: v4.22.5
-FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke   # 6.x: 6.2.1 (Valkey)
+FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke   # 6.x: 6.4.0 (Valkey)
 npm run test:e2e          # Playwright; needs a running build + FalkorDB (see README "Testing")
 npm run generate:grammar  # regenerate the parser from lib/falkordb-cypher/generated/.grammar-src/Cypher.g4
 ```
