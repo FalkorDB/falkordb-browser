@@ -127,7 +127,14 @@ test.describe('Canvas Tests', () => {
                 };
                 const setData = c.setData.bind(c);
                 c.setData = data => {
-                    if (data.nodes.length > 500 && !c.getGraph()) {
+                    let hasTwoDRenderer = true;
+                    try {
+                        c.twoD.getGraph();
+                    } catch (error) {
+                        if (!(error instanceof Error) || !error.message.startsWith("[FalkorDBCanvas] 2D renderer is not active")) throw error;
+                        hasTwoDRenderer = false;
+                    }
+                    if (data.nodes.length > 500 && !hasTwoDRenderer) {
                         void (window as unknown as { recordUnsafeRestore: (count: number) => Promise<void> }).recordUnsafeRestore(data.nodes.length);
                     }
                     setData(data);
@@ -160,7 +167,7 @@ test.describe('Canvas Tests', () => {
             await graph.insertQuery("MATCH (n:ViewportRestore) RETURN n");
             await graph.clickRunQuery();
             await expect.poll(() => canvas().evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(15);
-            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).setViewport(viewport), savedViewport);
+            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).twoD.setViewport(viewport), savedViewport);
             await graph.addStripTab();
             await graph.renameStripTab("New tab", smallTab);
             await graph.selectGraphByName(graphName);
@@ -182,9 +189,9 @@ test.describe('Canvas Tests', () => {
                     if (dimension === "2d") await new Promise(resolve => setTimeout(resolve, 350));
                     await setDimension(dimension);
                 };
-                const setViewport = c.setViewport.bind(c);
+                const setViewport = c.twoD.setViewport.bind(c.twoD);
                 let restores = 0;
-                c.setViewport = incoming => {
+                c.twoD.setViewport = incoming => {
                     setViewport(incoming);
                     if (c.getGraphData().nodes.length === 15 && Math.round(incoming?.centerX ?? 0) === viewport.centerX) {
                         restores += 1;
@@ -196,9 +203,20 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => canvas().evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length), { timeout: 15000 }).toBe(15);
             await expect.poll(async () => Number(await canvas().getAttribute("data-saved-viewport-applied"))).toBeGreaterThanOrEqual(2);
             await expect.poll(() => canvas().evaluate(element => {
-                const viewport = (element as FalkorDBCanvas).getViewport();
+                const viewport = (element as FalkorDBCanvas).twoD.getViewport();
                 return viewport && { zoom: Math.round(viewport.zoom * 100), centerX: Math.round(viewport.centerX), centerY: Math.round(viewport.centerY) };
             })).toEqual({ zoom: 175, centerX: 123, centerY: -87 });
+
+            const userViewport = { zoom: 2.25, centerX: -45, centerY: 87 };
+            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).twoD.setViewport(viewport), userViewport);
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(() => canvas().evaluate(element => {
+                const viewport = (element as FalkorDBCanvas).twoD.getViewport();
+                return viewport && { zoom: Math.round(viewport.zoom * 100), centerX: Math.round(viewport.centerX), centerY: Math.round(viewport.centerY) };
+            })).toEqual({ zoom: 225, centerX: -45, centerY: 87 });
         } finally {
             await apicalls.removeGraph(graphName);
         }
@@ -1038,7 +1056,7 @@ test.describe('Canvas Tests', () => {
     // removed even when an assertion fails, so none are left in the database.
 
     test("@admin Large 3D graphs use the packaged worker and export clean data after pinning", async () => {
-        test.setTimeout(120000);
+        test.setTimeout(180000);
         const graphName = getRandomString("canvas-worker");
         const graph = await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
@@ -1074,10 +1092,15 @@ test.describe('Canvas Tests', () => {
             const packets = () => page.evaluate(() => Number(sessionStorage.getItem("layoutPackets")));
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(0);
 
-            const pinned = await canvas.evaluate(element => {
+            await graph.selectLayout("Tree");
+            const previousLayoutPackets = await packets();
+            await graph.selectLayout("Force");
+            await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousLayoutPackets);
+
+            await graph.clickAnimationControl();
+            await expect(graph.animationControl).toHaveAttribute("aria-checked", "true");
+            const pinState = () => canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
-                c.setAnimation(true);
-                c.setPinOnDragEnd(true);
                 const nodes = c.getGraphData().nodes;
                 return {
                     count: nodes.length,
@@ -1090,12 +1113,15 @@ test.describe('Canvas Tests', () => {
                         !["x", "y", "z", "vx", "vy", "vz", "fx", "fy", "fz"].some(key => key in node)),
                 };
             });
-            expect(pinned).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
+            await graph.pinControl.click();
+            await expect(graph.pinControl).toHaveAttribute("aria-pressed", "true");
+            await expect.poll(pinState, { timeout: 30000 }).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
             const previousPackets = await packets();
-            await canvas.evaluate(element => (element as FalkorDBCanvas).setPinOnDragEnd(false));
+            await graph.pinControl.click();
+            await expect(graph.pinControl).toHaveAttribute("aria-pressed", "false");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
-                !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined)))).toBe(true);
+                !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined))), { timeout: 30000 }).toBe(true);
 
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");

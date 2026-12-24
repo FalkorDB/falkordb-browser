@@ -1304,6 +1304,18 @@ export default class GraphPage extends BasePage {
     );
   }
 
+  async selectLayout(layout: "Force" | "Tree"): Promise<void> {
+    const layoutControl = this.page.getByTestId("layoutControl");
+    await layoutControl.click();
+    if (layout === "Tree") {
+      await this.page.getByTestId("layoutTreeSub").click();
+      await this.page.getByTestId("layoutTreeDirection-td").click();
+    } else {
+      await this.page.getByRole("menuitemradio", { name: "Force", exact: true }).click();
+    }
+    await expect(layoutControl).toHaveText(layout);
+  }
+
   async isDimensionSelected(dimension: "2d" | "3d"): Promise<boolean> {
     await waitForElementToBeVisible(this.dimensionControl(dimension));
     return (await this.dimensionControl(dimension).getAttribute("aria-checked")) === "true";
@@ -1315,12 +1327,18 @@ export default class GraphPage extends BasePage {
    */
   async getCanvasDimension(): Promise<"2d" | "3d" | null> {
     return this.page.evaluate(() => {
-      const canvas = document.querySelector("falkordb-canvas") as (HTMLElement & { getDimension(): "2d" | "3d"; getGraph(): unknown }) | null;
+      const canvas = document.querySelector("falkordb-canvas");
       if (!canvas) return null;
-      // getDimension reports a switch as soon as it is asked for; the renderer
-      // in place is what shows it has happened.
-      const drawn = canvas.getGraph() === undefined ? "3d" : "2d";
-      return canvas.getDimension() === drawn ? drawn : null;
+      const dimension = canvas.getDimension();
+      try {
+        if (dimension === "2d") canvas.twoD.getGraph();
+        else canvas.threeD.getGraph();
+        return dimension;
+      } catch (error) {
+        const renderer = dimension === "2d" ? "2D" : "3D";
+        if (error instanceof Error && error.message.startsWith(`[FalkorDBCanvas] ${renderer} renderer is not active`)) return null;
+        throw error;
+      }
     });
   }
 

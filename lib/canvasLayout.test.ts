@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { FalkorDBCanvas } from "@falkordb/canvas";
-import { applyCanvasLayout, captureCanvasLayout, type CanvasLayout } from "./utils.ts";
+import type { FalkorDBCanvas, TwoDViewportState } from "@falkordb/canvas";
+import { applyCanvasLayout, captureCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, type CanvasLayout } from "./utils.ts";
 
 // The canvas is a web component we cannot instantiate here, and only a few of
 // its methods matter to these helpers, so a stub stands in for it. `getData()`
@@ -31,12 +31,79 @@ const stubCanvas = (nodes: StubNode[], dimension: "2d" | "3d" = "2d") => {
         getGraphData: () => ({ nodes: state.nodes, links: [] }),
         setData: (data: unknown) => { state.setDataCalls += 1; state.lastSetData = data; },
         refresh: () => { state.refreshCalls += 1; },
-        // The canvas only has a 2D renderer to hand back while it shows 2D.
-        getGraph: () => (dimension === "2d" ? {} : undefined),
+        twoD: {
+            getGraph: () => {
+                if (dimension !== "2d") {
+                    throw new Error("[FalkorDBCanvas] 2D renderer is not active (current renderer: 3D)");
+                }
+                return {};
+            },
+        },
     } as unknown as FalkorDBCanvas;
 
     return { canvas, state };
 };
+
+const stubTwoDGetters = (
+    getGraph: () => unknown,
+    getViewport: () => TwoDViewportState,
+): FalkorDBCanvas => ({
+    twoD: { getGraph, getViewport },
+} as unknown as FalkorDBCanvas);
+
+test("getActiveTwoDGraph returns the active graph", () => {
+    const graph = { nodes: [{ id: 1 }] };
+    const canvas = stubTwoDGetters(() => graph, () => undefined);
+
+    assert.equal(getActiveTwoDGraph(canvas), graph);
+});
+
+test("getActiveTwoDGraph returns undefined only for the inactive 2D renderer error", () => {
+    const canvas = stubTwoDGetters(
+        () => { throw new Error("[FalkorDBCanvas] 2D renderer is not active (current renderer: 3D)"); },
+        () => undefined,
+    );
+
+    assert.equal(getActiveTwoDGraph(canvas), undefined);
+});
+
+test("getActiveTwoDViewport returns the active viewport", () => {
+    const viewport: TwoDViewportState = { zoom: 1.5, centerX: 12, centerY: -9 };
+    const canvas = stubTwoDGetters(() => ({}), () => viewport);
+
+    assert.deepEqual(getActiveTwoDViewport(canvas), viewport);
+});
+
+test("getActiveTwoDViewport returns undefined only for the inactive 2D renderer error", () => {
+    const canvas = stubTwoDGetters(
+        () => ({}),
+        () => { throw new Error("[FalkorDBCanvas] 2D renderer is not active (current renderer: 3D)"); },
+    );
+
+    assert.equal(getActiveTwoDViewport(canvas), undefined);
+});
+
+test("2D getters propagate unrelated errors and non-Error throws unchanged", () => {
+    const error = new Error("Unexpected canvas failure");
+    const thrownValue = { reason: "non-Error throw" };
+    const canvasWith = (failure: unknown) => stubTwoDGetters(
+        () => { throw failure; },
+        () => { throw failure; },
+    );
+    const captureThrown = (getValue: (canvas: FalkorDBCanvas) => unknown, canvas: FalkorDBCanvas) => {
+        try {
+            getValue(canvas);
+        } catch (caught) {
+            return caught;
+        }
+        return undefined;
+    };
+
+    for (const getValue of [getActiveTwoDGraph, getActiveTwoDViewport]) {
+        assert.equal(captureThrown(getValue, canvasWith(error)), error);
+        assert.equal(captureThrown(getValue, canvasWith(thrownValue)), thrownValue);
+    }
+});
 
 test("captureCanvasLayout returns nothing for an empty canvas", () => {
     const { canvas } = stubCanvas([]);

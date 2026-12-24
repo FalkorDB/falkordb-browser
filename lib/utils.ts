@@ -2161,13 +2161,13 @@ export const captureCanvasLayout = (canvas: FalkorDBCanvas): CanvasLayout | unde
  * Once the 3D view is on screen the graph is laid out again instead: the
  * snapshot has no depth, and nodes pinned flat would collapse the 3D layout onto
  * a plane. That is decided by the renderer in place — the 2D one is what
- * `getGraph()` returns — not by `getDimension()`, which already reports a
- * requested 3D while its renderer is still loading and the canvas is 2D.
+ * `getActiveTwoDGraph()` returns — not by `getDimension()`, which already reports
+ * a requested 3D while its renderer is still loading and the canvas is 2D.
  */
 export const applyCanvasLayout = (canvas: FalkorDBCanvas, layout: CanvasLayout): void => {
     canvas.setData(layout.data);
 
-    if (!canvas.getGraph()) return;
+    if (!getActiveTwoDGraph(canvas)) return;
 
     const positions = new Map(layout.positions.map(position => [position.id, position]));
 
@@ -2186,6 +2186,27 @@ export const applyCanvasLayout = (canvas: FalkorDBCanvas, layout: CanvasLayout):
     });
 
     canvas.refresh();
+};
+
+const isInactiveRendererError = (error: unknown, dimension: "2D" | "3D"): boolean =>
+    error instanceof Error && error.message.startsWith(`[FalkorDBCanvas] ${dimension} renderer is not active`);
+
+export const getActiveTwoDGraph = (canvas: FalkorDBCanvas) => {
+    try {
+        return canvas.twoD.getGraph();
+    } catch (error) {
+        if (isInactiveRendererError(error, "2D")) return undefined;
+        throw error;
+    }
+};
+
+export const getActiveTwoDViewport = (canvas: FalkorDBCanvas) => {
+    try {
+        return canvas.twoD.getViewport();
+    } catch (error) {
+        if (isInactiveRendererError(error, "2D")) return undefined;
+        throw error;
+    }
 };
 
 export const formatName = (newGraphName: string) =>

@@ -119,7 +119,15 @@ export default class CreateElementPanel extends GraphPage {
     const caption = await this.page.evaluate((nodeId) => {
       const canvas = document.querySelector("falkordb-canvas");
       const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
-      const label = canvas?.getGraph()?.nodeLabel();
+      const label = (() => {
+        if (!canvas) return undefined;
+        try {
+          return canvas.twoD.getGraph().nodeLabel();
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.startsWith("[FalkorDBCanvas] 2D renderer is not active")) throw error;
+          return canvas.threeD.getGraph().nodeLabel();
+        }
+      })();
       if (!node || typeof label !== "function") {
         throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
       }
