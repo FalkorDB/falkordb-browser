@@ -35,6 +35,13 @@ describe("hasLoadCsvKeywords", () => {
         assert.equal(hasLoadCsvKeywords("RETURN 'ß' AS loadß"), false);
     });
 
+    it("finds it glued to a CYPHER parameter, which FalkorDB 4.x reads as `p=1` then LOAD CSV", () => {
+        for (const value of ["1", "true", "null", "1.5", "x"]) {
+            assert.equal(hasLoadCsvKeywords(`CYPHER p=${value}${read}`), true, value);
+        }
+        assert.equal(hasLoadCsvKeywords("RETURN 'upLOAD csv' AS text"), true);
+    });
+
     it("fails closed: a mention in a string or comment counts too", () => {
         assert.equal(hasLoadCsvKeywords("RETURN 'LOAD CSV' AS text"), true);
         assert.equal(hasLoadCsvKeywords("MATCH (n) // LOAD CSV\nRETURN n"), true);
@@ -49,6 +56,7 @@ describe("hasLoadCsvKeywords", () => {
             "MATCH (n:Download) RETURN n.csvFile",
             "MATCH (n) WHERE n.load > 1 RETURN n.csv2",
             "RETURN 1 AS LOAD",
+            "MATCH (n) RETURN n.LOADX, n.CSV",
             "LOAD CSVX",
             "LOAD x CSV",
         ]) assert.equal(hasLoadCsvKeywords(query), false, query);

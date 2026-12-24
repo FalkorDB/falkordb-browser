@@ -643,6 +643,8 @@ const LOAD_CSV_QUERIES = [
     "//\r'\nLOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
     // A full toUpperCase() turns ß into SS and shifts every later index off the query.
     "// ß\nLOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
+    // FalkorDB 4.x reads the parameter p=1 and then runs LOAD CSV.
+    "CYPHER p=1LOAD CSV WITH HEADERS FROM 'file://probe.csv' AS row RETURN row.secret",
     "RETURN 'LOAD CSV' AS text",
     "MATCH (n) // LOAD CSV\nRETURN n",
 ];
