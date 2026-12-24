@@ -2,8 +2,10 @@ import path from "path";
 import crypto from "crypto";
 import fs from "fs";
 import os from "os";
+import { StorageQuota, positiveEnv } from "../../lib/storageQuota.ts";
 
-export const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MB = 1024 * 1024;
+export const MAX_FILE_SIZE = 5 * MB;
 
 type AllowedFileType = {
   mimeTypes: readonly string[];
@@ -21,13 +23,33 @@ const UPLOADS_BASE_DIR = (() => {
   return base;
 })();
 
+export const uploadQuota = new StorageQuota(UPLOADS_BASE_DIR, {
+  userBytes: Math.max(positiveEnv("UPLOAD_MAX_USER_MB", 100, MB), MAX_FILE_SIZE),
+});
+
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Deletes an upload that no import used in time. An import deletes its file itself. */
+export function expireUpload(filePath: string) {
+  const ttlMs = Math.min(positiveEnv("UPLOAD_TEMP_TTL_SECONDS", 3600, 1000), MAX_TIMER_MS);
+  setTimeout(() => {
+    fs.promises.unlink(filePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") console.error("Failed to delete an expired upload:", error);
+    });
+  }, ttlMs).unref();
+}
+
 function getUploadsDir() {
   return UPLOADS_BASE_DIR;
 }
 
 function getUserUploadsDir(userId: string) {
-  const userDirectory = crypto.createHash("sha256").update(userId).digest("hex");
-  return path.join(getUploadsDir(), userDirectory);
+  return path.join(getUploadsDir(), getUploadOwner(userId));
+}
+
+/** The directory name of a user's uploads. */
+export function getUploadOwner(userId: string) {
+  return crypto.createHash("sha256").update(userId).digest("hex");
 }
 
 async function readFilePrefix(file: File, length: number) {

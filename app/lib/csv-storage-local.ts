@@ -4,6 +4,8 @@ import { pipeline } from "stream/promises";
 import type { Readable } from "stream";
 import type { CsvDirectUploadRequest, CsvDirectUploadTarget, CsvStorageProvider } from "./csv-storage";
 import { isValidOwner, normalizeCsvKey, signCsvCapability } from "./csv-key.ts";
+import { getCsvStorageLimits, getCsvTempCleanupCutoffMs } from "./csv-temp-config.ts";
+import { StorageQuota } from "./storageQuota.ts";
 
 /**
  * Stores CSV files on the local filesystem under a dedicated, feature-owned
@@ -21,7 +23,7 @@ const CSV_TEMP_SUBDIR = "falkordb-browser-csv-temp";
 const SERVE_CAPABILITY_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 const TEMP_CSV_FILENAME =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.csv$/;
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.csv(?:\.part)?$/;
 
 function isRunningInDocker(): boolean {
     return fs.existsSync("/.dockerenv");
@@ -96,6 +98,8 @@ export function openLocalCsvReadStream(owner: string, key: string): fs.ReadStrea
 }
 
 export class LocalCsvStorage implements CsvStorageProvider {
+    private readonly quota = new StorageQuota(getCsvTempBaseDir(), getCsvStorageLimits());
+
     async store(owner: string, key: string, body: Readable): Promise<void> {
         const filePath = safeFilePath(owner, key);
         await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
@@ -103,7 +107,9 @@ export class LocalCsvStorage implements CsvStorageProvider {
         // never leaves a half-written file at the final path.
         const tempPath = `${filePath}.part`;
         try {
-            await pipeline(body, fs.createWriteStream(tempPath));
+            // Without a scheduled cleanup, abandoned files would use up the quota for good.
+            await this.cleanupExpired(getCsvTempCleanupCutoffMs());
+            await pipeline(body, await this.quota.meter(owner), fs.createWriteStream(tempPath));
             await fs.promises.rename(tempPath, filePath);
         } catch (err) {
             await fs.promises.unlink(tempPath).catch(() => undefined);

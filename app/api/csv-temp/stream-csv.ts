@@ -4,6 +4,7 @@ import type { ReadableStream as NodeReadableStream } from "stream/web";
 import { pipeline } from "stream/promises";
 import type { NextRequest } from "next/server";
 import { getCsvMaxUploadBytes } from "../../lib/csv-temp-config.ts";
+import { StorageQuotaError } from "../../lib/storageQuota.ts";
 import { CsvHeadTransform, CsvValidationError } from "./csv-head.ts";
 
 export type CsvUploadResult = { ok: true } | { ok: false; error: string; status: number };
@@ -187,7 +188,7 @@ export async function streamCsvUpload(
                         settleIfReady();
                     },
                     (err: unknown) => {
-                        if (err instanceof CsvValidationError) {
+                        if (err instanceof CsvValidationError || err instanceof StorageQuotaError) {
                             recordError(err.status, err.message);
                         } else {
                             console.error("csv store error:", err);

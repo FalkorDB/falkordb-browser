@@ -8,12 +8,16 @@ import { randomUUID } from "crypto";
 import Busboy from "busboy";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../utils";
 import { getClient } from "../auth/[...nextauth]/options";
+import { StorageQuotaError } from "../../lib/storageQuota";
 import {
+  expireUpload,
   getAllowedFileType,
   getUploadFilePath,
+  getUploadOwner,
   getUploadsDirectory,
   validateContentFromPath,
   MAX_FILE_SIZE,
+  uploadQuota,
 } from "./file-validation";
 import { DUMP_RESTORE_ENABLED } from "@/lib/graphUpload";
 
@@ -225,7 +229,8 @@ async function streamToDisk(
       storePending = true;
       fs.promises
         .mkdir(uploadsDir, { recursive: true })
-        .then(() => {
+        .then(() => uploadQuota.meter(getUploadOwner(userId)))
+        .then((quotaMeter) => {
           if (sizeLimitHit) {
             fileStream.resume();
             storeSettled = true;
@@ -248,7 +253,7 @@ async function streamToDisk(
             },
           });
 
-          pipeline(fileStream, sizeGuard, writeStream)
+          pipeline(fileStream, sizeGuard, quotaMeter, writeStream)
             .then(async () => {
               if (!sizeLimitHit) {
                 await fs.promises.rename(tempFilePath, filePath);
@@ -263,7 +268,9 @@ async function streamToDisk(
               await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
                 if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
               });
-              if (!sizeLimitHit) {
+              if (err instanceof StorageQuotaError) {
+                recordError(err.status, err.message);
+              } else if (!sizeLimitHit) {
                 console.error("Stream pipeline error:", err);
                 recordError(500, "Failed to store uploaded file.");
               }
@@ -363,6 +370,8 @@ export async function POST(request: NextRequest) {
       await fs.promises.unlink(filePath).catch(() => {});
       return NextResponse.json({ error: "Invalid file contents." }, { status: 400, headers: corsHeaders });
     }
+
+    expireUpload(filePath);
 
     return NextResponse.json(
       { id: filename, path: `/api/upload/${filename}`, status: 200 },
