@@ -98,6 +98,19 @@ untouched rather than copied across scopes; this can require manual recovery.
 
 ## Users and roles
 
+The browser derives a user's role from their database permissions:
+
+| Role | Database permission |
+| --- | --- |
+| Admin | may run `ACL SETUSER` |
+| Read-Write | may run `GRAPH.QUERY` |
+| Read-Only | neither |
+
+Being allowed to read ACLs (`ACL GETUSER`) does not make a user an Admin. The role is
+stored at login, and in an API token when it is created. Every request confirms it with
+the database, so a downgrade applies at once to open sessions and existing tokens, even
+when it is made outside the browser. An upgrade needs a new login or a new token.
+
 Replacing a user's role also clears existing ACL selectors, so selectors cannot
 retain permissions outside the replacement role and key patterns.
 

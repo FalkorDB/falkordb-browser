@@ -24,6 +24,7 @@ export const BOTH_LINES_PATHS = [
   'lib/graphUpload.ts',
   'lib/aclGetUser.ts',
   'lib/connectionInfo.ts',
+  'lib/connectionRole.ts',
   'app/api/graph/**',
   'app/api/run-query.ts',
   'app/api/query-stream.ts',

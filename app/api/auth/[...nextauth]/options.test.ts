@@ -3,6 +3,7 @@ import test, { after } from "node:test";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
+import { ErrorReply } from "@redis/client";
 import { NextRequest, NextResponse } from "next/server.js";
 import ts from "typescript";
 
@@ -68,6 +69,9 @@ type OptionsTestState = {
     headers: Headers;
     jwtToken: Record<string, unknown> | null;
     jwtPayload: Record<string, unknown>;
+    /** What the fake server answers an admin's role probe with. */
+    invalidAclRule: Error;
+    commands: string[];
     aclError?: Error;
     commandError?: Error;
     pingError?: Error;
@@ -91,7 +95,7 @@ declare global {
 const optionsUrl = new URL("./options.ts", import.meta.url).href;
 const providersModule = "data:text/javascript,export default (provider) => { globalThis.__optionsTest.provider = provider; return provider; };";
 const nextAuthModule = "data:text/javascript,export class CredentialsSignin extends Error { constructor() { super('CredentialsSignin'); this.code = 'credentials'; } }";
-const falkordbModule = "data:text/javascript,export class FalkorDB { static async connect(options) { const state = globalThis.__optionsTest; if (state.connectError) throw state.connectError; const client = { closeCount: 0, on(event, listener) { if (event === 'error') this.errorListener = listener; }, async close() { this.closeCount++; }, connection: Promise.resolve({ async ping() { if (state.pingError) throw state.pingError; }, async sendCommand() { if (state.commandError) throw state.commandError; return 'OK'; } }) }; state.clients.push({ options, client }); return client; } }";
+const falkordbModule = "data:text/javascript,export class FalkorDB { static async connect(options) { const state = globalThis.__optionsTest; if (state.connectError) throw state.connectError; const client = { closeCount: 0, on(event, listener) { if (event === 'error') this.errorListener = listener; }, async close() { this.closeCount++; }, connection: Promise.resolve({ async ping() { if (state.pingError) throw state.pingError; }, async sendCommand(command) { state.commands.push(command[0]); if (command[0] === 'ACL') throw state.aclError ?? state.invalidAclRule; if (state.commandError) throw state.commandError; return 'OK'; } }) }; state.clients.push({ options, client }); return client; } }";
 const uuidModule = "data:text/javascript,export function v4() { return 'uuid-' + (++globalThis.__optionsTest.uuidCounter); }";
 const jwtModule = "data:text/javascript,export async function getToken() { return globalThis.__optionsTest.jwtToken; }";
 const storageModule = "data:text/javascript,export default { getStorage() { const state = globalThis.__optionsTest; return { async fetchTokensByUserId(id) { if (state.fetchError) throw state.fetchError; return state.tokens.filter((token) => token.user_id === id); }, async fetchTokenById(id) { if (state.fetchError) throw state.fetchError; return state.tokens.find((token) => token.token_id === id) ?? null; }, async deleteToken(id) { state.deletedTokens.push(id); return true; }, async cleanupExpiredTokens() {} }; } };";
@@ -99,7 +103,6 @@ const serverStateModule = "data:text/javascript,export function readServerState(
 const preconfiguredModule = "data:text/javascript,export function preconfiguredLoginCredentials() { const state = globalThis.__optionsTest; if (state.preconfiguredError) throw state.preconfiguredError; return state.preconfigured; } export function readPreconfiguredConnection() { return {}; } export function warnIfAutoConnectExposesCredentials() {}";
 const utilsModule = "data:text/javascript,export function enableAutoNextAuthUrl() {} export function getCorsHeaders() { return {}; } export function isRequestOriginTrusted() { return globalThis.__optionsTest.originTrusted; } export function rejectUntrustedOrigin() { return Response.json({ message: 'Untrusted request origin' }, { status: 400 }); } export function shouldUseSecureCookies(request) { return new URL(request.url).protocol === 'https:'; }";
 const tokenUtilsModule = "data:text/javascript,export async function isTokenActive() { return globalThis.__optionsTest.tokenActive; } export async function getPasswordFromTokenDB() { const state = globalThis.__optionsTest; if (state.passwordError) throw state.passwordError; return 'stored-password'; } export async function storeEncryptedCredential(value) { const state = globalThis.__optionsTest; if (state.storageError) throw state.storageError; state.credentials.push(value); } export function getAuthSecret() { return globalThis.__optionsTest.sessionSecret; }";
-const aclModule = "data:text/javascript,export default async function aclGetUser() { const error = globalThis.__optionsTest.aclError; if (error) throw error; }";
 const headersModule = "data:text/javascript,export async function headers() { return globalThis.__optionsTest.headers; }";
 const joseModule = "data:text/javascript,export async function jwtVerify() { return { payload: globalThis.__optionsTest.jwtPayload }; }";
 const encryptionModule = "data:text/javascript,export function decrypt(value) { const error = globalThis.__optionsTest.decryptError; if (error) throw error; return value === 'empty' ? '' : 'decrypted:' + value; }";
@@ -110,6 +113,8 @@ const reauthenticationHandoffUrl = new URL("../../../../lib/reauthentication-han
 const connectionHostPolicyUrl = new URL("../../../../lib/connectionHostPolicy.ts", import.meta.url).href;
 
 globalThis.__optionsTest = {
+    invalidAclRule: new ErrorReply("ERR Error in ACL SETUSER modifier 'probe': Syntax error"),
+    commands: [],
     clients: [],
     tokens: [],
     credentials: [],
@@ -137,13 +142,13 @@ const hooks = registerHooks({
                 "@/lib/preconfiguredConnection": preconfiguredModule,
                 "../../utils": utilsModule,
                 "../tokenUtils": tokenUtilsModule,
-                "@/lib/aclGetUser": aclModule,
                 "next/headers": headersModule,
                 jose: joseModule,
                 "../encryption": encryptionModule,
             };
             const source = modules[specifier];
             if (source) return { url: `data:text/javascript,${encodeURIComponent(source.slice("data:text/javascript,".length))}`, shortCircuit: true };
+            if (specifier === "@/lib/connectionRole") return nextResolve(new URL("../../../../lib/connectionRole.ts", import.meta.url).href, context);
             if (specifier === "@/lib/connectionBinding") return nextResolve(connectionBindingUrl, context);
             if (specifier === "../../validate-body") return nextResolve(validateBodyUrl, context);
             if (specifier === "@/lib/login-errors") return nextResolve(loginErrorsUrl, context);
@@ -187,6 +192,7 @@ function state(): OptionsTestState {
 function reset(): OptionsTestState {
     const current = state();
     current.clients.length = 0;
+    current.commands.length = 0;
     current.tokens.length = 0;
     current.credentials.length = 0;
     current.deletedTokens.length = 0;
@@ -317,8 +323,8 @@ test("newClient uses URL credentials and returns Admin when ACL inspection succe
 
 test("newClient decodes TLS material and detects read-only graph permissions", async () => {
     const current = reset();
-    current.aclError = new Error("NOPERM cannot inspect ACL");
-    current.commandError = new Error("permissions denied");
+    current.aclError = new ErrorReply("NOPERM no permissions to run acl|setuser");
+    current.commandError = new ErrorReply("NOPERM no permissions to run graph.query");
 
     const result = await options.newClient({
         host: "secure.example",
@@ -347,21 +353,21 @@ test("newClient decodes TLS material and detects read-only graph permissions", a
 
 test("newClient treats non-permission graph errors as Read-Write", async () => {
     const current = reset();
-    current.aclError = new Error("NOPERM cannot inspect ACL");
-    current.commandError = new Error("unknown graph command");
+    current.aclError = new ErrorReply("NOPERM no permissions to run acl|setuser");
+    current.commandError = new ErrorReply("ERR wrong number of arguments");
 
     const result = await options.newClient({}, "rw-client");
 
     assert.equal(result.role, "Read-Write");
 });
 
-test("newClient returns Admin when fallback graph permission probe succeeds", async () => {
+test("newClient does not take write access for Admin when the ACL probe is denied", async () => {
     const current = reset();
-    current.aclError = new Error("NOPERM cannot inspect ACL");
+    current.aclError = new ErrorReply("NOPERM no permissions to run acl|setuser");
 
-    const result = await options.newClient({}, "fallback-admin");
+    const result = await options.newClient({}, "not-admin");
 
-    assert.equal(result.role, "Admin");
+    assert.equal(result.role, "Read-Write");
 });
 
 test("closeCachedConnection closes and removes only a cached client", async () => {
@@ -901,8 +907,8 @@ test("getClient reconnects an unhealthy cached session connection from its owned
     await options.newClient({}, "session-1:connection-1");
     const staleClient = current.clients[0].client;
     current.pingError = new Error("socket ended");
-    current.aclError = new Error("NOPERM cannot inspect ACL");
-    current.commandError = new Error("permissions denied");
+    current.aclError = new ErrorReply("NOPERM no permissions to run acl|setuser");
+    current.commandError = new ErrorReply("NOPERM no permissions to run graph.query");
 
     const result = await options.getClient(new NextRequest("https://example.test/api/graph", {
         headers: { "X-Connection-Id": "connection-1" },
@@ -940,8 +946,8 @@ test("getClient reconnects a passwordless session without sending database crede
     const current = reset();
     current.jwtToken = { sub: "session-1", id: "session-1", bv: 2 };
     current.tokens.push(connectionRecord({ token_id: "passwordless-connection", encrypted_password: "empty" }));
-    current.aclError = new Error("NOPERM cannot inspect ACL");
-    current.commandError = new Error("permissions denied");
+    current.aclError = new ErrorReply("NOPERM no permissions to run acl|setuser");
+    current.commandError = new ErrorReply("NOPERM no permissions to run graph.query");
     t.after(() => options.closeCachedConnection("session-1:passwordless-connection"));
 
     const result = await options.getClient(new NextRequest("https://example.test/api/graph", {
@@ -1315,4 +1321,62 @@ test("getClient rejects untrusted origins and unauthenticated sessions before DB
     const unauthenticated = await options.getClient(request);
     assert.ok(unauthenticated instanceof NextResponse);
     assert.equal(unauthenticated.status, 401);
+});
+
+const denyAdmin = new ErrorReply("NOPERM no permissions to run acl|setuser");
+const denyWrites = new ErrorReply("NOPERM no permissions to run graph.query");
+
+test("getClient lowers a stored role as soon as the database user is downgraded", async (t) => {
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord({ role: "Admin" }));
+    await options.newClient({}, "session-1:connection-1");
+    const role = async () => {
+        const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+        assert.ok("client" in result);
+        return result.user.role;
+    };
+
+    assert.equal(await role(), "Admin");
+    current.aclError = denyAdmin;
+    assert.equal(await role(), "Read-Write");
+    current.commandError = denyWrites;
+    assert.equal(await role(), "Read-Only");
+    // The same connection throughout: a downgrade needs no reconnect.
+    assert.equal(current.clients.length, 1);
+});
+
+test("getClient lowers an API token's role after a downgrade, on a cached and on a new connection", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.after(() => options.closeCachedConnection("pat:pat-downgraded"));
+    const current = reset();
+    current.headers = new Headers({ Authorization: "Bearer personal-token" });
+    current.jwtPayload = {
+        sub: "pat-user", jti: "pat-downgraded", pbv: 1, username: "alice", role: "Admin", host: "db.example", port: 6380, tls: false,
+    };
+    current.aclError = denyAdmin;
+    current.commandError = denyWrites;
+
+    for (const connection of ["new", "cached"]) {
+        const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+        assert.ok("client" in result);
+        assert.equal(result.user.role, "Read-Only", connection);
+        assert.equal(current.clients.length, 1, connection);
+    }
+});
+
+test("getClient does not raise a stored role when the database user is upgraded", async (t) => {
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord({ role: "Read-Only" }));
+    await options.newClient({}, "session-1:connection-1");
+    current.commands.length = 0;
+
+    const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    assert.ok("client" in result);
+    assert.equal(result.user.role, "Read-Only");
+    assert.deepEqual(current.commands, []);
 });
