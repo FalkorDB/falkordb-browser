@@ -107,8 +107,12 @@ export default function ForceGraph({
     // Held in a ref so it survives the effect re-run that consuming a restore
     // triggers; cancelled as soon as real data lands, and on unmount.
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const pendingViewportRestoreRef = useRef(Boolean(viewport));
 
     useEffect(() => () => clearTimeout(viewportRestoreTimerRef.current), []);
+    useEffect(() => {
+        pendingViewportRestoreRef.current = Boolean(viewport);
+    }, [activeTabId, viewport]);
 
     // Mirrors the selection so a handler can read it without closing over it.
     // Synced after commit, never during render, so a discarded render cannot leak
@@ -200,7 +204,8 @@ export default function ForceGraph({
             const layout = captureCanvasLayout(canvas);
 
             if (layout) {
-                setViewport(getActiveTwoDViewport(canvas));
+                const viewportState = getActiveTwoDViewport(canvas);
+                if (viewportState) setViewport(viewportState);
                 setGraphData(layout);
             }
         };
@@ -693,7 +698,8 @@ export default function ForceGraph({
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
             if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
             await canvas.setDimension(ctxDimension);
-            if (ctxDimension !== "2d" || !viewport) return;
+            if (superseded || getRequestedDimension() !== ctxDimension
+                || ctxDimension !== "2d" || !viewport || !pendingViewportRestoreRef.current) return;
 
             const restoreViewport = () => {
                 if (superseded || getRequestedDimension() !== "2d"
@@ -701,6 +707,7 @@ export default function ForceGraph({
                 canvas.twoD.setViewport(viewport);
             };
             restoreViewport();
+            pendingViewportRestoreRef.current = false;
             clearTimeout(viewportRestoreTimerRef.current);
             viewportRestoreTimerRef.current = setTimeout(restoreViewport, CANVAS_AUTO_ZOOM_DELAY);
         };

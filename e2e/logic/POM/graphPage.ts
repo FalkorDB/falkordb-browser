@@ -1304,6 +1304,18 @@ export default class GraphPage extends BasePage {
     );
   }
 
+  async selectLayout(layout: "Force" | "Tree"): Promise<void> {
+    const layoutControl = this.page.getByTestId("layoutControl");
+    await layoutControl.click();
+    if (layout === "Tree") {
+      await this.page.getByTestId("layoutTreeSub").click();
+      await this.page.getByTestId("layoutTreeDirection-td").click();
+    } else {
+      await this.page.getByRole("menuitemradio", { name: "Force", exact: true }).click();
+    }
+    await expect(layoutControl).toHaveText(layout);
+  }
+
   async isDimensionSelected(dimension: "2d" | "3d"): Promise<boolean> {
     await waitForElementToBeVisible(this.dimensionControl(dimension));
     return (await this.dimensionControl(dimension).getAttribute("aria-checked")) === "true";

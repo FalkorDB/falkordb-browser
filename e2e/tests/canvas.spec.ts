@@ -206,6 +206,17 @@ test.describe('Canvas Tests', () => {
                 const viewport = (element as FalkorDBCanvas).twoD.getViewport();
                 return viewport && { zoom: Math.round(viewport.zoom * 100), centerX: Math.round(viewport.centerX), centerY: Math.round(viewport.centerY) };
             })).toEqual({ zoom: 175, centerX: 123, centerY: -87 });
+
+            const userViewport = { zoom: 2.25, centerX: -45, centerY: 87 };
+            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).twoD.setViewport(viewport), userViewport);
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(() => canvas().evaluate(element => {
+                const viewport = (element as FalkorDBCanvas).twoD.getViewport();
+                return viewport && { zoom: Math.round(viewport.zoom * 100), centerX: Math.round(viewport.centerX), centerY: Math.round(viewport.centerY) };
+            })).toEqual({ zoom: 225, centerX: -45, centerY: 87 });
         } finally {
             await apicalls.removeGraph(graphName);
         }
@@ -1081,10 +1092,9 @@ test.describe('Canvas Tests', () => {
             const packets = () => page.evaluate(() => Number(sessionStorage.getItem("layoutPackets")));
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(0);
 
+            await graph.selectLayout("Tree");
             const previousLayoutPackets = await packets();
-            await page.getByTestId("layoutControl").click();
-            await page.getByRole("menuitemradio", { name: "Force" }).click();
-            await expect(page.getByTestId("layoutControl")).toHaveText("Force");
+            await graph.selectLayout("Force");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousLayoutPackets);
 
             await graph.clickAnimationControl();
