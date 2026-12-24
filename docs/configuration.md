@@ -62,6 +62,23 @@ show a separate error; no preliminary database probe is made. The former
 have been removed. Normal login still accepts user-supplied database addresses,
 so deployments should restrict outbound network access as appropriate.
 
+`POST /api/auth/tokens/credentials` is reachable **without an application
+session** (it exists so a CLI or external caller can exchange database
+credentials for a token) and takes the destination host and port from the
+request. On a public or shared deployment that is an SSRF/pivot surface: the
+server will connect wherever the caller points it. Set `FALKORDB_ALLOWED_HOSTS`
+to a comma-separated allowlist of `host` or `host:port` entries (an entry with
+no port allows any port on that host) to restrict every connection the server
+makes on a user's behalf — the credentials route, URL login and reconnect. A
+destination that is not on the list is refused with the same error as an
+unreachable host, so the response does not reveal which internal ports are open.
+A malformed value (an invalid port, a missing host, or separators with no hosts)
+fails closed: every connection is refused and the server log names the problem.
+Leaving it **unset** keeps the current behaviour (any address), which suits
+self-hosted and development use where the server is trusted to reach arbitrary
+databases. When you also configure a [preconfigured connection](#start-already-connected-preconfigured-connection),
+include its host in the allowlist.
+
 Session connections must have an active stored connection record. Removing the
 last connection requires a fresh login; old sessions without a connection ID
 must also sign in again instead of reconnecting from cookie fields.
@@ -114,6 +131,18 @@ or hostname verification.
 
 Redis URL schemes default to port 6379; the FalkorDB URL aliases and legacy
 `PAT_FALKORDB_*` fallback retain their existing port 6380 default.
+
+**Keep the token store away from users.** Token records live in the graph named by
+`PAT_FALKORDB_GRAPH_NAME` (default `token_management`). The browser hides that graph
+from the graph list and answers 404 for it on every graph route. It cannot tell which
+database a session uses, so the name is reserved on **every** connection: a user graph
+with the same name elsewhere is hidden too (its data is untouched). Choose a name no
+user graph has. Anyone with credentials for the database that holds it can still read or
+change token records with another client (`redis-cli`, an SDK). Point
+`API_TOKEN_FALKORDB_URL` at a FalkorDB users do not log in to, and keep it out of
+`FALKORDB_ALLOWED_HOSTS`. When token storage is first used (the first login or API token
+request), the browser logs a warning if users may connect to the token store: when
+`FALKORDB_ALLOWED_HOSTS` is unset, or lists the token store's host and port.
 
 ## Start already connected (preconfigured connection)
 
@@ -197,6 +226,27 @@ docker run -p 3000:3000 --rm \
 When FalkorDB runs in a different container, mount the same `falkordb-import`
 volume to `/var/lib/FalkorDB/import` there as well and configure
 `IMPORT_FOLDER /var/lib/FalkorDB/import/` on the DB side.
+
+## Nix package
+
+`nix run` / `./result/bin/falkordb-browser` (see the [README](../README.md#nix-and-nixos))
+reads the same environment variables as the image, plus two of its own:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FALKORDB_BROWSER_STATE_DIR` | `$XDG_STATE_HOME/falkordb-browser`, else `~/.local/state/falkordb-browser` | Writable state, created `0700` (a relative path is resolved against the directory you start from): `api_tokens.json` (the `API_TOKEN_STORAGE_PATH` default), `import/` (the `CSV_LOCAL_TEMP_DIR` default), `secrets.env` and its `secrets.lock` |
+| `FALKORDB_BROWSER_HOST` | `127.0.0.1` | Address to listen on. The image's `HOSTNAME` is not used, because shells often export it as the machine name |
+
+As in the image, an empty `AUTH_SECRET`, `NEXTAUTH_SECRET` or `ENCRYPTION_KEY` counts as
+unset, and a well-known placeholder secret stops the start. Unlike the image, a generated
+`AUTH_SECRET` or `ENCRYPTION_KEY` is saved to `secrets.env` (`0600`) and reused, so sessions
+and encrypted credentials survive a restart; an explicit environment value always wins.
+Concurrent first starts sharing a state directory agree on one set of saved secrets.
+
+The server runs with your umask, so local CSV uploads get its permissions. The default
+`import/` sits inside the `0700` state directory. When you point `CSV_LOCAL_TEMP_DIR` at a
+folder FalkorDB shares (`IMPORT_FOLDER`) under another user, limit who else can read uploads
+with the folder's permissions and group, or a umask such as `027` with a group both share.
 
 ## CSV import storage
 

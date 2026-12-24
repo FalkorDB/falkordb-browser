@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
+import replaceEnv, { tokenStorageEnv } from "../../../test-env.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const utilsUrl = new URL("../../../utils.ts", import.meta.url).href;
@@ -34,6 +35,9 @@ registerHooks({
             }
             if (specifier === "../../../validate-body") {
                 return { url: validateBodyUrl, shortCircuit: true };
+            }
+            if (specifier === "@/lib/tokenStorageGraph") {
+                return nextResolve(new URL("../../../../../lib/tokenStorageGraph.ts", import.meta.url).href, context);
             }
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
@@ -195,4 +199,15 @@ test("PATCH returns a server error when session resolution fails", async (t) => 
 
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { message: "Internal server error" });
+});
+
+test("PATCH refuses the token graph as the source before selecting it", async (t) => {
+    replaceEnv(t, tokenStorageEnv(true));
+    const state = harness();
+
+    const response = await PATCH(patchRequest({ sourceName: "token_management" }), routeParams());
+
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { message: "Graph not found" });
+    assert.deepEqual(state.selectedGraphNames, []);
 });

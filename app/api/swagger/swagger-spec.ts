@@ -4,7 +4,7 @@ const swaggerSpec = {
   info: {
     title: "FalkorDB Browser API",
     version: "1.4.6",
-    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.",
+    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.\n\nWhen API tokens are stored in FalkorDB, the graph name that holds them (`PAT_FALKORDB_GRAPH_NAME`, default `token_management`) is reserved on every connection: it is not listed, and every `/api/graph/{graph}` route answers 404 `{\"message\":\"Graph not found\"}` for it.",
   },
   components: {
     securitySchemes: {
@@ -247,7 +247,7 @@ const swaggerSpec = {
                   },
                   password: {
                     type: "string",
-                    description: "Password for database connection. Can be omitted (or empty) only when using the `default` user on localhost; otherwise a non-empty password is required.",
+                    description: "Password for database connection. Omit it only when using the `default` user on localhost; otherwise a non-empty password is required. An empty string is rejected (400).",
                     example: ""
                   },
                   name: {
@@ -758,7 +758,7 @@ const swaggerSpec = {
       get: {
         tags: ["Graph"],
         summary: "List all graphs",
-        description: "Get a list of all graphs in the FalkorDB instance",
+        description: "Get a list of all graphs in the FalkorDB instance, except legacy `*_schema` graphs and, when API tokens are stored in FalkorDB, the token graph (its name is reserved on every connection)",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": {
@@ -867,7 +867,7 @@ const swaggerSpec = {
         ],
         responses: {
           "200": {
-            description: "Query executed successfully (Server-Sent Events stream)"
+            description: "Query executed successfully (Server-Sent Events stream). Errors arrive as an `error` event with a status; a read-only session's LOAD CSV query (a Read-Only user, or any user with `readOnly=true`) is refused this way with status 403 before it runs."
           }
         }
       },
@@ -928,6 +928,9 @@ const swaggerSpec = {
           "400": {
             description: "Bad request"
           },
+          "403": {
+            description: "A read-only session (a Read-Only user, or any user with `readOnly=true`) sent a query with LOAD CSV, refused before it runs: FalkorDB runs LOAD CSV in read-only mode, where it could read the database's import folder or fetch URLs"
+          },
           "500": {
             description: "Internal server error"
           }
@@ -976,6 +979,9 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request - graph already exists, missing sourceName, the source is a detected non-graph key, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
+          },
+          "404": {
+            description: "The source or the new name is the API token graph (when tokens are stored in FalkorDB)"
           },
           "500": {
             description: "Internal server error"
@@ -1073,6 +1079,7 @@ const swaggerSpec = {
           "413": { description: "Request body is too large" },
           "422": { description: "The provider could not complete the request" },
           "500": { description: "Internal server error" },
+          "502": { description: "The local LLM endpoint tried to redirect; the server refuses to follow it" },
         },
       },
     },
@@ -1124,9 +1131,11 @@ const swaggerSpec = {
           },
           "400": { description: "Invalid request or unable to read the query plan" },
           "401": { description: "Authentication failed or the provider rejected its API key" },
+          "404": { description: "`graphName` is the API token graph (when tokens are stored in FalkorDB)" },
           "413": { description: "Request body is too large" },
           "422": { description: "The provider could not complete the request" },
           "500": { description: "Internal server error" },
+          "502": { description: "The local LLM endpoint tried to redirect; the server refuses to follow it" },
         },
       },
     },
@@ -1403,6 +1412,9 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request - missing sourceName parameter"
+          },
+          "404": {
+            description: "The source or the destination is the API token graph (when tokens are stored in FalkorDB)"
           },
           "500": {
             description: "Internal server error"
@@ -3228,7 +3240,7 @@ const swaggerSpec = {
             headers: {
               "Set-Cookie": {
                 schema: { type: "string" },
-                description: "Set for a browser session with an active connection after its own password is changed. PAT self-updates may not set this five-minute HttpOnly handoff cookie."
+                description: "Set for a browser session with an active connection after its own password is changed. PAT self-updates do not set this five-minute HttpOnly handoff cookie."
               }
             },
             content: {
@@ -3262,7 +3274,7 @@ const swaggerSpec = {
                         },
                         reauthenticationConnection: {
                           type: "object",
-                          description: "When reauthentication is required, the database connection to use for the next sign-in. TLS material is retained server-side in a short-lived HttpOnly handoff; the user must enter the new password.",
+                          description: "When reauthentication is required, the database connection to use for the next sign-in; the user must enter the new password. For a browser session, TLS material is retained server-side in a short-lived HttpOnly handoff (see Set-Cookie). A PAT self-update creates no handoff, so a caller whose connection needs a CA or client certificate must supply that material again.",
                           required: ["host", "port", "username", "tls"],
                           properties: {
                             host: { type: "string" },

@@ -13,6 +13,8 @@
 # its uploads (.github/scripts/coverage-gate.mjs). Codecov posts its statuses
 # whenever a pull request changes, before the tests are done, so they are off.
 # The gate checks every legacy or 4.x/6.x matrix job and upload, including Docker.
+# A pull request that tests 6.x only (.github/scripts/falkordb-lines.mjs) is measured
+# on its own uploads; both lines upload under the same e2e and smoke flags.
 
 codecov:
   require_ci_to_pass: yes

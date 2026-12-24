@@ -32,9 +32,18 @@ describe("locateFunctionToken", () => {
     assert.equal(locateFunctionToken("RETURN foo", "foo"), undefined);
     assert.equal(locateFunctionToken("RETURN 'foo(' ", "foo"), undefined);
   });
+  it("ignores a call written inside a backtick alias", () => {
+    assert.deepEqual(locateFunctionToken("RETURN 1 AS `/* lenght( */`, lenght('x')", "lenght"),
+      { start: 29, end: 35, validOccurrenceCount: 1 });
+  });
 });
 
 describe("locateVariableToken", () => {
+  it("matches a backtick identifier whole, never a word inside one", () => {
+    assert.deepEqual(locateVariableToken("RETURN prsn, 1 AS `'prsn'`", "prsn", true), { start: 7, end: 11, validOccurrenceCount: 1 });
+    assert.equal(locateVariableToken("RETURN 1 AS `my prsn`", "prsn"), undefined);
+    assert.deepEqual(locateVariableToken("MATCH (`my var`) RETURN `my var`", "my var", true), { start: 25, end: 31, validOccurrenceCount: 2 });
+  });
   it("locates a standalone variable (incl. at index 0)", () => {
     assert.deepEqual(locateVariableToken("MATCH (person) RETURN prsn", "prsn"), { start: 22, end: 26, validOccurrenceCount: 1 });
     assert.equal(locateVariableToken("prsn RETURN prsn", "prsn")?.validOccurrenceCount, 2);
@@ -126,6 +135,16 @@ describe("computeEditorDiagnostics — syntax errors", () => {
 
     assert.equal(diagnostic.startColumn, query.length);
     assert.equal(diagnostic.endColumn, query.length + 1);
+  });
+
+  it("maps an error in inserted text to the next editor character", () => {
+    // The removed `;` is skipped like inserted text, so LIMIT lands on it.
+    const executedQuery = "RETURN LIMIT 300";
+    const raw = `Invalid input 'LIMIT': expected an expression, errCtx: ${executedQuery}, pos 7`;
+    const diagnostic = computeEditorDiagnostics("RETURN;", raw, executedQuery).diagnostics[0];
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startColumn, 7);
+    assert.equal(diagnostic.endColumn, 8);
   });
 
   it("does not mark syntax errors in the generated suffix or an unrelated query", () => {
@@ -267,6 +286,11 @@ describe("codeActionEditsForMarkers", () => {
 
 describe("analyzeSchemaWarnings", () => {
   const labels = ["Person", "Admin"];
+
+  it("does not read a node pattern inside a backtick alias", () => {
+    assert.deepEqual(analyzeSchemaWarnings("RETURN 1 AS `'(x:Persn)'`", labels), []);
+    assert.deepEqual(analyzeSchemaWarnings("RETURN 1 AS `(x:Persn)`", labels), []);
+  });
 
   it("returns nothing when the schema is not loaded", () => {
     assert.deepEqual(analyzeSchemaWarnings("MATCH (n:Persn)", []), []);
