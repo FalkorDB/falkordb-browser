@@ -124,3 +124,9 @@ describe("Model list OpenAPI documentation", () => {
     assert.match(swaggerSpec.paths["/api/chat/models"].post.responses["502"].description, /redirect/);
   });
 });
+
+describe("Unavailable database OpenAPI documentation", () => {
+  it("documents that 503 keeps the session", () => {
+    assert.match(swaggerSpec.info.description, /503.*session or token stays valid/s);
+  });
+});

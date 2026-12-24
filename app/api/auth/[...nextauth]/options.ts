@@ -280,6 +280,22 @@ export async function newClient(
   }
 }
 
+/** The database could not be reached, or may not be: no reason to end the session or call a token revoked. */
+class DatabaseUnavailableError extends Error {}
+
+/**
+ * `newClient` for stored credentials. Credentials the database rejects fail as they are;
+ * any other failure says nothing about them.
+ */
+async function reconnect(...args: Parameters<typeof newClient>): ReturnType<typeof newClient> {
+  try {
+    return await newClient(...args);
+  } catch (error) {
+    if (error instanceof RoleUnknownError || classifyLoginError(error) !== "connection_failed") throw error;
+    throw new DatabaseUnavailableError((error as Error).message);
+  }
+}
+
 export function generateTimeUUID() {
   const timestamp = Date.now(); // Get current time in milliseconds
   const uuid = uuidv4(); // Generate a random UUID
@@ -470,7 +486,7 @@ async function getConnectionClient(
     const password = decrypt(tokenData.encrypted_password) || undefined;
     const username = password ? (tokenData.username || undefined) : undefined;
 
-    const { role, client: newConn } = await newClient(
+    const { role, client: newConn } = await reconnect(
       {
         host: tokenData.host,
         port: tokenData.port.toString(),
@@ -636,7 +652,7 @@ function createUserFromJWTPayload(payload: CustomJWTPayload): AuthenticatedUser 
 type JWTAuthResult =
   | { status: "authenticated"; client: FalkorDB; user: AuthenticatedUserWithPassword }
   | { status: "rejected"; message?: string }
-  | { status: "role-unknown"; error: RoleUnknownError }
+  | { status: "unavailable"; error: RoleUnknownError | DatabaseUnavailableError }
   | { status: "absent" };
 
 const JWT_ABSENT: JWTAuthResult = { status: "absent" };
@@ -725,7 +741,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
           };
           return { status: "authenticated", client, user };
         } catch (pingError) {
-          if (pingError instanceof RoleUnknownError) return { status: "role-unknown", error: pingError };
+          if (pingError instanceof RoleUnknownError) return { status: "unavailable", error: pingError };
           // Connection is dead, remove from pool and recreate
           // eslint-disable-next-line no-console
           console.warn("Connection health check failed, recreating:", pingError);
@@ -744,7 +760,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
       // No existing connection or health check failed - reconnect with decrypted password
       try {
         // Create new connection with retrieved password
-        const { client: reconnectedClient, role: liveRole } = await newClient(
+        const { client: reconnectedClient, role: liveRole } = await reconnect(
           {
             host: payload.host,
             port: payload.port.toString(),
@@ -762,7 +778,9 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
         role = lowerRole(liveRole, payload.role);
         // Connection is already cached in connections Map by newClient()
       } catch (connectionError) {
-        if (connectionError instanceof RoleUnknownError) return { status: "role-unknown", error: connectionError };
+        if (connectionError instanceof RoleUnknownError || connectionError instanceof DatabaseUnavailableError) {
+          return { status: "unavailable", error: connectionError };
+        }
 
         // Re-throw ENCRYPTION_KEY errors to surface server misconfigurations
         if (connectionError instanceof Error && connectionError.message.includes("ENCRYPTION_KEY")) {
@@ -1330,13 +1348,18 @@ async function withConnectionLock<T>(key: string, fn: () => Promise<T>): Promise
 }
 
 /**
- * Refuses a request whose role cannot be confirmed right now. Not SESSION_INVALID: the browser
- * answers that by signing out, which removes the session's other connections too.
+ * Refuses a request whose database, or whose role in it, cannot be checked right now. Not
+ * SESSION_INVALID: the browser answers that by signing out, which removes the session's other
+ * connections too.
  */
-function roleUnknownResponse(request: Request, error: RoleUnknownError): NextResponse {
-  console.error(error.message);
+function unavailableResponse(request: Request, error: RoleUnknownError | DatabaseUnavailableError): NextResponse {
+  console.error("Database unavailable for a stored connection:", error.message);
   return NextResponse.json(
-    { message: "Could not check your database permissions. Please try again." },
+    {
+      message: error instanceof RoleUnknownError
+        ? "Could not check your database permissions. Please try again."
+        : "Could not connect to the database. Please try again.",
+    },
     { status: 503, headers: getCorsHeaders(request) }
   );
 }
@@ -1356,7 +1379,7 @@ export async function getClient(
 
   // Try JWT authentication first
   const jwtResult = await tryJWTAuthentication();
-  if (jwtResult.status === "role-unknown") return roleUnknownResponse(request, jwtResult.error);
+  if (jwtResult.status === "unavailable") return unavailableResponse(request, jwtResult.error);
   if (jwtResult.status === "authenticated") {
     const { client, user } = jwtResult;
     return { client, user };
@@ -1463,7 +1486,7 @@ export async function getClient(
       if (isUsableConnectionRecord(tokenData, id)) role = await confirmRole(conn, tokenData.role as Role);
     } catch (error) {
       // The client is healthy: keep it, and refuse this request only.
-      if (error instanceof RoleUnknownError) return roleUnknownResponse(request, error);
+      if (error instanceof RoleUnknownError) return unavailableResponse(request, error);
 
       // Health check failed — fall through to locked recreation path.
       // Only remove from cache; do NOT close the client here because
@@ -1532,18 +1555,20 @@ export async function getClient(
       return { client: connResult.client, user: connUser };
     }
   } catch (connErr) {
-    if (connErr instanceof RoleUnknownError) return roleUnknownResponse(request, connErr);
-    if (connErr instanceof Error && connErr.message.includes("ENCRYPTION_KEY")) {
-      return NextResponse.json(
-        { message: "Server configuration error" },
-        { status: 500, headers: getCorsHeaders(request) }
-      );
-    }
     // A stateless server closes a request's client when the request ends, so
     // one the caller abandoned mid-connect fails here. Nobody is waiting for
     // the answer, and it says nothing about the session.
     if (stateless && request.signal.aborted) {
       return new NextResponse(null, { status: 499, headers: getCorsHeaders(request) });
+    }
+    if (connErr instanceof RoleUnknownError || connErr instanceof DatabaseUnavailableError) {
+      return unavailableResponse(request, connErr);
+    }
+    if (connErr instanceof Error && connErr.message.includes("ENCRYPTION_KEY")) {
+      return NextResponse.json(
+        { message: "Server configuration error" },
+        { status: 500, headers: getCorsHeaders(request) }
+      );
     }
     // eslint-disable-next-line no-console
     console.warn("Failed to resolve connection:", connErr);

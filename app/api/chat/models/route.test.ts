@@ -199,3 +199,11 @@ test("reports local connection failures and cancelled requests", async (t) => {
     assert.equal(unavailable.status, 503);
     assert.match((await unavailable.json()).error, /Could not connect to Ollama at http:\/\/localhost:11434/);
 });
+
+test("passes on a temporary refusal as 503 instead of calling it unauthorized", async () => {
+    globalThis.__modelRouteSession = async () => NextResponse.json({ message: "Please try again." }, { status: 503 });
+    for (const response of [await GET(new NextRequest("http://localhost/api/chat/models")), await POST(post({ source: "local" }))]) {
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { error: "Please try again." });
+    }
+});
