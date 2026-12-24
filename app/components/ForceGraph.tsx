@@ -110,9 +110,10 @@ export default function ForceGraph({
     const pendingViewportRestoreRef = useRef(Boolean(viewport));
 
     useEffect(() => () => clearTimeout(viewportRestoreTimerRef.current), []);
+    // Data commits schedule a fresh fit, so restore the saved viewport after each one.
     useEffect(() => {
         pendingViewportRestoreRef.current = Boolean(viewport);
-    }, [activeTabId, viewport]);
+    }, [activeTabId, dataRevision, viewport]);
 
     // Mirrors the selection so a handler can read it without closing over it.
     // Synced after commit, never during render, so a discarded render cannot leak
