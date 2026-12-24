@@ -140,6 +140,7 @@ Rules for every change:
 - Browser requests carry `X-Connection-Id` so `getClient` pins the intended connection;
   `getClient` validates the connection against an active token record and fails closed (401 `SESSION_INVALID`),
   including when no connection ID is sent and the Token DB has no usable record or cannot be read.
+  A database that cannot be reached or checked is not an invalid session: it answers 503 without `X-Session-Invalid`.
 - **Changing an endpoint's shape updates `app/api/swagger/swagger-spec.ts`** (served at `/docs`); the **API docs** CI check enforces it (see the docs table below).
 - Keep `falkordb` (server-only, BigInt) and `@falkordb/text-to-cypher` (native binaries) in
   `serverExternalPackages` in `next.config.js`; never import them from client code.

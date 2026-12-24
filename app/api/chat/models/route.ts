@@ -87,15 +87,23 @@ const listAllCatalogModels = async (falkordbConnection: string) => {
     return lists.flat();
 };
 
+/** getClient's refusal in this route's `{ error }` shape, with its own status: 503 is not 401. */
+async function refused(response: NextResponse, request: NextRequest) {
+    // An abandoned request is answered without a body.
+    if (!response.body) return response;
+    const { message } = await response.json() as { message?: string };
+    return NextResponse.json(
+        { error: message ?? "Unauthorized" },
+        { status: response.status, headers: getCorsHeaders(request) }
+    );
+}
+
 export async function GET(request: NextRequest) {
     try {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const { searchParams } = new URL(request.url);
@@ -289,10 +297,7 @@ export async function POST(request: NextRequest) {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const body = await request.json() as {
