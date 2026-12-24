@@ -59,8 +59,9 @@ set `LOAD_CSV_FILE_URI=false`.
 
 A **Read-Only** user cannot run `LOAD CSV` at all: the server refuses the query before it runs
 (403, "Read-only users cannot run LOAD CSV"), since FalkorDB would otherwise let a read-only
-query read files in the database's import folder or fetch URLs. Text that only appears in a
-string or a comment does not count. Read-Write and Admin users are unaffected.
+query read files in the database's import folder or fetch URLs. The check is deliberately
+strict: a read-only query that mentions "LOAD CSV" anywhere, even in a string or a comment, is
+refused too. Read-Write and Admin users are unaffected.
 
 ## Cypher file uploads
 
