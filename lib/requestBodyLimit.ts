@@ -7,14 +7,19 @@ const MB = 1024 * 1024;
  */
 export const QUERY_BODY_LIMIT = 10 * MB;
 export const DEFAULT_BODY_LIMIT = MB;
+/** "Fix with AI" and "Optimize"; their routes enforce the same limit. */
+export const CHAT_HELPER_BODY_LIMIT = 64 * 1024;
 
 /** File uploads: these routes stream the body and enforce their own limits. */
 const UPLOAD_PATH = /^\/api\/(?:upload|csv-temp)\/?$/;
-const QUERY_PATH = /^\/api\/graph\/[^/]+(?:\/profile)?\/?$/;
+// `/api/graph/config/{name}` is the server configuration, not a graph.
+const QUERY_PATH = /^\/api\/graph\/(?!config\/)[^/]+(?:\/profile)?\/?$/;
+const CHAT_HELPER_PATH = /^\/api\/chat\/(?:fix|optimize)\/?$/;
 
 /** The most bytes a request may carry, or null when its route decides. */
 export function requestBodyLimit(method: string, pathname: string): number | null {
     if (UPLOAD_PATH.test(pathname)) return null;
+    if (CHAT_HELPER_PATH.test(pathname)) return CHAT_HELPER_BODY_LIMIT;
     return method === "POST" && QUERY_PATH.test(pathname) ? QUERY_BODY_LIMIT : DEFAULT_BODY_LIMIT;
 }
 
@@ -40,4 +45,5 @@ export async function isBodyOverLimit(request: Pick<Request, "headers" | "body">
     }
 }
 
-export const bodyTooLargeMessage = (limit: number) => `The request is too large. The limit is ${limit / MB} MB.`;
+export const bodyTooLargeMessage = (limit: number) => 
+    `The request is too large. The limit is ${limit < MB ? `${limit / 1024} KB` : `${limit / MB} MB`}.`;

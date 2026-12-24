@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_BODY_LIMIT, QUERY_BODY_LIMIT, bodyTooLargeMessage, isBodyOverLimit, requestBodyLimit } from "./requestBodyLimit.ts";
+import {
+    CHAT_HELPER_BODY_LIMIT, DEFAULT_BODY_LIMIT, QUERY_BODY_LIMIT, bodyTooLargeMessage, isBodyOverLimit, requestBodyLimit } from "./requestBodyLimit.ts";
 
 test("queries may be larger than other requests, and uploads have their own limits", () => {
     for (const path of ["/api/graph/social", "/api/graph/a%2Fb", "/api/graph/social/", "/api/graph/social/profile"]) {
@@ -12,6 +13,18 @@ test("queries may be larger than other requests, and uploads have their own limi
     for (const path of ["/api/upload", "/api/csv-temp", "/api/csv-temp/"]) {
         assert.equal(requestBodyLimit("POST", path), null, path);
     }
+});
+
+test("the server configuration is not a graph, although its path looks like one", () => {
+    assert.equal(requestBodyLimit("POST", "/api/graph/config/profile"), DEFAULT_BODY_LIMIT);
+    assert.equal(requestBodyLimit("POST", "/api/graph/config"), QUERY_BODY_LIMIT);
+});
+
+test("Fix with AI and Optimize name their own limit", () => {
+    for (const path of ["/api/chat/fix", "/api/chat/optimize"]) {
+        assert.equal(requestBodyLimit("POST", path), CHAT_HELPER_BODY_LIMIT);
+    }
+    assert.equal(bodyTooLargeMessage(CHAT_HELPER_BODY_LIMIT), "The request is too large. The limit is 64 KB.");
 });
 
 test("renaming a graph is not a query, although it has the same path", () => {
