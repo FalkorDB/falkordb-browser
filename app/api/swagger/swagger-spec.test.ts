@@ -101,6 +101,14 @@ describe("User password update OpenAPI documentation", () => {
   });
 });
 
+describe("Graph query OpenAPI documentation", () => {
+  it("documents the refusal of LOAD CSV for read-only sessions", () => {
+    const graph = swaggerSpec.paths["/api/graph/{graph}"];
+    assert.match(graph.post.responses["403"].description, /read-only session.*LOAD CSV/);
+    assert.match(graph.get.responses["200"].description, /LOAD CSV.*status 403/);
+  });
+});
+
 describe("Token graph OpenAPI documentation", () => {
   it("documents that the token graph is hidden and refused", () => {
     assert.match(swaggerSpec.info.description, /token_management.*404/s);
