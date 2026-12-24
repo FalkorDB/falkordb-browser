@@ -112,6 +112,21 @@ test.describe('@Config Settings users tests', () => {
         expect(mock.requests).toEqual([{ method: "PATCH", body }, { method: "PATCH", body }]);
     });
 
+    test("@admin Edit user -> same password rejected -> show error and keep the form open", async () => {
+        const settingsUsersPage = await browser.createNewPage(SettingsUsersPage);
+        const username = getRandomString("user");
+        const message = "New password must be different from the current password";
+        const mock = await mockUserRequests(await browser.getPage(), [{ username, role: user.ReadWrite, keys: ["*"] }], { status: 400, message });
+        await browser.navigateTo(urls.settingsUrl);
+        await settingsUsersPage.navigateToUserTab();
+        await settingsUsersPage.editUser(username, { password: user.password, confirmPassword: user.password });
+
+        expect(await settingsUsersPage.getErrorToastText()).toBe(message);
+        expect(await settingsUsersPage.isUserFormVisible()).toBe(true);
+        expect(await settingsUsersPage.getEditPasswordFieldValue()).toBe(user.password);
+        expect(mock.saves()).toBe(0);
+    });
+
     test("@admin Escape outside a dialog on the Users tab navigates back", async () => {
         const header = await browser.createNewPage(HeaderComponent);
         const page = await browser.getPage();
@@ -560,6 +575,89 @@ test.describe('@Config Settings users tests', () => {
         }
     });
 
+    test("@admin Self-password change preserves login details after a shared tab signs out", async ({ browser: playwrightBrowser }) => {
+        const username = getRandomString("passwordRace");
+        const oldPassword = `Old1!${crypto.randomUUID()}`;
+        const newPassword = `New1!${crypto.randomUUID()}`;
+        const origin = new URL(urls.loginUrl).origin;
+        const context = await playwrightBrowser.newContext({
+            storageState: { cookies: [], origins: [] },
+            extraHTTPHeaders: { Origin: origin },
+        });
+        let releasePatch: (() => void) | undefined;
+        let created = false;
+        try {
+            const createdUser = await apiCall.createUserWithStatus({ username, role: "Admin", password: oldPassword }, "admin");
+            expect(createdUser.status).toBe(201);
+            created = true;
+            const csrf = await context.request.get(`${origin}/api/auth/csrf`);
+            expect(csrf.ok()).toBe(true);
+            const signIn = await context.request.post(`${origin}/api/auth/callback/credentials`, {
+                headers: { "X-Auth-Return-Redirect": "1" },
+                form: {
+                    host: "localhost", port: 6379, username, password: oldPassword, tls: "false",
+                    csrfToken: (await csrf.json()).csrfToken, callbackUrl: origin,
+                },
+            });
+            expect(signIn.ok()).toBe(true);
+            expect((await (await context.request.get(`${origin}/api/auth/session`)).json()).user.username).toBe(username);
+
+            const page = await context.newPage();
+            const sibling = await context.newPage();
+            await sibling.goto(urls.settingsUrl);
+            await new SettingsUsersPage(sibling).navigateToUserTab();
+            await page.goto(urls.settingsUrl);
+            const usersPage = new SettingsUsersPage(page);
+            await usersPage.navigateToUserTab();
+            await usersPage.searchForElement(username);
+            await usersPage.clickUserCheckboxBtn(username);
+            await usersPage.clickOnEditUserBtn();
+            await usersPage.fillEditUserForm({ password: newPassword });
+
+            let reportPatch!: (status: number) => void;
+            let reportPatchError!: (error: unknown) => void;
+            const patchCompleted = new Promise<number>((resolve, reject) => {
+                reportPatch = resolve;
+                reportPatchError = reject;
+            });
+            const held = new Promise<void>(resolve => { releasePatch = resolve; });
+            await page.route(`**/api/user/${username}`, async route => {
+                if (route.request().method() !== "PATCH") return route.fallback();
+                try {
+                    const response = await route.fetch();
+                    reportPatch(response.status());
+                    await held;
+                    await route.fulfill({ response });
+                } catch (error) {
+                    reportPatchError(error);
+                    throw error;
+                }
+            });
+            await usersPage.clickOnSubmitEditUser();
+            expect(await patchCompleted).toBe(200);
+            const invalidation = sibling.waitForResponse(response =>
+                response.status() === 401 && response.headers()["x-session-invalid"] === "1");
+            await sibling.reload();
+            await invalidation;
+            await expect(sibling).toHaveURL(url => url.pathname === "/login");
+            await expect(page).toHaveURL(url => url.pathname === "/login");
+            if (!releasePatch) throw new Error("PATCH response barrier was not initialized");
+            releasePatch();
+            releasePatch = undefined;
+
+            const login = new LoginPage(page);
+            await expect(login.usernameField).toHaveValue(username);
+            expect(await login.getHost()).toBe("localhost");
+            expect(await login.getPort()).toBe("6379");
+            await expect(login.tlsToggle).not.toBeChecked();
+            await expect(login.passwordChangedMessage).toBeVisible();
+        } finally {
+            releasePatch?.();
+            await context.close();
+            if (created) await removeUsers(apiCall, username);
+        }
+    });
+
     test("@admin Searching before the user list loads selects only the clicked user", async () => {
         const username = getRandomString('user');
         await apiCall.createUsers({ username, password: user.password, role: user.ReadWrite });
@@ -867,6 +965,18 @@ test.describe('@Config Settings users tests', () => {
             expect((await apiCall.createUserWithStatus({ username, role: "Admin", password: oldPassword }, "admin")).status).toBe(201);
             expect((await apiCall.createUserWithStatus({ username: otherUser, role: user.ReadWrite, password: oldPassword }, "admin")).status).toBe(201);
             expect(await signIn(oldPassword)).toMatchObject({ user: { username } });
+
+            const samePasswordEdit = await request.patch(`/api/user/${encodeURIComponent(username)}`, {
+                data: { role: user.ReadOnly, keys: ["restricted:*"], password: oldPassword },
+            });
+            expect(samePasswordEdit.status()).toBe(400);
+            expect(await samePasswordEdit.json()).toEqual({ message: "New password must be different from the current password" });
+            expect(await getHandoffCookie()).toBeUndefined();
+            expect((await (await request.get("/api/auth/session")).json()).user.username).toBe(username);
+            const usersAfterRejectedEdit = await request.get("/api/user");
+            expect((await usersAfterRejectedEdit.json()).result).toContainEqual(
+                expect.objectContaining({ username, role: "Admin", keys: ["*"] }),
+            );
 
             const otherEdit = await request.patch(`/api/user/${encodeURIComponent(otherUser)}`, {
                 data: { role: user.ReadWrite, password: newPassword },

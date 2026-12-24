@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ErrorReply } from "@redis/client";
 import crypto from "crypto";
 import { closeCachedConnection, getClient, sessionConnectionKey } from "../../auth/[...nextauth]/options";
 import { decrypt } from "../../auth/encryption";
 import { storeEncryptedCredential } from "../../auth/tokenUtils";
 import StorageFactory from "@/lib/token-storage/StorageFactory";
 import { isUsableConnectionRecord } from "@/lib/connectionBinding";
+import aclGetUser from "@/lib/aclGetUser";
 import {
   createReauthenticationHandoffId,
   REAUTHENTICATION_HANDOFF_COOKIE,
@@ -65,6 +67,34 @@ export async function PATCH(
 
       const connection = await client.connection;
       const requiresReauthentication = requiresPasswordReauthentication(user.username, username, password);
+      if (requiresReauthentication && password) {
+        let passwordHashes: string[];
+        try {
+          const acl = await aclGetUser(connection, username);
+          const passwordIndex = Array.isArray(acl) ? acl.indexOf("passwords") : -1;
+          const hashes: unknown = Array.isArray(acl) && passwordIndex >= 0 && passwordIndex % 2 === 0
+            ? acl[passwordIndex + 1]
+            : undefined;
+          if (!Array.isArray(hashes) || !hashes.every(hash => typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash))) {
+            throw new Error("Invalid ACL password data");
+          }
+          passwordHashes = hashes;
+        } catch (error) {
+          console.error("Failed to verify the current password:", error);
+          return NextResponse.json(
+            { message: "Unable to verify the current password. The user was not changed." },
+            { status: 502, headers: getCorsHeaders(request) }
+          );
+        }
+
+        const passwordHash = crypto.createHash("sha256").update(password).digest("hex");
+        if (passwordHashes.some(hash => hash.toLowerCase() === passwordHash)) {
+          return NextResponse.json(
+            { message: "New password must be different from the current password" },
+            { status: 400, headers: getCorsHeaders(request) }
+          );
+        }
+      }
       let handoffId: string | undefined;
       let handoffTokenId: string | undefined;
       const tokenStorage = requiresReauthentication && user.connectionId
@@ -130,6 +160,13 @@ export async function PATCH(
           } catch (cleanupError) {
             console.error("Failed to remove the password reauthentication handoff:", cleanupError);
           }
+        }
+        if (requiresReauthentication && !(error instanceof ErrorReply)) {
+          console.error("The result of the password change could not be confirmed.");
+          return NextResponse.json(
+            { message: "Password change could not be confirmed. Your password may or may not have changed. If you need to sign in, try the new password, then the old password." },
+            { status: 400, headers: getCorsHeaders(request) }
+          );
         }
         throw error;
       }

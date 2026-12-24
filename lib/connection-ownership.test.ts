@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { setActiveConnectionIdGlobal } from "./active-connection.ts";
-import captureActiveConnection from "./connection-ownership.ts";
+import captureActiveConnection, { captureClearedConnection } from "./connection-ownership.ts";
 
 describe("captureActiveConnection", () => {
   it("stays current while the connection stays active", () => {
@@ -25,5 +25,37 @@ describe("captureActiveConnection", () => {
     const isCurrent = captureActiveConnection();
     setActiveConnectionIdGlobal(null);
     assert.equal(isCurrent(), false);
+  });
+});
+
+describe("captureClearedConnection", () => {
+  it("recognizes the original connection being cleared once", () => {
+    setActiveConnectionIdGlobal("a");
+    const wasCleared = captureClearedConnection();
+    assert.equal(wasCleared(), false);
+    setActiveConnectionIdGlobal(null);
+    assert.equal(wasCleared(), true);
+  });
+
+  it("rejects a connection switch, a restored session, and a later clear", () => {
+    setActiveConnectionIdGlobal("a");
+    const wasCleared = captureClearedConnection();
+    setActiveConnectionIdGlobal("b");
+    assert.equal(wasCleared(), false);
+    setActiveConnectionIdGlobal(null);
+    assert.equal(wasCleared(), false);
+    setActiveConnectionIdGlobal("a");
+    assert.equal(wasCleared(), false);
+    setActiveConnectionIdGlobal(null);
+    assert.equal(wasCleared(), false);
+  });
+
+  it("does not claim ownership when no connection was active initially", () => {
+    setActiveConnectionIdGlobal(null);
+    const wasCleared = captureClearedConnection();
+    assert.equal(wasCleared(), false);
+    setActiveConnectionIdGlobal("a");
+    setActiveConnectionIdGlobal(null);
+    assert.equal(wasCleared(), false);
   });
 });

@@ -735,6 +735,9 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^authentication failed\b/i,
   /^this database requires credentials\. please enter your username and password\.$/i,
   /^invalid credentials\. please check your username and password\.$/i,
+  /^new password must be different from the current password$/i,
+  /^unable to verify the current password\. the user was not changed\.$/i,
+  /^password change could not be confirmed\. your password may or may not have changed\. if you need to sign in, try the new password, then the old password\.$/i,
   /^could not connect to the database\. please check your connection settings and server logs\.$/i,
   /^connection timed out\b/i,
   // Data ingestion / file upload (app/api/upload, app/api/graph/[graph]/upload).

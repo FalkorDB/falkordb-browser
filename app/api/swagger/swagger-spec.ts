@@ -3274,7 +3274,7 @@ const swaggerSpec = {
                   },
                   password: {
                     type: "string",
-                    description: "New password for the user (optional, omit to keep current password). Must be at least 8 characters with uppercase, lowercase, digit, and special character. The literal \"undefined\" is rejected as a missing-credential sentinel."
+                    description: "New password for the user (optional, omit to keep current password). Must be at least 8 characters with uppercase, lowercase, digit, and special character. The literal \"undefined\" is rejected as a missing-credential sentinel. A self-update is rejected if the password is already accepted by the user."
                   }
                 },
                 required: ["role"]
@@ -3346,7 +3346,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - validation error or invalid role"
+            description: "Bad request - validation error, invalid role, an already accepted password in a self-update, or an unconfirmed self-password change after a database connection error"
           },
           "403": {
             description: "Forbidden - only Admin users can manage users, or users are managed by LDAP on this connection",
@@ -3366,6 +3366,9 @@ const swaggerSpec = {
           },
           "500": {
             description: "Internal server error"
+          },
+          "502": {
+            description: "Unable to read LDAP configuration or verify the existing password; the user was not changed"
           }
         }
       }
