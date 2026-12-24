@@ -114,11 +114,14 @@ when it is made outside the browser. An upgrade needs a new login or a new token
 A downgrade does not revoke anything: if the user gets the permission back later, sessions
 and tokens from before the downgrade have their old role again. To end them for good,
 revoke the user's API tokens and have them sign out of every browser they are signed in
-to; signing in again does not end an older session. Sessions also end on their own at
-most 24 hours after sign-in.
+to; signing in again does not end an older session. Each saved connection
+expires 24 hours after it was added; the session itself is renewed while it is in use.
 
-If the database gives an unexpected answer to the permission check, the request is refused
-with 503 and the session is kept.
+If the database cannot be reached, is no longer in `FALKORDB_ALLOWED_HOSTS`, or gives an
+unexpected answer to the permission check, a request on an existing session or with an API
+token is refused with 503, and the session, its other connections and the token stay valid.
+Credentials that the database rejects still end the session. Signing in or adding a
+connection simply fails in all of these cases.
 
 Replacing a user's role also clears existing ACL selectors, so selectors cannot
 retain permissions outside the replacement role and key patterns.
