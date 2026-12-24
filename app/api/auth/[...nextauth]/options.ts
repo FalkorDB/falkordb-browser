@@ -48,7 +48,7 @@ import {
 } from "../tokenUtils";
 import { authCredentials } from "../../validate-body";
 import { classifyLoginError } from "@/lib/login-errors";
-import aclGetUser from "@/lib/aclGetUser";
+import { confirmRole, detectRole, lowerRole, RoleUnknownError } from "@/lib/connectionRole";
 import { parseAllowedHosts, isDestinationAllowed, destinationFromCredentials } from "@/lib/connectionHostPolicy";
 
 class DatabaseCredentialsSignin extends CredentialsSignin {
@@ -270,28 +270,30 @@ export async function newClient(
   });
 
   // Verify connection and Role
-  const connection = await client.connection;
-
   try {
-    await aclGetUser(connection, credentials.username || "default");
-    return { role: "Admin", client };
-  } catch (err) {
-    if ((err as Error).message.startsWith("NOPERM")) {
-      // User is not admin, continue to check other roles
-    } else throw err;
+    return { role: await detectRole(await client.connection), client };
+  } catch (error) {
+    // Nobody gets this client, so nobody else would close it.
+    if (connections.get(id) === client) connections.delete(id);
+    await client.close().catch(() => { /* already closed */ });
+    throw error;
   }
-
-  try {
-    await connection.sendCommand(["GRAPH.QUERY"]);
-  } catch (err) {
-    if ((err as Error).message.includes("permissions")) {
-      return { role: "Read-Only", client };
-    }
-    return { role: "Read-Write", client };
-  }
-
-  return { role: "Admin", client };
 }
+
+/** The database could not be reached, or may not be: no reason to end the session or call a token revoked. */
+class DatabaseUnavailableError extends Error {}
+
+/**
+ * Rethrows a failure to use stored credentials. Credentials the database rejects fail as they
+ * are; any other failure says nothing about them.
+ */
+function rethrowConnectionError(error: unknown): never {
+  if (error instanceof RoleUnknownError || classifyLoginError(error) !== "connection_failed") throw error;
+  throw new DatabaseUnavailableError((error as Error).message);
+}
+
+/** `newClient` for stored credentials. */
+const reconnect = (...args: Parameters<typeof newClient>) => newClient(...args).catch(rethrowConnectionError);
 
 export function generateTimeUUID() {
   const timestamp = Date.now(); // Get current time in milliseconds
@@ -452,12 +454,13 @@ async function getConnectionClient(
 ): Promise<{ client: FalkorDB; connInfo: ConnectionInfo } | null> {
   const key = sessionConnectionKey(sessionId, connId);
   let client = connections.get(key);
+  let connection: Awaited<FalkorDB["connection"]> | undefined;
 
   // Health check
   if (client) {
     try {
-      const conn = await client.connection;
-      await conn.ping();
+      connection = await client.connection;
+      await connection.ping();
     } catch {
       // Remove from cache but don't close — another request may still
       // hold a reference. The socket error handler will clean it up.
@@ -466,7 +469,7 @@ async function getConnectionClient(
     }
   }
 
-  if (!client) {
+  if (!client || !connection) {
     // Recreate from Token DB
     const storage = StorageFactory.getStorage();
     const tokenData = await storage.fetchTokenById(connId);
@@ -482,7 +485,7 @@ async function getConnectionClient(
     const password = decrypt(tokenData.encrypted_password) || undefined;
     const username = password ? (tokenData.username || undefined) : undefined;
 
-    const { role, client: newConn } = await newClient(
+    const { role, client: newConn } = await reconnect(
       {
         host: tokenData.host,
         port: tokenData.port.toString(),
@@ -501,7 +504,8 @@ async function getConnectionClient(
       connInfo: {
         id: connId,
         username: tokenData.username,
-        role: role as Role,
+        // A new connection does not raise the role either; that takes a new login.
+        role: lowerRole(role, tokenData.role as Role),
         host: tokenData.host,
         port: tokenData.port,
         tls: tokenData.tls ?? false,
@@ -513,8 +517,8 @@ async function getConnectionClient(
 
   // Get metadata from Token DB for role/host/port.
   // A healthy socket says nothing about who is on the other end of it: the
-  // record is the only source of the connection's role, and a `Read-Write`
-  // fallback would hand every read-only connection write access for the
+  // record is the most the connection may do (confirmRole only lowers it), and a
+  // `Read-Write` fallback would hand every read-only connection write access for the
   // length of a Token DB outage. Refuse instead — the caller turns this into
   // SESSION_INVALID.
   try {
@@ -531,7 +535,7 @@ async function getConnectionClient(
       connInfo: {
         id: connId,
         username: tokenData.username,
-        role: tokenData.role as Role,
+        role: await confirmRole(connection, tokenData.role as Role).catch(rethrowConnectionError),
         host: tokenData.host,
         port: tokenData.port,
         tls: tokenData.tls ?? false,
@@ -540,6 +544,7 @@ async function getConnectionClient(
       },
     };
   } catch (metaErr) {
+    if (metaErr instanceof RoleUnknownError || metaErr instanceof DatabaseUnavailableError) throw metaErr;
     // eslint-disable-next-line no-console
     console.warn("Failed to fetch connection metadata:", metaErr);
     return null;
@@ -646,6 +651,7 @@ function createUserFromJWTPayload(payload: CustomJWTPayload): AuthenticatedUser 
 type JWTAuthResult =
   | { status: "authenticated"; client: FalkorDB; user: AuthenticatedUserWithPassword }
   | { status: "rejected"; message?: string }
+  | { status: "unavailable"; error: RoleUnknownError | DatabaseUnavailableError }
   | { status: "absent" };
 
 const JWT_ABSENT: JWTAuthResult = { status: "absent" };
@@ -718,6 +724,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
 
       // Try to reuse existing connection (performance optimization)
       let client = connections.get(patConnectionKey);
+      let role: Role;
 
       if (client) {
         // Health check: verify connection is still alive
@@ -728,10 +735,12 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
           // Connection is healthy, reuse it
           const user: AuthenticatedUserWithPassword = {
             ...createUserFromJWTPayload(payload),
+            role: await confirmRole(connection, payload.role),
             password,
           };
           return { status: "authenticated", client, user };
         } catch (pingError) {
+          if (pingError instanceof RoleUnknownError) return { status: "unavailable", error: pingError };
           // Connection is dead, remove from pool and recreate
           // eslint-disable-next-line no-console
           console.warn("Connection health check failed, recreating:", pingError);
@@ -750,7 +759,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
       // No existing connection or health check failed - reconnect with decrypted password
       try {
         // Create new connection with retrieved password
-        const { client: reconnectedClient } = await newClient(
+        const { client: reconnectedClient, role: liveRole } = await reconnect(
           {
             host: payload.host,
             port: payload.port.toString(),
@@ -765,8 +774,13 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
         );
 
         client = reconnectedClient;
+        role = lowerRole(liveRole, payload.role);
         // Connection is already cached in connections Map by newClient()
       } catch (connectionError) {
+        if (connectionError instanceof RoleUnknownError || connectionError instanceof DatabaseUnavailableError) {
+          return { status: "unavailable", error: connectionError };
+        }
+
         // Re-throw ENCRYPTION_KEY errors to surface server misconfigurations
         if (connectionError instanceof Error && connectionError.message.includes("ENCRYPTION_KEY")) {
           throw connectionError;
@@ -781,6 +795,7 @@ async function tryJWTAuthentication(): Promise<JWTAuthResult> {
       // At this point, client is guaranteed to be defined (either reused or recreated)
       const user: AuthenticatedUserWithPassword = {
         ...createUserFromJWTPayload(payload),
+        role,
         password,
       };
 
@@ -1331,6 +1346,23 @@ async function withConnectionLock<T>(key: string, fn: () => Promise<T>): Promise
   }
 }
 
+/**
+ * Refuses a request whose database, or whose role in it, cannot be checked right now. Not
+ * SESSION_INVALID: the browser answers that by signing out, which removes the session's other
+ * connections too.
+ */
+function unavailableResponse(request: Request, error: RoleUnknownError | DatabaseUnavailableError): NextResponse {
+  console.error("Database unavailable for a stored connection:", error.message);
+  return NextResponse.json(
+    {
+      message: error instanceof RoleUnknownError
+        ? "Could not check your database permissions. Please try again."
+        : "Could not connect to the database. Please try again.",
+    },
+    { status: 503, headers: getCorsHeaders(request) }
+  );
+}
+
 export async function getClient(
   request: Request
 ): Promise<
@@ -1346,6 +1378,7 @@ export async function getClient(
 
   // Try JWT authentication first
   const jwtResult = await tryJWTAuthentication();
+  if (jwtResult.status === "unavailable") return unavailableResponse(request, jwtResult.error);
   if (jwtResult.status === "authenticated") {
     const { client, user } = jwtResult;
     return { client, user };
@@ -1437,12 +1470,23 @@ export async function getClient(
   const connKey = sessionConnectionKey(id, connId);
   const cachedClient = connections.get(connKey);
   if (cachedClient) {
-    let healthy = false;
+    let tokenData: Awaited<ReturnType<ReturnType<typeof StorageFactory.getStorage>["fetchTokenById"]>> = null;
+    let role: Role | undefined;
     try {
       const conn = await cachedClient.connection;
       await conn.ping();
-      healthy = true;
-    } catch {
+      // A live socket says nothing about who is on the other end of it. Without
+      // the Token DB record there is no role to enforce and no endpoint to
+      // identify the connection by, and a `Read-Write` default would hand every
+      // read-only connection write access for the length of the outage. Leave
+      // the client cached and fall through to the locked path, which resolves
+      // the record properly or refuses the request.
+      tokenData = await StorageFactory.getStorage().fetchTokenById(connId).catch(() => null);
+      if (isUsableConnectionRecord(tokenData, id)) role = await confirmRole(conn, tokenData.role as Role);
+    } catch (error) {
+      // The client is healthy: keep it, and refuse this request only.
+      if (error instanceof RoleUnknownError) return unavailableResponse(request, error);
+
       // Health check failed — fall through to locked recreation path.
       // Only remove from cache; do NOT close the client here because
       // another concurrent request may still hold a reference to it.
@@ -1450,41 +1494,30 @@ export async function getClient(
       connections.delete(connKey);
     }
 
-    if (healthy) {
-      // A live socket says nothing about who is on the other end of it. Without
-      // the Token DB record there is no role to enforce and no endpoint to
-      // identify the connection by, and a `Read-Write` default would hand every
-      // read-only connection write access for the length of the outage. Leave
-      // the client cached and fall through to the locked path, which resolves
-      // the record properly or refuses the request.
-      const tokenData = await StorageFactory.getStorage()
-        .fetchTokenById(connId)
-        .catch(() => null);
-      if (isUsableConnectionRecord(tokenData, id)) {
-        const connUser: AuthenticatedUserWithPassword = {
-          id,
-          connectionId: connId,
-          username: tokenData.username,
-          role: tokenData.role as Role,
-          host: tokenData.host,
-          port: tokenData.port,
-          tls: tokenData.tls ?? false,
-          // Carried because callers mint PATs from this user, and a token
-          // without the CA cannot reconnect to a server behind a private one.
-          ca: tokenData.ca || undefined,
-          password: undefined,
-        };
-        if (tokenData.encrypted_password) {
-          try {
-            const { decrypt } = await import("../encryption");
-            connUser.password = decrypt(tokenData.encrypted_password) || undefined;
-          } catch {
-            // Non-fatal: the password is only needed to reconnect, and the
-            // cached client is already connected.
-          }
+    if (role && tokenData) {
+      const connUser: AuthenticatedUserWithPassword = {
+        id,
+        connectionId: connId,
+        username: tokenData.username,
+        role,
+        host: tokenData.host,
+        port: tokenData.port,
+        tls: tokenData.tls ?? false,
+        // Carried because callers mint PATs from this user, and a token
+        // without the CA cannot reconnect to a server behind a private one.
+        ca: tokenData.ca || undefined,
+        password: undefined,
+      };
+      if (tokenData.encrypted_password) {
+        try {
+          const { decrypt } = await import("../encryption");
+          connUser.password = decrypt(tokenData.encrypted_password) || undefined;
+        } catch {
+          // Non-fatal: the password is only needed to reconnect, and the
+          // cached client is already connected.
         }
-        return { client: cachedClient, user: connUser };
       }
+      return { client: cachedClient, user: connUser };
     }
   }
 
@@ -1521,17 +1554,20 @@ export async function getClient(
       return { client: connResult.client, user: connUser };
     }
   } catch (connErr) {
-    if (connErr instanceof Error && connErr.message.includes("ENCRYPTION_KEY")) {
-      return NextResponse.json(
-        { message: "Server configuration error" },
-        { status: 500, headers: getCorsHeaders(request) }
-      );
-    }
     // A stateless server closes a request's client when the request ends, so
     // one the caller abandoned mid-connect fails here. Nobody is waiting for
     // the answer, and it says nothing about the session.
     if (stateless && request.signal.aborted) {
       return new NextResponse(null, { status: 499, headers: getCorsHeaders(request) });
+    }
+    if (connErr instanceof RoleUnknownError || connErr instanceof DatabaseUnavailableError) {
+      return unavailableResponse(request, connErr);
+    }
+    if (connErr instanceof Error && connErr.message.includes("ENCRYPTION_KEY")) {
+      return NextResponse.json(
+        { message: "Server configuration error" },
+        { status: 500, headers: getCorsHeaders(request) }
+      );
     }
     // eslint-disable-next-line no-console
     console.warn("Failed to resolve connection:", connErr);

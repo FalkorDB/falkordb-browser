@@ -25,6 +25,7 @@ export const BOTH_LINES_PATHS = [
   'lib/readOnlyLoadCsv.ts',
   'lib/aclGetUser.ts',
   'lib/connectionInfo.ts',
+  'lib/connectionRole.ts',
   'app/api/graph/**',
   'app/api/run-query.ts',
   'app/api/query-stream.ts',
