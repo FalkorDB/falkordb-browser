@@ -20,6 +20,9 @@ data:
   {{- with .Values.env.trustProxyHeaders }}
   TRUST_PROXY_HEADERS: {{ . | quote }}
   {{- end }}
+  {{- with .Values.env.allowedHosts }}
+  FALKORDB_ALLOWED_HOSTS: {{ . | quote }}
+  {{- end }}
 {{- if .Values.connection.enabled }}
   {{- include "falkordb-browser.validateConnection" . }}
   {{- /* Only non-empty fields are emitted: an empty value would override the url. */}}

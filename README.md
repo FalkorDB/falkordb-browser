@@ -90,6 +90,7 @@ Open [http://localhost:3000](http://localhost:3000) and connect to `localhost:63
 | [Desktop app](desktop/README.md) | Electron app for macOS, Windows and Linux |
 | [Mobile app](mobile/README.md) | iOS and Android shell over an AWS-hosted browser |
 | [From source](#build-and-run-from-source) | Contributing |
+| [Nix and NixOS](#nix-and-nixos) | Building, running and developing with Nix only |
 
 Desktop installers are available from GitHub release notes; the browser does not
 provide direct installer downloads. macOS releases require configured signing and
@@ -140,6 +141,31 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+### Nix and NixOS
+
+The repository is a Nix flake (Linux; the dev shell also works on Apple silicon macOS).
+Nothing but Nix with flakes enabled is needed:
+
+```bash
+nix run github:FalkorDB/falkordb-browser/staging   # build and start the production server
+nix build                                         # build it: ./result/bin/falkordb-browser
+nix develop                                       # Node 24 + tools; then npm ci, npm run dev, npm test, …
+nix run .#e2e                                     # FHS shell for Playwright (see Testing)
+```
+
+`direnv allow` loads the dev shell automatically (`.envrc`). FalkorDB is not packaged in
+nixpkgs; run it with Docker or Podman as above (`virtualisation.podman.enable = true;` on
+NixOS).
+
+The production server listens on `127.0.0.1:3000`; set `PORT`, and `FALKORDB_BROWSER_HOST`
+(for example `0.0.0.0`) to make it reachable from other machines. Its writable state (API
+tokens, CSV import files, and the generated `AUTH_SECRET` and `ENCRYPTION_KEY`) lives in
+`$XDG_STATE_HOME/falkordb-browser` (`~/.local/state/falkordb-browser`), or in
+`FALKORDB_BROWSER_STATE_DIR`. All other settings are the environment variables in
+[`.env.local.template`](.env.local.template). The license (SSPL) is unfree in nixpkgs terms:
+the flake allows this one package, but if you use `overlays.default`, allow it in your own
+nixpkgs config. Design and maintenance notes: [docs/design/nix-support-plan.md](docs/design/nix-support-plan.md).
+
 ## Screenshots
 
 | ![Query History panel listing recent Cypher queries next to an editable query](https://github.com/user-attachments/assets/658fa59f-5316-475c-8bd7-b26651e9902c) | ![Graph canvas with a node selected and its properties open for editing](https://github.com/user-attachments/assets/ee907fa6-038c-462b-9240-456a2d2c2a99) |
@@ -162,7 +188,8 @@ Open [http://localhost:3000](http://localhost:3000).
 
 Issues and pull requests are welcome. Feature work targets the `staging` branch; `main` is
 the release branch. Before opening a pull request, run `npm run lint`, `npx tsc --noEmit` and
-`npm run test:coverage`.
+`npm run test:coverage`. On NixOS, or with Nix and no Node.js installed, run them inside
+`nix develop` (see [Nix and NixOS](#nix-and-nixos)).
 
 ### Contributing with AI agents
 
@@ -171,6 +198,8 @@ review thread) live in [`.github/copilot-instructions.md`](./.github/copilot-ins
 shared with Claude Code through [`CLAUDE.md`](./CLAUDE.md); path-specific rules are in
 `.github/instructions/`. PR readiness needs the [superpowers](https://github.com/obra/superpowers)
 plugin (install commands in the instructions). Design plans are in [`docs/design/`](./docs/design/README.md).
+Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skills): `nix-dev`
+(running the project on NixOS) and `nix-maintain` (changing or debugging the Nix packaging).
 
 ### Testing
 
@@ -179,7 +208,8 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
 * **Docker security scans** build the image with a fresh Alpine package upgrade, even
-  when other build layers are cached. For local builds that need current security fixes,
+  when other build layers are cached. The image scan runs on pushes to `main` and
+  `staging` and daily (**Daily security scan**), not on pull requests. For local builds that need current security fixes,
   use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
@@ -203,6 +233,12 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   coverage when Playwright runs. If the trusted base has moved smoke coverage to a
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
   smoke coverage; before that migration, Build must still produce its smoke coverage.
+  A pull request may test the 6.x line only (see the Playwright entry below): the gate
+  accepts its missing 4.x jobs only when the trusted base chooses lines per trigger and
+  the gate's own copy of the line policy (the default branch's) allows 6.x only for every
+  file the pull request changes. It still requires every 6.x job and upload, and measures
+  the pull request on its own uploads: no 4.x coverage is carried forward, since a 4.x
+  report covers the files the pull request changes. Pushes always test both lines.
   When the gate runs, it reads requirements from the current target branch
   rather than the PR's potentially stale base SHA. Before each success it checks
   for PR retargeting and changes to the coverage workflow definitions; unrelated
@@ -271,17 +307,26 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke
   docker rm -f falkordb-4x
 
-  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.2.1
+  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.4.0
   FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke
   docker rm -f falkordb-6x
   ```
-  The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
+  The 6.x image is the Valkey build. Use `6.4.0-redis` instead for Redis compatibility
   testing. A 6.x tag has no `v` prefix; a 4.x tag does.
-  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases.
+  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases:
+  pushes to `main` and `staging` test both, and a pull request tests 6.x only unless it
+  changes server-sensitive code (Cypher handling, the query routes, e2e or smoke tests,
+  the driver, Docker files; the list is in `.github/scripts/falkordb-lines.mjs`).
   Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
   Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
   drift canary** tests floating releases and a pinned 4.x image.
 * **Lint**: `npm run lint`
+* **Nix** (`.github/workflows/nix.yml`): builds the flake's package and smoke-tests the
+  built server against FalkorDB 6.x with `nix/smoke.sh`; `nix flake check` also runs the
+  start-wrapper tests (`nix/wrapper-test.sh`). On NixOS, run Playwright inside
+  `nix run .#e2e -- npx playwright install chromium firefox` and
+  `nix run .#e2e -- npm run test:e2e`: Playwright's downloaded browsers need the FHS
+  environment that provides.
 * **End-to-end tests** (Playwright): `npm run test:e2e`
   The TLS reauthentication test requires a dedicated application server whose output is
   captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
@@ -345,7 +390,7 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   protected-mode no
   aclfile /var/lib/falkordb/data/users.acl
   EOF
-  docker run -d --rm --name falkordb-reauth-acl -p 6381:6379 \
+  docker run -d --rm --name falkordb-reauth-acl -p 127.0.0.1:6381:6379 \
     -v /tmp/falkordb-reauth-acl:/var/lib/falkordb/data \
     -e "REDIS_ARGS=/var/lib/falkordb/data/redis.conf" \
     falkordb/falkordb:v4.18.10

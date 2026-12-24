@@ -5,7 +5,7 @@ import ChatComponent from "../logic/POM/chatComponent";
 import GraphInfoPage from "../logic/POM/graphInfoPage";
 import SettingsBrowserPage from "../logic/POM/settingsBrowserPage";
 import urls from "../config/urls.json";
-import { getRandomString, waitForChatKeyMigration } from "../infra/utils";
+import { getRandomString, softCleanup, waitForChatKeyMigration } from "../infra/utils";
 
 const DEFAULT_CHAT_MODEL = "gpt-4o-mini";
 
@@ -106,7 +106,7 @@ test.describe("Chat Feature Tests", () => {
       await page.getByTestId("chatToggleButton").click();
       await expect(page.getByTestId("chatPanel")).toBeVisible();
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -136,7 +136,7 @@ test.describe("Chat Feature Tests", () => {
       await chat.clickChatSendButton();
       expect(await chat.getNotificationErrorToast()).toBe(true);
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -500,7 +500,7 @@ test.describe("Chat Feature Tests", () => {
         expect(resultCount).toBe(0);
       }
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -707,7 +707,7 @@ test.describe("Chat Feature Tests", () => {
       expect(await chat.getNotificationErrorToast()).toBe(false);
     } finally {
       await page?.unroute("**/api/chat");
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -1174,7 +1174,7 @@ test.describe("Chat Feature Tests", () => {
       expect(tall!.height).toBeGreaterThan(wide!.height);
       expect(tall!.y).toBeGreaterThanOrEqual(info!.y);
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
