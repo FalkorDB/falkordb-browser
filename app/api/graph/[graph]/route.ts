@@ -6,7 +6,7 @@ import { getCorsHeaders, resolveReadOnly, runQuery, corsPreflight } from "../../
 import { QueryInputError, queryStream, queryStreamError } from "../../query-stream";
 import { expireTutorialDemoGraph, tutorialDemoGraphExpiry } from "../tutorial-ttl";
 import { isTutorialDemoGraphName, parseTutorialDemoGraphTtl } from "@/lib/tutorialDemoGraphs";
-import { containsLoadCsv } from "@/lib/graphUpload";
+import { hasLoadCsvKeywords } from "@/lib/readOnlyLoadCsv";
 
 export const OPTIONS = corsPreflight;
 
@@ -127,7 +127,7 @@ export async function POST(
               { status: 400, headers: getCorsHeaders(request) }
             );
           }
-          if (isReadOnly && containsLoadCsv(body.query)) {
+          if (isReadOnly && hasLoadCsvKeywords(body.query)) {
             return NextResponse.json(
               { message: READ_ONLY_LOAD_CSV },
               { status: 403, headers: getCorsHeaders(request) }
@@ -252,7 +252,7 @@ export async function GET(
     const { graph: graphId } = await params;
     const query = request.nextUrl.searchParams.get("query");
     // GET always runs GRAPH.RO_QUERY; only a read-only session is refused LOAD CSV.
-    if (query && resolveReadOnly(request, user.role) && containsLoadCsv(query)) {
+    if (query && resolveReadOnly(request, user.role) && hasLoadCsvKeywords(query)) {
       return queryStreamError(Response.json({ message: READ_ONLY_LOAD_CSV }, { status: 403 }), headers);
     }
     const timeout = Number(request.nextUrl.searchParams.get("timeout")) * 1000;
