@@ -307,11 +307,11 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke
   docker rm -f falkordb-4x
 
-  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.2.1
+  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.4.0
   FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke
   docker rm -f falkordb-6x
   ```
-  The 6.x image is the Valkey build. Use `6.2.1-redis` instead for Redis compatibility
+  The 6.x image is the Valkey build. Use `6.4.0-redis` instead for Redis compatibility
   testing. A 6.x tag has no `v` prefix; a 4.x tag does.
   In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases:
   pushes to `main` and `staging` test both, and a pull request tests 6.x only unless it

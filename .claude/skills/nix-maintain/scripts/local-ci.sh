@@ -10,7 +10,7 @@ set -euo pipefail
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 docker=${DOCKER:-docker}
-falkordb_image=${FALKORDB_IMAGE:-falkordb/falkordb:6.2.1}
+falkordb_image=${FALKORDB_IMAGE:-falkordb/falkordb:6.4.0}
 falkordb_port=${FALKORDB_PORT:-6390}
 port=${PORT:-3990}
 system=$(nix eval --raw --impure --expr builtins.currentSystem)
