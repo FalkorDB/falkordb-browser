@@ -593,7 +593,8 @@ test.describe("Tutorial", () => {
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
         await expect.poll(() => [...createdTtls.values()], { timeout: 30000 }).toEqual([1800, 1800]);
         // Two renewal rounds for both graphs, so it is periodic and not a one-off after setup.
-        await expect.poll(() => renewed.length, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
+        await expect.poll(() => Math.min(...[...createdTtls.keys()].map(name =>
+            renewed.filter(renewal => renewal.name === name).length)), { timeout: 30000 }).toBeGreaterThanOrEqual(2);
         expect(new Set(renewed.map(({ name }) => name))).toEqual(new Set(createdTtls.keys()));
         for (const { body } of renewed) expect(body).toEqual({ ttl: 1800 });
     });

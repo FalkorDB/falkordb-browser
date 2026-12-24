@@ -127,6 +127,7 @@ test("refuses to follow a redirect off a local endpoint, with redirect: manual",
         });
         const response = await POST(post({ source: "local", endpoint: "http://127.0.0.1:18080" }));
         assert.equal(init?.redirect, "manual", String(failing));
+        assert.equal(response.status, 502, String(failing));
         assert.match((await response.json()).error, /tried to redirect; refusing to follow/, String(failing));
         // The refused response's body is released rather than left holding the connection.
         assert.equal(cancelled, true, String(failing));
