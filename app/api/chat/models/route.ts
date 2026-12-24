@@ -57,6 +57,14 @@ class ModelFetchConnectionError extends Error {
     status = 503;
 }
 
+class LocalEndpointRedirectError extends Error {
+    constructor() {
+        super(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+    }
+
+    status = 502;
+}
+
 export const OPTIONS = corsPreflight;
 
 export async function GET(request: NextRequest) {
@@ -223,7 +231,7 @@ const fetchLocalModels = async (
     if (isRedirectResponse(response)) {
         // Release the connection: the timeout that would have ended it is already cleared.
         await response.body?.cancel().catch(() => {});
-        throw new Error(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+        throw new LocalEndpointRedirectError();
     }
     if (!response.ok) {
         throw new Error(`Could not load local ${LOCAL_PROVIDER_LABELS[provider]} models (${response.status}). Check that the local server is running.`);
@@ -303,7 +311,7 @@ export async function POST(request: NextRequest) {
         }
         return NextResponse.json(
             { error: error instanceof Error ? error.message : "Internal server error" },
-            { status: error instanceof ModelFetchError || error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError || error instanceof ModelFetchConnectionError ? error.status : 500, headers: getCorsHeaders(request) }
+            { status: error instanceof ModelFetchError || error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError || error instanceof ModelFetchConnectionError || error instanceof LocalEndpointRedirectError ? error.status : 500, headers: getCorsHeaders(request) }
         );
     }
 }

@@ -20,6 +20,7 @@ test('a pull request that changes a server-sensitive file tests both lines', () 
     'lib/cypherDiagnostics.test.ts',
     'lib/falkordb-cypher/generated/CypherParser.ts',
     'lib/graphUpload.ts',
+    'lib/readOnlyLoadCsv.ts',
     'lib/aclGetUser.ts',
     'lib/connectionInfo.ts',
     'lib/connectionRole.ts',
