@@ -1104,9 +1104,11 @@ test.describe('Canvas Tests', () => {
                 };
             });
             await graph.pinControl.click();
+            await expect(graph.pinControl).toHaveAttribute("aria-pressed", "true");
             await expect.poll(pinState, { timeout: 30000 }).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
             const previousPackets = await packets();
             await graph.pinControl.click();
+            await expect(graph.pinControl).toHaveAttribute("aria-pressed", "false");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
                 !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined)))).toBe(true);
