@@ -292,6 +292,8 @@ export default function Controls({
                                 className={CONTROL_CLASS}
                                 disabled={disabled}
                                 indicator={indicator}
+                                aria-label={pinned ? "Unpin nodes" : "Pin nodes on drag"}
+                                aria-pressed={pinned}
                                 title={pinned ? "Unpin nodes" : "Pin nodes on drag"}
                                 onClick={handlePinToggle}
                             >
