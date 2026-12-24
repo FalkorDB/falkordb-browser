@@ -13,6 +13,7 @@ const validateBodyUrl = new URL("../../validate-body.ts", import.meta.url).href;
 const queryStreamUrl = new URL("../../query-stream.ts", import.meta.url).href;
 const tutorialTtlUrl = new URL("../tutorial-ttl.ts", import.meta.url).href;
 const tutorialDemoGraphsUrl = new URL("../../../../lib/tutorialDemoGraphs.ts", import.meta.url).href;
+const tokenStorageGraphUrl = new URL("../../../../lib/tokenStorageGraph.ts", import.meta.url).href;
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__graphPrimaryRouteTest.getClient(request); }";
 const runQueryModule = "data:text/javascript,export async function runQuery(graph, query, isReadOnly, options) { return globalThis.__graphPrimaryRouteTest.runQuery(graph, query, isReadOnly, options); }";
 
@@ -55,6 +56,7 @@ registerHooks({
             }
             if (specifier === "../tutorial-ttl") return { url: tutorialTtlUrl, shortCircuit: true };
             if (specifier === "@/lib/tutorialDemoGraphs") return { url: tutorialDemoGraphsUrl, shortCircuit: true };
+            if (specifier === "@/lib/tokenStorageGraph") return nextResolve(tokenStorageGraphUrl, context);
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         if (context.parentURL === utilsUrl && specifier === "./run-query.ts") {
@@ -416,6 +418,22 @@ test("PATCH renames from the validated source to the route graph", async () => {
         sourceName: "source-graph",
         destinationName: "graph-one",
     }]);
+});
+
+test("PATCH refuses the token graph as the rename source", async (t) => {
+    const saved = process.env.PAT_FALKORDB_HOST;
+    t.after(() => {
+        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
+        else process.env.PAT_FALKORDB_HOST = saved;
+    });
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    const state = harness({ renameResult: true });
+
+    const response = await PATCH(patchRequest("graph-one", { sourceName: "token_management" }), routeParams());
+
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { message: "Graph not found" });
+    assert.deepEqual(state.renameCalls, []);
 });
 
 test("PATCH reports a destination name conflict", async (t) => {

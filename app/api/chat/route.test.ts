@@ -30,6 +30,7 @@ const hooks = registerHooks({
             const aliases: Record<string, string> = {
                 "@/lib/ai-provider-utils": "../../../lib/ai-provider-utils.ts",
                 "@/lib/local-llm-utils": "../../../lib/local-llm-utils.ts",
+                "@/lib/tokenStorageGraph": "../../../lib/tokenStorageGraph.ts",
                 "@/app/utils": "../../utils.ts",
                 "../validate-body": "../validate-body.ts",
                 "../utils": "../utils.ts",
@@ -187,4 +188,22 @@ test("chat forwards UDF context only when the graph module supports it", async (
         assert.equal(current.calls[0].mode, "answer");
         assert.deepEqual((current.constructorCalls[0] as { udfs?: unknown }).udfs, expected);
     }
+});
+
+test("chat treats the token graph as missing while tokens are stored in FalkorDB", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const saved = process.env.PAT_FALKORDB_HOST;
+    t.after(() => {
+        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
+        else process.env.PAT_FALKORDB_HOST = saved;
+    });
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    const { current, graphQueries } = fixture({ graphs: ["people", "token_management"] });
+
+    const response = await post({ ...body, graphName: "token_management" });
+
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /Graph not found/);
+    assert.deepEqual(graphQueries, []);
+    assert.deepEqual(current.calls, []);
 });

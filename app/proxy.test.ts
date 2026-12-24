@@ -35,6 +35,9 @@ const hooks = registerHooks({
             if (specifier === "@/lib/rateLimitKey") {
                 return { url: RATE_LIMIT_KEY_URL, shortCircuit: true };
             }
+            if (specifier === "@/lib/tokenStorageGraph") {
+                return nextResolve(new URL("../lib/tokenStorageGraph.ts", import.meta.url).href, context);
+            }
             if (specifier === "next/server") {
                 return nextResolve("next/server.js", context);
             }
@@ -206,4 +209,31 @@ test("production CSP omits development eval permission and retains security dire
     assert.match(csp, /object-src 'none'/);
     assert.match(csp, /frame-ancestors 'none'/);
     assert.match(csp, /form-action 'self'/);
+});
+
+test("proxy answers every route of the token graph with 404 while tokens are stored in FalkorDB", async (t) => {
+    setRateLimits("0", "0");
+    const saved = process.env.PAT_FALKORDB_HOST;
+    t.after(() => {
+        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
+        else process.env.PAT_FALKORDB_HOST = saved;
+    });
+
+    delete process.env.PAT_FALKORDB_HOST;
+    assert.equal((await proxy(request("/api/graph/token_management"))).status, 200);
+
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    for (const [path, method] of [
+        ["/api/graph/token_management", "GET"],
+        ["/api/graph/token_management", "DELETE"],
+        ["/api/graph/token%5Fmanagement", "POST"],
+        ["/api/graph/token_management/export", "GET"],
+        ["/api/graph/token_management/duplicate", "PATCH"],
+    ]) {
+        const response = await proxy(request(path, { method }));
+        assert.equal(response.status, 404, `${method} ${path}`);
+        assert.deepEqual(await response.json(), { message: "Graph not found" });
+    }
+    assert.equal((await proxy(request("/api/graph/people"))).status, 200);
+    assert.equal((await proxy(request("/api/graph"))).status, 200);
 });

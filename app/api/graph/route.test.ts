@@ -26,6 +26,9 @@ const hooks = registerHooks({
             if (specifier === "@/app/api/utils") {
                 return nextResolve(new URL("../utils.ts", import.meta.url).href, context);
             }
+            if (specifier === "@/lib/tokenStorageGraph") {
+                return nextResolve(new URL("../../../lib/tokenStorageGraph.ts", import.meta.url).href, context);
+            }
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         return nextResolve(specifier, context);
@@ -122,4 +125,21 @@ test("GET returns a server error when session resolution fails", async (t) => {
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { message: "Internal server error" });
     assert.deepEqual(calls, []);
+});
+
+test("GET hides the token graph only while tokens are stored in FalkorDB", async (t) => {
+    const saved = process.env.PAT_FALKORDB_HOST;
+    t.after(() => {
+        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
+        else process.env.PAT_FALKORDB_HOST = saved;
+    });
+    const graphNames = ["people", "token_management"];
+
+    delete process.env.PAT_FALKORDB_HOST;
+    harness({ graphNames });
+    assert.deepEqual(await (await GET(request())).json(), { opts: graphNames });
+
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    harness({ graphNames });
+    assert.deepEqual(await (await GET(request())).json(), { opts: ["people"] });
 });

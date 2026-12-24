@@ -132,6 +132,15 @@ or hostname verification.
 Redis URL schemes default to port 6379; the FalkorDB URL aliases and legacy
 `PAT_FALKORDB_*` fallback retain their existing port 6380 default.
 
+**Keep the token store away from users.** Token records live in the graph named by
+`PAT_FALKORDB_GRAPH_NAME` (default `token_management`). The browser hides that graph
+from the graph list and answers 404 for it on every graph route, but anyone with
+credentials for the database that holds it can still read or change token records
+with another client (`redis-cli`, an SDK). Point `API_TOKEN_FALKORDB_URL` at a
+FalkorDB users do not log in to, and keep it out of `FALKORDB_ALLOWED_HOSTS`. At
+startup the browser logs a warning when users may connect to the token store: when
+`FALKORDB_ALLOWED_HOSTS` is unset, or lists the token store's host and port.
+
 ## Start already connected (preconfigured connection)
 
 For GitOps-style deployments the connection can be baked into the environment,

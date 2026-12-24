@@ -22,6 +22,7 @@ registerHooks({
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "@/lib/aiFix") return nextResolve(new URL("../../../lib/aiFix.ts", import.meta.url).href, context);
             if (specifier === "@/lib/aiOptimize") return nextResolve(new URL("../../../lib/aiOptimize.ts", import.meta.url).href, context);
+            if (specifier === "@/lib/tokenStorageGraph") return nextResolve(new URL("../../../lib/tokenStorageGraph.ts", import.meta.url).href, context);
             if (["../../validate-body", "../../utils", "../requestBody", "../completion", "./context"].includes(specifier)) return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -183,4 +184,22 @@ test("both endpoints map provider errors, timeouts and cancellations", async (t)
             assert.match((await response.json()).error, expected);
         }
     }
+});
+
+test("optimizer refuses the token graph before reading its plan", async (t) => {
+    const saved = process.env.PAT_FALKORDB_HOST;
+    t.after(() => {
+        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
+        else process.env.PAT_FALKORDB_HOST = saved;
+    });
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    const calls = session();
+    const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+
+    const response = await optimize.POST(post({ ...optimizeBody, graphName: "token_management" }));
+
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: "Graph not found" });
+    assert.deepEqual(calls, []);
+    assert.equal(fetchMock.mock.callCount(), 0);
 });

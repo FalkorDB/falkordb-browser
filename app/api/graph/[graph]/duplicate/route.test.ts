@@ -35,6 +35,9 @@ registerHooks({
             if (specifier === "../../../validate-body") {
                 return { url: validateBodyUrl, shortCircuit: true };
             }
+            if (specifier === "@/lib/tokenStorageGraph") {
+                return nextResolve(new URL("../../../../../lib/tokenStorageGraph.ts", import.meta.url).href, context);
+            }
             if (specifier === "next/server") return nextResolve("next/server.js", context);
         }
         return nextResolve(specifier, context);
@@ -195,4 +198,20 @@ test("PATCH returns a server error when session resolution fails", async (t) => 
 
     assert.equal(response.status, 500);
     assert.deepEqual(await response.json(), { message: "Internal server error" });
+});
+
+test("PATCH refuses the token graph as the source before selecting it", async (t) => {
+    const saved = process.env.PAT_FALKORDB_HOST;
+    t.after(() => {
+        if (saved === undefined) delete process.env.PAT_FALKORDB_HOST;
+        else process.env.PAT_FALKORDB_HOST = saved;
+    });
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    const state = harness();
+
+    const response = await PATCH(patchRequest({ sourceName: "token_management" }), routeParams());
+
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { message: "Graph not found" });
+    assert.deepEqual(state.selectedGraphNames, []);
 });
