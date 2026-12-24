@@ -1080,27 +1080,6 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
             const packets = () => page.evaluate(() => Number(sessionStorage.getItem("layoutPackets")));
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(0);
-            const pinState = () => canvas.evaluate(element => {
-                const c = element as FalkorDBCanvas;
-                const config = Reflect.get(c, "config") as { layoutMode: string; pinOnDragEnd: boolean; animation: boolean };
-                const graph3d = Reflect.get(c, "graph3d");
-                const nodes = c.getGraphData().nodes;
-                const pinnedNodes = nodes.filter(node => {
-                    const positioned = node as typeof node & { fx?: number; fy?: number; fz?: number };
-                    return [positioned.fx, positioned.fy, positioned.fz].some(position => position !== undefined);
-                });
-                return {
-                    layoutMode: config.layoutMode,
-                    pinOnDragEnd: config.pinOnDragEnd,
-                    animation: config.animation,
-                    workerActive: graph3d ? Reflect.get(graph3d, "workerActive") : undefined,
-                    pinnedCount: pinnedNodes.length,
-                    pinnedExamples: pinnedNodes.slice(0, 3).map(node => {
-                        const positioned = node as typeof node & { fx?: number; fy?: number; fz?: number };
-                        return { id: node.id, fx: positioned.fx, fy: positioned.fy, fz: positioned.fz };
-                    }),
-                };
-            });
 
             const previousLayoutPackets = await packets();
             await page.getByTestId("layoutControl").click();
@@ -1108,7 +1087,6 @@ test.describe('Canvas Tests', () => {
             await expect(page.getByTestId("layoutControl")).toHaveText("Force");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousLayoutPackets);
 
-            const stateBeforePin = await pinState();
             const pinned = await canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
                 c.setAnimation(true);
@@ -1126,12 +1104,9 @@ test.describe('Canvas Tests', () => {
                 };
             });
             expect(pinned).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
-            const stateAfterPin = await pinState();
             const previousPackets = await packets();
             await canvas.evaluate(element => (element as FalkorDBCanvas).setPinOnDragEnd(false));
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
-            const stateAfterUnpin = await pinState();
-            console.log("3D pinning state:", { stateBeforePin, stateAfterPin, stateAfterUnpin });
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
                 !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined)))).toBe(true);
 
