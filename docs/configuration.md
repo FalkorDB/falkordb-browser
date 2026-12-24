@@ -332,7 +332,7 @@ Notes:
 - Signed URLs are generated automatically for LOAD CSV and must be HTTPS-reachable by FalkorDB.
 - For local non-TLS MinIO (`http://localhost:9000`), prefer `CSV_STORAGE=local` with `CSV_LOCAL_LOAD_URI_MODE=file`.
 - MinIO console is available at `http://localhost:9001` (user `minioadmin`, password from `.env`).
-- The stack is for development on one machine. Its ports are bound to `127.0.0.1`; port 444 is also bound to the Docker gateway, where a database container fetches the CSV files. If the gateway is not `172.17.0.1`, set `S3_READ_URL_DOCKER_GATEWAY` both in `.env` and for the browser.
+- The stack is for development on one machine. Its ports are bound to `127.0.0.1`; the TLS ports 444 and 9443 are also bound to the Docker gateway, where a database container fetches the CSV files. The browser uses that address for downloads when `S3_READ_URL_AUTO_DOCKER_GATEWAY=true`. If the gateway is not `172.17.0.1`, set `S3_READ_URL_DOCKER_GATEWAY` in `.env`, and for the browser too.
 
 ## Query execution
 
