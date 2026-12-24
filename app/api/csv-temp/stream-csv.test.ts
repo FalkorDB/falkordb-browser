@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
+import { randomUUID } from "node:crypto";
 import { streamCsvUpload, type CsvUploadResult } from "./stream-csv.ts";
 
 type StreamCsvRequest = Parameters<typeof streamCsvUpload>[0];
@@ -271,3 +272,35 @@ test("streamCsvUpload settles (500) without crashing when the source errors mid-
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.status, 500);
 });
+
+for (const [name, filename] of [["an oversized file", "big.csv"], ["a refused file type", "big.txt"]]) {
+    test(`streamCsvUpload stops reading the body of ${name} at the limit`, async (t) => {
+        const previous = process.env.CSV_MAX_FILE_SIZE_MB;
+        process.env.CSV_MAX_FILE_SIZE_MB = "1";
+        t.after(() => {
+            if (previous === undefined) delete process.env.CSV_MAX_FILE_SIZE_MB;
+            else process.env.CSV_MAX_FILE_SIZE_MB = previous;
+        });
+        const boundary = randomUUID();
+        const chunk = Buffer.alloc(64 * 1024, "a");
+        let sent = 0;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n\r\n`));
+            },
+            pull(controller) {
+                sent += chunk.length;
+                if (sent > 20 * 1024 * 1024) controller.close();
+                else controller.enqueue(chunk);
+            },
+        });
+        const request = { body, headers: new Headers({ "content-type": `multipart/form-data; boundary=${boundary}` }) };
+
+        const result = await withTimeout(streamCsvUpload(request as unknown as StreamCsvRequest, collectingStore().store), 5000);
+
+        assert.deepEqual(result, filename.endsWith(".csv")
+            ? { ok: false, error: "File exceeds the 1 MB limit.", status: 413 }
+            : { ok: false, error: "Only .csv files are accepted.", status: 400 });
+        assert.ok(sent < 2 * 1024 * 1024, `read ${sent} bytes`);
+    });
+}

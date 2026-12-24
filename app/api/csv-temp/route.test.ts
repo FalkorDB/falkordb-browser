@@ -78,7 +78,7 @@ const hooks = registerHooks({
     },
 });
 
-const { POST } = await import("./route.ts");
+const { OPTIONS, POST } = await import("./route.ts");
 const { setCsvUploadEnabled } = await import(graphUploadModule);
 
 after(() => {
@@ -232,5 +232,7 @@ test("POST is rate-limited in the route, because the proxy does not run for it",
     const limited = await upload();
     assert.equal(limited.status, 429);
     assert.equal(limited.headers.get("Retry-After"), "60");
+    const preflight = new NextRequest("http://localhost/api/csv-temp", { method: "OPTIONS", headers: { "x-forwarded-for": "203.0.113.7" } });
+    assert.equal((await OPTIONS(preflight)).status, 429);
     assert.equal(fixture.storeCalls.length, 1);
 });
