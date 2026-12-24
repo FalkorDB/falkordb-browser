@@ -4,7 +4,7 @@ const swaggerSpec = {
   info: {
     title: "FalkorDB Browser API",
     version: "1.4.6",
-    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.",
+    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.\n\nWhen API tokens are stored in FalkorDB, the graph name that holds them (`PAT_FALKORDB_GRAPH_NAME`, default `token_management`) is reserved on every connection: it is not listed, and every `/api/graph/{graph}` route answers 404 `{\"message\":\"Graph not found\"}` for it.",
   },
   components: {
     securitySchemes: {
@@ -758,7 +758,7 @@ const swaggerSpec = {
       get: {
         tags: ["Graph"],
         summary: "List all graphs",
-        description: "Get a list of all graphs in the FalkorDB instance",
+        description: "Get a list of all graphs in the FalkorDB instance, except legacy `*_schema` graphs and, when API tokens are stored in FalkorDB, the token graph (its name is reserved on every connection)",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": {
@@ -977,6 +977,9 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - graph already exists, missing sourceName, the source is a detected non-graph key, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
           },
+          "404": {
+            description: "The source or the new name is the API token graph (when tokens are stored in FalkorDB)"
+          },
           "500": {
             description: "Internal server error"
           }
@@ -1125,6 +1128,7 @@ const swaggerSpec = {
           },
           "400": { description: "Invalid request or unable to read the query plan" },
           "401": { description: "Authentication failed or the provider rejected its API key" },
+          "404": { description: "`graphName` is the API token graph (when tokens are stored in FalkorDB)" },
           "413": { description: "Request body is too large" },
           "422": { description: "The provider could not complete the request" },
           "500": { description: "Internal server error" },
@@ -1405,6 +1409,9 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request - missing sourceName parameter"
+          },
+          "404": {
+            description: "The source or the destination is the API token graph (when tokens are stored in FalkorDB)"
           },
           "500": {
             description: "Internal server error"

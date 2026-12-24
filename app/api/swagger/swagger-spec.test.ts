@@ -100,3 +100,13 @@ describe("User password update OpenAPI documentation", () => {
     ]);
   });
 });
+
+describe("Token graph OpenAPI documentation", () => {
+  it("documents that the token graph is hidden and refused", () => {
+    assert.match(swaggerSpec.info.description, /token_management.*404/s);
+    assert.match(swaggerSpec.paths["/api/graph"].get.description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/graph/{graph}"].patch.responses["404"].description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/graph/{graph}/duplicate"].patch.responses["404"].description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/chat/optimize"].post.responses["404"].description, /token graph/);
+  });
+});

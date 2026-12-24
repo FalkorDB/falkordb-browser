@@ -3,6 +3,7 @@ import { TextToCypher } from "@falkordb/text-to-cypher";
 import { detectProviderFromApiKey, detectProviderFromModel, getProviderDisplayName } from "@/lib/ai-provider-utils";
 import { normalizeLocalEndpoint } from "@/lib/local-llm-utils";
 import { UDF_VERSION_THRESHOLD } from "@/app/utils";
+import { isTokenStorageGraph } from "@/lib/tokenStorageGraph";
 import { getClient } from "../auth/[...nextauth]/options";
 import { chatRequest, validateBody } from "../validate-body";
 import { buildFalkorDBConnection, getCorsHeaders, corsPreflight } from "../utils";
@@ -106,7 +107,7 @@ export async function POST(request: NextRequest) {
 
         // Check if graph exists and has data before calling text-to-cypher
         const graphs = await session.client.list();
-        if (!graphs.includes(graphName)) {
+        if (!graphs.includes(graphName) || isTokenStorageGraph(graphName)) {
             throw new Error("GRAPH_NOT_FOUND");
         }
         const graph = session.client.selectGraph(graphName);
