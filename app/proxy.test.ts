@@ -266,7 +266,8 @@ test("proxy refuses an API body over its route's limit, with or without Content-
     for (const headers of lengths) {
         const refused = await post("/api/auth/tokens/credentials", headers);
         assert.equal(refused.status, 413);
-        assert.deepEqual(await refused.json(), { message: "The request is too large. The limit is 1 MB." });
+        const message = "The request is too large. The limit is 1 MB.";
+        assert.deepEqual(await refused.json(), { message, error: message });
         assert.equal((await post("/api/graph/social", headers)).status, 200);
         assert.equal((await post("/api/csv-temp", headers)).status, 200);
     }

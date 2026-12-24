@@ -339,9 +339,11 @@ Notes:
 | API requests from one address to one group of routes, per minute | 200 | `429` | `RATE_LIMIT_MAX_REQUESTS` (`0` turns it off) |
 | Sign-ins with the preconfigured connection from one address, per minute | 10 | `429` | `PRECONFIGURED_SIGN_IN_MAX_REQUESTS` (`0` turns it off) |
 
-The query limit covers the whole request, so a query with many quotes or line breaks reaches it
-a little earlier. To import more data than fits in one query, use `LOAD CSV` or split the query.
-File uploads have their own limits; see [CSV import storage](#csv-import-storage).
+The query limit covers the whole request body, so a query with many quotes or line breaks reaches
+it a little earlier. A query sent in the URL (`GET`) is limited to about 16 KB by the web server,
+which answers `431`. To import more data than fits in one query, use `LOAD CSV` or split the query.
+File uploads have their own limits: 100 MB for a CSV file (`CSV_MAX_FILE_SIZE_MB`; with S3 or R2
+storage the file goes straight to the bucket) and 5 MB for a Cypher file.
 
 ## Query execution
 

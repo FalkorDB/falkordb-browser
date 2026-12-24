@@ -12,10 +12,10 @@ export const DEFAULT_BODY_LIMIT = MB;
 const UPLOAD_PATH = /^\/api\/(?:upload|csv-temp)\/?$/;
 const QUERY_PATH = /^\/api\/graph\/[^/]+(?:\/profile)?\/?$/;
 
-/** The most bytes a request to `pathname` may carry, or null when its route decides. */
-export function requestBodyLimit(pathname: string): number | null {
+/** The most bytes a request may carry, or null when its route decides. */
+export function requestBodyLimit(method: string, pathname: string): number | null {
     if (UPLOAD_PATH.test(pathname)) return null;
-    return QUERY_PATH.test(pathname) ? QUERY_BODY_LIMIT : DEFAULT_BODY_LIMIT;
+    return method === "POST" && QUERY_PATH.test(pathname) ? QUERY_BODY_LIMIT : DEFAULT_BODY_LIMIT;
 }
 
 /**

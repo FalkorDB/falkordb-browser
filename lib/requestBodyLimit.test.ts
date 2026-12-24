@@ -4,14 +4,18 @@ import { DEFAULT_BODY_LIMIT, QUERY_BODY_LIMIT, bodyTooLargeMessage, isBodyOverLi
 
 test("queries may be larger than other requests, and uploads have their own limits", () => {
     for (const path of ["/api/graph/social", "/api/graph/a%2Fb", "/api/graph/social/", "/api/graph/social/profile"]) {
-        assert.equal(requestBodyLimit(path), QUERY_BODY_LIMIT, path);
+        assert.equal(requestBodyLimit("POST", path), QUERY_BODY_LIMIT, path);
     }
     for (const path of ["/api/chat", "/api/auth/tokens/credentials", "/api/graph/social/node", "/api/graph/config/TIMEOUT", "/api/csv-temp/direct", "/api/uploads"]) {
-        assert.equal(requestBodyLimit(path), DEFAULT_BODY_LIMIT, path);
+        assert.equal(requestBodyLimit("POST", path), DEFAULT_BODY_LIMIT, path);
     }
     for (const path of ["/api/upload", "/api/csv-temp", "/api/csv-temp/"]) {
-        assert.equal(requestBodyLimit(path), null, path);
+        assert.equal(requestBodyLimit("POST", path), null, path);
     }
+});
+
+test("renaming a graph is not a query, although it has the same path", () => {
+    assert.equal(requestBodyLimit("PATCH", "/api/graph/social"), DEFAULT_BODY_LIMIT);
 });
 
 test("Content-Length decides without reading the body", async () => {

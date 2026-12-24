@@ -162,10 +162,12 @@ export async function proxy(request: NextRequest) {
         if (request.method !== "OPTIONS" && isTokenStorageGraphPath(pathname)) {
             return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
         }
-        const limit = requestBodyLimit(pathname);
+        const limit = requestBodyLimit(request.method, pathname);
         if (limit !== null && await isBodyOverLimit(request, limit)) {
+            const message = bodyTooLargeMessage(limit);
             return NextResponse.json(
-                { message: bodyTooLargeMessage(limit) },
+                // Chat and the other AI features show `error`, everything else `message`.
+                { message, error: message },
                 { status: 413, headers: getCorsHeaders(request) }
             );
         }
