@@ -23,6 +23,7 @@ test('a pull request that changes a server-sensitive file tests both lines', () 
     'lib/readOnlyLoadCsv.ts',
     'lib/aclGetUser.ts',
     'lib/connectionInfo.ts',
+    'lib/connectionRole.ts',
     '.github/scripts/coverage-gate.mjs',
     '.github/scripts/glob.mjs',
     'app/api/graph/[graph]/route.ts',
