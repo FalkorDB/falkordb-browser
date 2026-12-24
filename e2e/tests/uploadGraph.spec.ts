@@ -76,6 +76,47 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(Number(cnt)).toBe(3);
   });
 
+  test(`@admin Removing a selected Cypher file disables upload and a replacement file is uploaded`, async () => {
+    graphName = getRandomString("uploadReplaceFile");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile({
+      name: "discarded.cypher",
+      mimeType: "text/plain",
+      buffer: Buffer.from("CREATE (:DiscardedUpload {marker: 'discarded'})"),
+    });
+
+    await expect(graph.removeSelectedCypherFileButton).toBeVisible();
+    await expect(graph.uploadConfirm).toBeEnabled();
+
+    await graph.clickRemoveSelectedCypherFile();
+    await expect(graph.uploadConfirm).toBeDisabled();
+
+    await graph.setUploadFile({
+      name: "replacement.cypher",
+      mimeType: "text/plain",
+      buffer: Buffer.from("CREATE (:ReplacementUpload {marker: 'replacement'})"),
+    });
+    await expect(graph.uploadConfirm).toBeEnabled();
+    await graph.clickUploadConfirm();
+    expect(await graph.toast.textContent()).toContain("Upload completed");
+
+    const discardedResult = await apiCall.runQuery(
+      graphName,
+      "MATCH (n:DiscardedUpload) RETURN count(n) AS cnt"
+    );
+    const discardedCount = discardedResult.data[0]?.cnt ?? discardedResult.data[0]?.["count(n)"];
+    expect(Number(discardedCount)).toBe(0);
+
+    const replacementResult = await apiCall.runQuery(
+      graphName,
+      "MATCH (n:ReplacementUpload) RETURN count(n) AS cnt"
+    );
+    const replacementCount = replacementResult.data[0]?.cnt ?? replacementResult.data[0]?.["count(n)"];
+    expect(Number(replacementCount)).toBe(1);
+  });
+
   test(`@admin Upload button is disabled when no file is selected`, async () => {
     graphName = getRandomString("uploadNoFile");
     await apiCall.addGraph(graphName);

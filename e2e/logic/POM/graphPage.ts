@@ -111,6 +111,10 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("uploadGraphCancel");
   }
 
+  public get removeSelectedCypherFileButton(): Locator {
+    return this.page.getByRole("button", { name: "Remove selected Cypher file" });
+  }
+
   public get uploadDialog(): Locator {
     return this.page.getByRole("dialog", { name: "Upload Data", exact: true });
   }
@@ -1969,6 +1973,10 @@ export default class GraphPage extends BasePage {
   /** Attach a file (path on disk or in-memory payload) to the Dropzone file input. */
   async setUploadFile(file: string | { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
     await this.uploadFileInput.setInputFiles(file);
+  }
+
+  async clickRemoveSelectedCypherFile(): Promise<void> {
+    await this.removeSelectedCypherFileButton.click();
   }
 
   /** Submit the upload form without waiting for the outcome (e.g. a failure that keeps the dialog open). */
