@@ -38,10 +38,8 @@ test.describe("Workspace isolation between users", () => {
 
   test.afterEach(async () => {
     await softCleanup(`remove graph ${graphName}`, async () => (await api.removeGraph(graphName, "admin")).status < 400);
-    await softCleanup(`remove users ${alice}, ${bob}`, async () => {
-      await api.deleteUsers({ users: [{ username: alice }, { username: bob }] });
-      return true;
-    });
+    await softCleanup(`remove users ${alice}, ${bob}`, async () =>
+      (await api.deleteUsersWithStatus({ users: [{ username: alice }, { username: bob }] }, "admin")).status < 400);
   });
 
   /** Logs Alice in, runs a query that carries the marker, and records every later request. */
@@ -68,17 +66,19 @@ test.describe("Workspace isolation between users", () => {
   async function expectCleanWorkspace(page: Page, graph: GraphPage, requests: string[], since: number) {
     await page.waitForURL(`${urls.graphUrl}**`);
     // Until the session is Bob's, the workspace is still Alice's own.
-    await expect.poll(() => page.evaluate(async () => {
-      const session = await (await fetch("/api/auth/session")).json();
-      return session?.user?.username;
-    })).toBe(bob);
-    // Give a wrongly restored tab the time it would take to rebuild and run.
+    const manager = new ConnectionManagerComponent(page);
+    await expect.poll(async () => (await (await manager.getSession()).json())?.user?.username).toBe(bob);
+    // Tabs are saved only once the restored strip is committed, so this key means the
+    // restore is over; then give a wrongly restored tab the time to rebuild and run.
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), `${HOST}:${PORT}:${bob}:graph-tabs`)).not.toBeNull();
     await page.waitForLoadState("networkidle");
     expect(await graph.getEditorInput() ?? "").not.toContain(marker);
     expect(requests.slice(since).filter((r) => r.includes(marker))).toEqual([]);
     const keys = await page.evaluate((m) => Object.entries(localStorage)
       .filter(([, value]) => value.includes(m))
       .map(([key]) => key), marker);
+    // Alice's own saved query must be there, or the prefix check below proves nothing.
+    expect(keys).not.toEqual([]);
     for (const key of keys) expect(key.startsWith(`${HOST}:${PORT}:${alice}:`), key).toBe(true);
   }
 
@@ -117,8 +117,15 @@ test.describe("Workspace isolation between users", () => {
       // Signing Alice out of her connection leaves Bob's, still without her query.
       since = requests.length;
       await manager.openDropdown();
+      const aliceConnection = await manager.getConnectionId(alice);
+      expect(aliceConnection).toBeTruthy();
+      const removed = manager.waitForRemoveConnectionResponse(aliceConnection!);
       await manager.requestRemoval(alice);
       await manager.confirmRemoval();
+      expect((await removed).ok()).toBe(true);
+      // The list stays open after a removal.
+      await expect(manager.connectionForUser(alice)).toHaveCount(0);
+      await expect(manager.connectionForUser(bob)).toBeVisible();
       await expectCleanWorkspace(page, graph, requests, since);
     } finally {
       await context.close();
