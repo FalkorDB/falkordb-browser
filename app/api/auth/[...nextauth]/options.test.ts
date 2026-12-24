@@ -634,16 +634,21 @@ test("credentials authorize rejects invalid preconfigured server settings", asyn
 });
 
 test("credentials authorize classifies connection errors", async (t) => {
-    t.mock.method(console, "error", () => {});
+    const logged = t.mock.method(console, "error", () => {});
     const current = reset();
     current.connectError = new Error("unavailable");
     const provider = current.provider;
     assert.ok(provider);
 
     await assert.rejects(
-        provider.authorize({ host: "db.example" }),
+        provider.authorize(
+            { host: "db.example" },
+            new Request("https://example.test/api/auth/callback/credentials"),
+        ),
         { code: "connection_failed" },
     );
+    // The configured failure is what was classified, not an error on the way to it.
+    assert.ok(logged.mock.calls.some(({ arguments: args }) => (args as unknown[]).includes(current.connectError)));
 });
 
 test("credentials authorize rejects URL endpoints that cannot be rebound", async (t) => {
