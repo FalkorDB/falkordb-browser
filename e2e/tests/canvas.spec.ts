@@ -1103,26 +1103,6 @@ test.describe('Canvas Tests', () => {
                         !["x", "y", "z", "vx", "vy", "vz", "fx", "fy", "fz"].some(key => key in node)),
                 };
             });
-            const runtimePinState = () => canvas.evaluate(element => {
-                const c = element as FalkorDBCanvas;
-                const config = Reflect.get(c, "config") as { layoutMode: string; pinOnDragEnd: boolean; animation: boolean };
-                const graph3d = Reflect.get(c, "graph3d");
-                const pinnedNodes = c.getGraphData().nodes.filter(node => {
-                    const positioned = node as typeof node & { fx?: number; fy?: number; fz?: number };
-                    return [positioned.fx, positioned.fy, positioned.fz].some(position => position !== undefined);
-                });
-                return {
-                    layoutMode: config.layoutMode,
-                    pinOnDragEnd: config.pinOnDragEnd,
-                    animation: config.animation,
-                    workerActive: graph3d ? Reflect.get(graph3d, "workerActive") : undefined,
-                    pinnedCount: pinnedNodes.length,
-                    pinnedExamples: pinnedNodes.slice(0, 3).map(node => {
-                        const positioned = node as typeof node & { fx?: number; fy?: number; fz?: number };
-                        return { id: node.id, fx: positioned.fx, fy: positioned.fy, fz: positioned.fz };
-                    }),
-                };
-            });
             await graph.pinControl.click();
             await expect(graph.pinControl).toHaveAttribute("aria-pressed", "true");
             await expect.poll(pinState, { timeout: 30000 }).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
@@ -1130,7 +1110,6 @@ test.describe('Canvas Tests', () => {
             await graph.pinControl.click();
             await expect(graph.pinControl).toHaveAttribute("aria-pressed", "false");
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
-            console.log("3D unpin runtime state:", await runtimePinState());
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
                 !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined)))).toBe(true);
 
