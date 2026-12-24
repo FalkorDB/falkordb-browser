@@ -10,7 +10,7 @@ Problem today — PR CI used one old 4.x image, so 6.x message wording, schema r
 TLS ownership, CSV import permissions and engine behavior could drift unnoticed. The
 scheduled canary also covered only the 6.x-style `latest` image.
 
-Mechanism — `.github/workflows/playwright.yml` pins `v4.22.5` and `6.2.1` for its
+Mechanism — `.github/workflows/playwright.yml` pins `v4.22.5` and `6.4.0` for its
 smoke and browser matrix jobs, and runs on every pull request and on pushes to `main`
 and `staging`. Steps that start containers (ACL persistence, TLS, cluster, Docker smoke)
 read the workflow-level `FALKORDB_4X_IMAGE` / `FALKORDB_6X_IMAGE`; job `services` cannot read
