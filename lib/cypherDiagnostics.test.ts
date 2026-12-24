@@ -147,6 +147,30 @@ describe("computeEditorDiagnostics — syntax errors", () => {
     assert.equal(diagnostic.endColumn, 8);
   });
 
+  it("marks the end of the query when the appended LIMIT exposes an incomplete expression", () => {
+    const query = "RETURN 1 +";
+    const executedQuery = `${query} LIMIT 300`;
+    const raw = `Invalid input 'LIMIT': expected an expression, errCtx: ${executedQuery}, pos ${executedQuery.indexOf("LIMIT")}`;
+
+    const diagnostic = computeEditorDiagnostics(query, raw, executedQuery).diagnostics[0];
+
+    assert.equal(diagnostic.code, "syntax");
+    assert.equal(diagnostic.startLineNumber, 1);
+    assert.equal(diagnostic.startColumn, query.length);
+    assert.equal(diagnostic.endColumn, query.length + 1);
+  });
+
+  it("maps an incomplete trailing keyword to its word when the appended LIMIT reports the error", () => {
+    const query = "RETURN";
+    const executedQuery = `${query} LIMIT 300`;
+    const raw = `Invalid input 'LIMIT': expected an expression, errCtx: ${executedQuery}, pos ${executedQuery.indexOf("LIMIT")}`;
+
+    const diagnostic = computeEditorDiagnostics(query, raw, executedQuery).diagnostics[0];
+
+    assert.equal(diagnostic.code, "syntax");
+    assert.deepEqual([diagnostic.startColumn, diagnostic.endColumn], [1, query.length + 1]);
+  });
+
   it("does not mark syntax errors in the generated suffix or an unrelated query", () => {
     const query = "RETURN 1 AS x UNION RETURN 2 AS x";
     const executedQuery = `CALL { ${query}\n} RETURN * LIMIT 300`;

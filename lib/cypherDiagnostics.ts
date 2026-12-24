@@ -90,8 +90,19 @@ function mapExecutedSyntaxToSource(
   syntax: SyntaxErrorInfo
 ): SyntaxErrorInfo | null {
   const executedOffset = positionToOffset(executedQuery, syntax.line, syntax.column);
-  const sourceOffset = mapExecutedOffsetToSource(query, executedQuery, executedOffset);
-  if (sourceOffset === undefined) return null;
+  let sourceOffset = mapExecutedOffsetToSource(query, executedQuery, executedOffset);
+  if (sourceOffset === undefined) {
+    // A browser-appended LIMIT separated from the user's query by whitespace can be
+    // reported as needing an expression when the query ends mid-expression. That error
+    // belongs to the user's query, so clamp it to the query end instead of dropping it.
+    const appendedLimit =
+      executedQuery.startsWith(query) &&
+      executedQuery.slice(query.length, executedOffset).trim() === "" &&
+      executedQuery.startsWith("LIMIT", executedOffset) &&
+      /^Invalid input 'LIMIT': expected an expression$/.test(syntax.message);
+    if (!appendedLimit) return null;
+    sourceOffset = query.length;
+  }
   const position = offsetToPosition(query, sourceOffset);
   return { ...syntax, context: query, contextOffset: sourceOffset, line: position.lineNumber, column: position.column };
 }
