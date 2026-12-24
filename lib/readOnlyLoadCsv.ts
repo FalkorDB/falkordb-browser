@@ -28,13 +28,14 @@ const STAR = 42;
 const NEWLINE = 10;
 
 /** For each position, the index just past the separator (non-word characters and comments) starting there. */
-function separatorEnds(query: string): Int32Array {
+function separatorEnds(query: string): (index: number) => number {
     const n = query.length;
     // The first `*/` and the first newline at or after each position; -1 when none.
     const nextClose = new Int32Array(n + 2).fill(-1);
     const nextNewline = new Int32Array(n + 2).fill(-1);
-    const end = new Int32Array(n + 1);
-    end[n] = n;
+    const end = new Int32Array(n);
+    // The query's end, past the last position, is a separator end of its own.
+    const endAt = (index: number) => (index < n ? end[index] : n);
     for (let i = n - 1; i >= 0; i -= 1) {
         const code = query.charCodeAt(i);
         const next = query.charCodeAt(i + 1);
@@ -42,27 +43,27 @@ function separatorEnds(query: string): Int32Array {
         nextNewline[i] = code === NEWLINE ? i : nextNewline[i + 1];
         if (code === SLASH && next === STAR) {
             const close = nextClose[i + 2];
-            end[i] = close < 0 ? n : end[close + 2];
+            end[i] = close < 0 ? n : endAt(close + 2);
         } else if (code === SLASH && next === SLASH) {
             const newline = nextNewline[i + 2];
-            end[i] = newline < 0 ? n : end[newline + 1];
+            end[i] = newline < 0 ? n : endAt(newline + 1);
         } else {
-            end[i] = isWordCode(code) ? i : end[i + 1];
+            end[i] = isWordCode(code) ? i : endAt(i + 1);
         }
     }
-    return end;
+    return endAt;
 }
 
 export function hasLoadCsvKeywords(query: string): boolean {
     // ASCII-only folding keeps every index pointing at the same character of `query`.
     const upper = query.replace(/[a-z]+/g, (letters) => letters.toUpperCase());
-    let end: Int32Array | undefined;
+    let separatorEnd: ((index: number) => number) | undefined;
     for (let at = upper.indexOf("LOAD"); at >= 0; at = upper.indexOf("LOAD", at + 1)) {
         const after = at + 4;
         if (at > 0 && isWordCode(upper.charCodeAt(at - 1))) continue;
         if (isWordCode(upper.charCodeAt(after))) continue;
-        end ??= separatorEnds(query);
-        const csv = end[after];
+        separatorEnd ??= separatorEnds(query);
+        const csv = separatorEnd(after);
         if (csv > after && upper.startsWith("CSV", csv) && !isWordCode(upper.charCodeAt(csv + 3))) return true;
     }
     return false;
