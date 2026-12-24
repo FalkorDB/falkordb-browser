@@ -1140,6 +1140,32 @@ test("getClient keeps the session when its database is unavailable or no longer 
     assert.ok("client" in await request());
 });
 
+test("getClient keeps the session when the connection drops during the role check", async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.mock.method(console, "warn", () => {});
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord({ role: "Read-Write" }));
+    const request = () => options.getClient(new NextRequest("https://example.test/api/graph", {
+        headers: { "X-Connection-Id": "connection-1" },
+    }));
+    assert.ok("client" in await request());
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
+
+    // The first Token DB read fails, so the cached client is checked again under the lock.
+    // The fake storage reads `fetchError` twice to throw it: once to test it, once to throw.
+    let reads = 0;
+    Object.defineProperty(current, "fetchError", {
+        configurable: true,
+        get: () => (reads++ < 2 ? new Error("storage unavailable") : undefined),
+    });
+    t.after(() => { delete current.fetchError; });
+    current.commandError = new Error("Socket closed unexpectedly");
+
+    await assertUnavailable(await request(), /Could not connect/);
+    assert.equal(current.clients.length, 1);
+});
+
 test("getClient ends the session when the database rejects its stored credentials", async (t) => {
     t.mock.method(console, "warn", () => {});
     const current = reset();

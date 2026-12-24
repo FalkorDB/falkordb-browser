@@ -284,17 +284,16 @@ export async function newClient(
 class DatabaseUnavailableError extends Error {}
 
 /**
- * `newClient` for stored credentials. Credentials the database rejects fail as they are;
- * any other failure says nothing about them.
+ * Rethrows a failure to use stored credentials. Credentials the database rejects fail as they
+ * are; any other failure says nothing about them.
  */
-async function reconnect(...args: Parameters<typeof newClient>): ReturnType<typeof newClient> {
-  try {
-    return await newClient(...args);
-  } catch (error) {
-    if (error instanceof RoleUnknownError || classifyLoginError(error) !== "connection_failed") throw error;
-    throw new DatabaseUnavailableError((error as Error).message);
-  }
+function rethrowConnectionError(error: unknown): never {
+  if (error instanceof RoleUnknownError || classifyLoginError(error) !== "connection_failed") throw error;
+  throw new DatabaseUnavailableError((error as Error).message);
 }
+
+/** `newClient` for stored credentials. */
+const reconnect = (...args: Parameters<typeof newClient>) => newClient(...args).catch(rethrowConnectionError);
 
 export function generateTimeUUID() {
   const timestamp = Date.now(); // Get current time in milliseconds
@@ -536,7 +535,7 @@ async function getConnectionClient(
       connInfo: {
         id: connId,
         username: tokenData.username,
-        role: await confirmRole(connection, tokenData.role as Role),
+        role: await confirmRole(connection, tokenData.role as Role).catch(rethrowConnectionError),
         host: tokenData.host,
         port: tokenData.port,
         tls: tokenData.tls ?? false,
@@ -545,7 +544,7 @@ async function getConnectionClient(
       },
     };
   } catch (metaErr) {
-    if (metaErr instanceof RoleUnknownError) throw metaErr;
+    if (metaErr instanceof RoleUnknownError || metaErr instanceof DatabaseUnavailableError) throw metaErr;
     // eslint-disable-next-line no-console
     console.warn("Failed to fetch connection metadata:", metaErr);
     return null;

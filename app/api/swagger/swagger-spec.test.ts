@@ -128,5 +128,6 @@ describe("Model list OpenAPI documentation", () => {
 describe("Unavailable database OpenAPI documentation", () => {
   it("documents that 503 keeps the session", () => {
     assert.match(swaggerSpec.info.description, /503.*session or token stays valid/s);
+    assert.match(swaggerSpec.info.description, /Server-Sent Events.*`error` event/s);
   });
 });

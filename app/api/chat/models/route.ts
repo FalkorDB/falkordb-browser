@@ -69,6 +69,8 @@ export const OPTIONS = corsPreflight;
 
 /** getClient's refusal in this route's `{ error }` shape, with its own status: 503 is not 401. */
 async function refused(response: NextResponse, request: NextRequest) {
+    // An abandoned request is answered without a body.
+    if (!response.body) return response;
     const { message } = await response.json() as { message?: string };
     return NextResponse.json(
         { error: message ?? "Unauthorized" },
