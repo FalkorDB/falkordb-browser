@@ -117,6 +117,7 @@ The following table lists the configurable parameters of the FalkorDB Browser ch
 | `image.tag` | Image tag | `""` (uses chart appVersion) |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |
 | `global.imageRegistry` | Global image registry override (takes precedence over `image.registry`) | `""` |
+| `namespaceOverride` | Namespace of the chart's resources. Empty uses the release namespace. Useful when the chart is a subchart of a release that lives in another namespace; the namespace must already exist, and any `existingSecret` is looked up there. | `""` |
 | `encryption.key` | 64-character hex key for server-side encryption. Generated and reused from the release Secret when empty. | `""` |
 | `encryption.existingSecret.name` | Existing Secret name for `ENCRYPTION_KEY`. Mutually exclusive with `encryption.key`. | `""` |
 | `encryption.existingSecret.key` | Key in `encryption.existingSecret.name` that contains the encryption key. | `ENCRYPTION_KEY` |

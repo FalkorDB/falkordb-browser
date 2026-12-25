@@ -23,6 +23,15 @@ If release name contains chart name it will be used as a full name.
 {{- end }}
 
 {{/*
+Namespace of the chart's resources. Defaults to the release namespace, and can
+be overridden with namespaceOverride (for example when the chart is a subchart
+of a release that lives in another namespace).
+*/}}
+{{- define "falkordb-browser.namespace" -}}
+{{- default .Release.Namespace .Values.namespaceOverride | toString | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
 Create chart name and version as used by the chart label.
 */}}
 {{- define "falkordb-browser.chart" -}}
@@ -97,7 +106,7 @@ Secret value or generates a new key for first install.
 {{- $providedKey -}}
 {{- else -}}
 {{- $secretName := include "falkordb-browser.fullname" . -}}
-{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace $secretName -}}
+{{- $existingSecret := lookup "v1" "Secret" (include "falkordb-browser.namespace" .) $secretName -}}
 {{- $existingKey := "" -}}
 {{- if and $existingSecret (hasKey $existingSecret.data "ENCRYPTION_KEY") -}}
 {{- $existingKey = index $existingSecret.data "ENCRYPTION_KEY" | b64dec -}}
@@ -141,7 +150,7 @@ allowed to keep it across an upgrade.
 {{- $provided -}}
 {{- else -}}
 {{- $secretName := include "falkordb-browser.fullname" . -}}
-{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace $secretName -}}
+{{- $existingSecret := lookup "v1" "Secret" (include "falkordb-browser.namespace" .) $secretName -}}
 {{- $existing := "" -}}
 {{- if and $existingSecret (hasKey ($existingSecret.data | default dict) "NEXTAUTH_SECRET") -}}
 {{- $existing = index $existingSecret.data "NEXTAUTH_SECRET" | b64dec -}}
@@ -178,7 +187,7 @@ placeholder check as env.nextauthSecret. Rendering without cluster access
 {{- fail "nextauth.existingSecret.name must reference a Secret not managed by this chart" -}}
 {{- end -}}
 {{- if $existingSecretName -}}
-{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace $existingSecretName -}}
+{{- $existingSecret := lookup "v1" "Secret" (include "falkordb-browser.namespace" .) $existingSecretName -}}
 {{- if $existingSecret -}}
 {{- $existingSecretData := $existingSecret.data | default dict -}}
 {{- if not (hasKey $existingSecretData $rawExistingSecretKey) -}}
@@ -212,7 +221,7 @@ Validate existing Secret based ENCRYPTION_KEY configuration.
 {{- end -}}
 {{- if $existingSecretName -}}
 {{- $existingSecretKey := $rawExistingSecretKey | default "ENCRYPTION_KEY" -}}
-{{- $existingSecret := lookup "v1" "Secret" .Release.Namespace $existingSecretName -}}
+{{- $existingSecret := lookup "v1" "Secret" (include "falkordb-browser.namespace" .) $existingSecretName -}}
 {{- if $existingSecret -}}
 {{- $existingSecretData := $existingSecret.data | default dict -}}
 {{- if not (hasKey $existingSecretData $existingSecretKey) -}}

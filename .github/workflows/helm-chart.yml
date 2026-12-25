@@ -104,6 +104,33 @@ jobs:
           echo "Testing with serviceAccount.create=false..."
           helm template test helm/falkordb-browser --set serviceAccount.create=false > /dev/null
 
+          echo "Testing default namespace is the release namespace..."
+          helm template test helm/falkordb-browser --namespace release-ns \
+            --show-only templates/deployment.yaml | grep -q '^  namespace: "release-ns"$'
+
+          echo "Testing namespaceOverride..."
+          OVERRIDDEN=$(helm template test helm/falkordb-browser --namespace release-ns \
+            --set namespaceOverride=other-ns \
+            --set ingress.enabled=true \
+            --set persistence.enabled=true \
+            --set autoscaling.enabled=true)
+          if echo "$OVERRIDDEN" | grep -q 'release-ns'; then
+            echo "namespaceOverride must replace the release namespace everywhere"
+            exit 1
+          fi
+          RESOURCES=$(echo "$OVERRIDDEN" | grep -c '^kind: ')
+          NAMESPACED=$(echo "$OVERRIDDEN" | grep -c '^  namespace: "other-ns"$')
+          if [ "$RESOURCES" != "$NAMESPACED" ]; then
+            echo "Every resource must be created in namespaceOverride ($NAMESPACED of $RESOURCES)"
+            exit 1
+          fi
+
+          echo "Testing a numeric-like namespace renders as a string..."
+          helm template test helm/falkordb-browser --namespace 123 \
+            --show-only templates/deployment.yaml | grep -q '^  namespace: "123"$'
+          helm template test helm/falkordb-browser --set namespaceOverride=123 \
+            --show-only templates/deployment.yaml | grep -q '^  namespace: "123"$'
+
           echo "Testing default image registry..."
           helm template test helm/falkordb-browser --show-only templates/deployment.yaml | grep -q 'image: "docker.io/falkordb/falkordb-browser:v'
 
