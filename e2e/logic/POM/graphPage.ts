@@ -618,28 +618,59 @@ export default class GraphPage extends BasePage {
     });
   }
 
+  /** Where node `id` is once the pointer hits the renderer's inner canvas there and resolves to that node's
+   *  tooltip. The projected position can settle before the hit-test canvas catches up, so a click made from a
+   *  position snapshot alone can miss the node. */
+  protected async hittableNodePosition(id: number, action: string): Promise<{ screenX: number; screenY: number }> {
+    const caption = await this.page.evaluate((nodeId) => {
+      const canvas = document.querySelector("falkordb-canvas");
+      const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
+      const label = canvas?.getGraph()?.nodeLabel();
+      if (!node || typeof label !== "function") {
+        throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
+      }
+      return String(label(node));
+    }, id);
+
+    const seen: { position?: { screenX: number; screenY: number } } = {};
+    await expect.poll(async () => {
+      const current = (await this.snapshotNodesScreenPositions())
+        .find((node) => node.id === id && node.isVisible);
+      seen.position = current;
+      if (!current) return null;
+      const receivesPointer = await this.canvasElement.evaluate((canvas, { screenX, screenY }) => {
+        const root = canvas.getRootNode();
+        if (!(root instanceof ShadowRoot)) {
+          throw new Error("Expected the 2D graph canvas to be inside a shadow root");
+        }
+        return document.elementFromPoint(screenX, screenY) === root.host
+          && root.elementFromPoint(screenX, screenY) === canvas;
+      }, current);
+      if (!receivesPointer) return null;
+
+      await this.page.mouse.move(current.screenX, current.screenY);
+      return (await this.nodeCanvasToolTip.filter({ visible: true }).allTextContents())[0] ?? "";
+    }, { message: `the pointer must hit the inner canvas and resolve to node ${id} before ${action}` }).toBe(caption);
+
+    if (!seen.position) throw new Error(`Node ${id} is no longer visible`);
+    return seen.position;
+  }
+
   /**
-   * Moves the pointer to a canvas position. The canvas looks up what is under
-   * the pointer in a hidden copy that it redraws at most every 800 ms, so just
-   * after a layout or zoom a press on a node can hit nothing. For a position on
-   * a node, follow the node until its tooltip shows that the canvas found it.
+   * Moves the pointer to a canvas position. For a position on a node, waits until the canvas finds
+   * the closest one there, and returns where that node is now.
    */
   protected async pointAt(x: number, y: number): Promise<{ x: number; y: number }> {
-    const target = (await this.snapshotNodesScreenPositions())
-      .find((node) => Math.hypot(node.screenX - x, node.screenY - y) < 10);
-    if (!target) {
+    const [closest] = (await this.snapshotNodesScreenPositions())
+      .map(({ id, screenX, screenY }) => ({ id, distance: Math.hypot(screenX - x, screenY - y) }))
+      .filter(({ distance }) => distance < 10)
+      .sort((first, second) => first.distance - second.distance);
+    if (!closest) {
       await this.page.mouse.move(x, y);
       return { x, y };
     }
-    let position = { x, y };
-    await expect.poll(async () => {
-      const node = (await this.snapshotNodesScreenPositions()).find(({ id }) => id === target.id);
-      if (!node) return false;
-      position = { x: node.screenX, y: node.screenY };
-      await this.page.mouse.move(position.x, position.y);
-      return this.nodeCanvasToolTip.isVisible();
-    }, { message: `the canvas must find node ${target.id} under the pointer` }).toBe(true);
-    return position;
+    const { screenX, screenY } = await this.hittableNodePosition(closest.id, "the pointer acts on it");
+    return { x: screenX, y: screenY };
   }
 
   /** Selects a canvas element. The app defers selection until the
