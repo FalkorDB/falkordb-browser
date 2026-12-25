@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { registerHooks } from "node:module";
+import { unstable_doesMiddlewareMatch as runsFor } from "next/experimental/testing/server.js";
 import { NextRequest } from "next/server.js";
 import nextConfig from "../next.config.js";
 import { DEFAULT_BODY_LIMIT, QUERY_BODY_LIMIT } from "../lib/requestBodyLimit.ts";
@@ -38,6 +39,9 @@ const hooks = registerHooks({
             if (specifier === "@/lib/rateLimitKey") {
                 return { url: RATE_LIMIT_KEY_URL, shortCircuit: true };
             }
+            if (specifier === "@/lib/rateLimiter") {
+                return nextResolve(new URL("../lib/rateLimiter.ts", import.meta.url).href, context);
+            }
             if (specifier === "@/lib/tokenStorageGraph") {
                 return nextResolve(new URL("../lib/tokenStorageGraph.ts", import.meta.url).href, context);
             }
@@ -56,8 +60,9 @@ const hooks = registerHooks({
 });
 
 let proxy: typeof import("../proxy.ts")["proxy"];
+let config: typeof import("../proxy.ts")["config"];
 try {
-    proxy = (await import("../proxy.ts")).proxy;
+    ({ proxy, config } = await import("../proxy.ts"));
 } finally {
     console.warn = originalWarn;
 }
@@ -278,4 +283,15 @@ test("proxy refuses an API body over its route's limit, with or without Content-
 test("Next.js keeps enough of a body for the proxy to see that it is too large", () => {
     const size = /^(\d+)mb$/.exec(String(nextConfig.experimental?.proxyClientMaxBodySize));
     assert.ok(size && Number(size[1]) * 1024 * 1024 > QUERY_BODY_LIMIT);
+});
+
+test("the proxy runs for every route but the CSV upload, whose body it would cut", () => {
+    for (const url of ["/api/csv-temp", "/api/csv-temp/"]) {
+        assert.equal(runsFor({ config, url }), false, url);
+    }
+    for (const url of ["/", "/graph", "/api/graph/social", "/api/upload", "/api/csv-temp/direct", "/api/csv-temp/cleanup", "/api/csv-temporary", "/api/csv-temp/a/csv-temp"]) {
+        assert.equal(runsFor({ config, url }), true, url);
+    }
+    // Prefetches skip the page rule, but not the API one.
+    assert.equal(runsFor({ config, url: "/api/graph", headers: { purpose: "prefetch" } }), true);
 });
