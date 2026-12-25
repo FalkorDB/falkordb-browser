@@ -1,11 +1,14 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 import nodeFs, { readFileSync, promises as fs } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
-import { getUploadFilePath, getUploadsDirectory, MAX_FILE_SIZE } from "./file-validation.ts";
+import { deleteLeftoverUploads, expireUpload, getUploadFilePath, getUploadsDirectory, MAX_FILE_SIZE } from "./file-validation.ts";
 
 const routeUrl = new URL("./route.ts", import.meta.url).href;
 const rootUrl = new URL("../../../", import.meta.url);
@@ -19,7 +22,7 @@ globalThis.__uploadTestSession = async (request) => {
     if (request.headers.get("x-test-denied") === "yes") {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    return { user: { id: "upload-route-test", role: request.headers.get("x-test-role") ?? "Read-Write" } };
+    return { user: { id: randomUUID(), username: "upload-route-test", host: "db.example", port: 6379, role: request.headers.get("x-test-role") ?? "Read-Write" } };
 };
 
 registerHooks({
@@ -28,6 +31,7 @@ registerHooks({
             if (specifier === "../auth/[...nextauth]/options") return { url: sessionModule, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "../utils" || specifier === "./file-validation") return nextResolve(`${specifier}.ts`, context);
+            if (specifier === "../../lib/storageQuota") return nextResolve(`${specifier}.ts`, context);
             if (specifier.startsWith("@/")) return nextResolve(new URL(`${specifier.slice(2)}.ts`, rootUrl).href, context);
         }
         return nextResolve(specifier, context);
@@ -45,7 +49,8 @@ registerHooks({
 });
 
 const { POST } = await import("./route.ts");
-const userId = "upload-route-test";
+// Every request comes from a new login, and all of them from one database user.
+const userId = "upload-route-test@db.example:6379";
 const uploadDir = getUploadsDirectory(userId);
 
 after(async () => {
@@ -287,4 +292,75 @@ test("multipart uploads reject additional files and text fields", async () => {
         await new Promise((resolve) => { setImmediate(resolve); });
     }
     assert.deepEqual(new Set(await fs.readdir(uploadDir)), before);
+});
+
+test("a user's unused uploads may fill 100 MB, and the next one is refused without leaving a file", { timeout: 15_000 }, async () => {
+    await fs.mkdir(uploadDir, { recursive: true });
+    const filler = `${uploadDir}/filler`;
+    await fs.writeFile(filler, "");
+    await fs.truncate(filler, 100 * 1024 * 1024);
+    const before = await fs.readdir(uploadDir);
+
+    const refused = await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"));
+    assert.equal(refused.status, 413);
+    assert.match((await refused.json()).error, /up to 100 MB/);
+    assert.deepEqual(await fs.readdir(uploadDir), before);
+
+    // A refused file larger than the stream buffers must not leave the request hanging.
+    const large = await POST(requestWithFile("large.cypher", "text/plain", "a".repeat(MAX_FILE_SIZE)));
+    assert.equal(large.status, 413);
+    assert.match((await large.json()).error, /up to 100 MB/);
+
+    await fs.rm(filler);
+    assert.equal((await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"))).status, 200);
+});
+
+test("an upload that no import used is deleted after an hour", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const unlinked: unknown[] = [];
+    const errors = t.mock.method(console, "error", () => {});
+    t.mock.method(fs, "unlink", async (file: string) => {
+        unlinked.push(file);
+        if (file === "denied") throw Object.assign(new Error("denied"), { code: "EACCES" });
+        throw Object.assign(new Error("already imported"), { code: "ENOENT" });
+    });
+
+    const response = await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"));
+    const stored = getUploadFilePath((await response.json() as { id: string }).id, userId);
+    t.mock.timers.tick(3_599_999);
+    assert.deepEqual(unlinked, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(unlinked, [stored]);
+
+    expireUpload("denied");
+    t.mock.timers.tick(3_600_000);
+    await Promise.resolve();
+    assert.equal(errors.mock.callCount(), 1);
+});
+
+test("a failure to measure the storage is an error and does not hang", { timeout: 15_000 }, async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.mock.method(fs, "readdir", async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
+    const response = await POST(requestWithFile("large.cypher", "text/plain", "a".repeat(MAX_FILE_SIZE)));
+    assert.equal(response.status, 500);
+});
+
+test("expired uploads of an earlier process are deleted, and nothing else", async (t) => {
+    const earlier = await fs.mkdtemp(path.join(os.tmpdir(), "falkordb-uploads-"));
+    t.after(() => fs.rm(earlier, { recursive: true }));
+    await fs.mkdir(path.join(earlier, "user"));
+    const file = async (name: string, ageSeconds: number) => {
+        const target = path.join(earlier, "user", name);
+        await fs.writeFile(target, "RETURN 1");
+        const time = Date.now() / 1000 - ageSeconds;
+        await fs.utimes(target, time, time);
+        return name;
+    };
+    await file(`${randomUUID()}.cypher`, 3700);
+    await file(`${randomUUID()}.cypher.tmp`, 3700);
+    const kept = [await file(`${randomUUID()}.cypher`, 3500), await file("notes.txt", 3700)];
+
+    await deleteLeftoverUploads();
+
+    assert.deepEqual((await fs.readdir(path.join(earlier, "user"))).sort(), kept.sort());
 });

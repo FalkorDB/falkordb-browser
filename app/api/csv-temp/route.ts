@@ -6,6 +6,7 @@ import { generateCsvKey, hashOwner } from "@/app/lib/csv-key";
 import { CSV_UPLOAD_ENABLED } from "@/lib/graphUpload";
 import { generalRateLimit } from "@/lib/rateLimiter";
 import { streamCsvUpload } from "./stream-csv";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 // The proxy does not run for this route (see its matcher), so apply its rate limit here.
 export const OPTIONS = (request: NextRequest) => generalRateLimit(request) ?? corsPreflight(request);
@@ -45,7 +46,7 @@ export async function POST(request: NextRequest) {
         );
     }
 
-    const owner = hashOwner(session.user.id);
+    const owner = hashOwner(uploadUserId(session.user));
     const key = generateCsvKey();
 
     // In cloud modes, CSV bytes must go directly from browser -> storage via

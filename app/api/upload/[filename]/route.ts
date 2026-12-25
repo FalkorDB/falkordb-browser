@@ -3,6 +3,7 @@ import fs from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { getCorsHeaders, corsPreflight } from "../../utils";
 import { getStoredUpload, MAX_FILE_SIZE } from "../file-validation";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 function hasErrorCode(error: unknown, code: string) {
   return error instanceof Error && "code" in error && error.code === code;
@@ -23,7 +24,7 @@ export async function GET(
     }
 
     const { filename } = await params;
-    const upload = getStoredUpload(filename, session.user.id);
+    const upload = getStoredUpload(filename, uploadUserId(session.user));
 
     if (!upload?.filePath) {
       return NextResponse.json({ message: "File not found." }, { status: 404, headers: corsHeaders });

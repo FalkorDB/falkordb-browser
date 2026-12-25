@@ -284,6 +284,35 @@ only by the database. A successfully inspected empty/binary header still rejects
 the import; database fetch/query failures remain explicit import errors.
 File-URI imports remain validated during upload.
 
+### Storage limits
+
+Uploaded files wait on the server until they are imported. How much they may use is limited:
+
+| Files | Limit | Default | Setting |
+| --- | --- | --- | --- |
+| CSV files | One file | 100 MB | `CSV_MAX_FILE_SIZE_MB` |
+| CSV files, local storage | All files of one user | 1 GB | `CSV_MAX_USER_MB` |
+| CSV files, local storage | All files of all users | 10 GB | `CSV_MAX_TOTAL_MB` |
+| CSV files | Age of a file that was not imported | 30 minutes | `CSV_TEMP_TTL_SECONDS` |
+| Cypher files | One file | 5 MB | not configurable |
+| Cypher files | All files of one user | 100 MB | `UPLOAD_MAX_USER_MB` |
+| Cypher files | All files of all users | 1 GB | `UPLOAD_MAX_TOTAL_MB` |
+| Cypher files | Age of a file that was not imported | 1 hour | `UPLOAD_TEMP_TTL_SECONDS` |
+
+- A user is a database username on one database host and port, however often they sign in.
+- An upload over a user's limit is refused with `413`, and one over the total limit with `507`.
+  An imported file no longer counts, nor does one that was deleted because of its age.
+- The per-user CSV limit is never lower than `CSV_MAX_FILE_SIZE_MB`, and the total is never lower
+  than the per-user limit.
+- With local storage, each CSV upload first deletes the CSV files that are too old. Set
+  `CSV_TEMP_TTL_SECONDS` above the time your longest import takes.
+- With S3 or Vercel Blob, the browser uploads straight to the store, so the per-user and total
+  limits do not apply, and old files are deleted only by the scheduled cleanup
+  (`/api/csv-temp/cleanup`) or a lifecycle rule of the bucket.
+- With several replicas, the Cypher file limits apply to each replica on its own. Replicas that
+  share a CSV directory count each other's finished files, but uploads that run at the same
+  moment on different replicas can exceed a limit by the size of those files.
+
 ### Use MinIO for CSV temp uploads (S3-compatible)
 
 The CSV upload flow supports any S3-compatible backend, including MinIO. This

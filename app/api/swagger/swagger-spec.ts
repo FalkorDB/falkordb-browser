@@ -739,7 +739,7 @@ const swaggerSpec = {
           "401": { description: "Authentication failed" },
           "403": { description: "Read-only access or dump restore disabled" },
           "413": {
-            description: "File exceeds the upload size limit",
+            description: "The file exceeds the upload size limit, or the user's files that were not imported yet exceed their storage limit",
             content: {
               "application/json": {
                 schema: {
@@ -751,6 +751,7 @@ const swaggerSpec = {
             },
           },
           "500": { description: "Failed to store or validate the upload" },
+          "507": { description: "The server's storage for uploaded files is full" },
         },
       },
     },

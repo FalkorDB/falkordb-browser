@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
+import { StorageQuotaError } from "../../lib/storageQuota.ts";
 import { streamCsvUpload, type CsvUploadResult } from "./stream-csv.ts";
 
 type StreamCsvRequest = Parameters<typeof streamCsvUpload>[0];
@@ -186,6 +187,13 @@ test("streamCsvUpload settles when the store rejects immediately (no deadlock)",
     );
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.status, 500);
+});
+
+test("streamCsvUpload passes on a storage quota's status and message", async () => {
+    const result = await run([{ field: "file", filename: "data.csv", content: "a,b\n1,2\n" }], async () => {
+        throw new StorageQuotaError(507, "Storage is full.");
+    });
+    assert.deepEqual(result, { ok: false, status: 507, error: "Storage is full." });
 });
 
 test("streamCsvUpload rejects a second large file part without hanging", async () => {

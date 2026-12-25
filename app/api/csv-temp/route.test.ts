@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import { hashOwner, isValidCsvKey } from "../../lib/csv-key.ts";
 import replaceEnv from "../test-env.ts";
 
-type Session = NextResponse | { user: { id: string; role: string } };
+type Session = NextResponse | { user: { username: string; host: string; port: number; role: string } };
 type CsvUploadFixture = {
     session: Session;
     mode: string;
@@ -36,6 +36,7 @@ const csvKeyUrl = new URL("../../lib/csv-key.ts", import.meta.url).href;
 const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../lib/storageQuota.ts", import.meta.url).href, context);
             if (specifier === "../auth/[...nextauth]/options") {
                 return { url: authModule, shortCircuit: true };
             }
@@ -93,7 +94,7 @@ function configure(t: TestContext): CsvUploadFixture {
         CSV_TEMP_SIGNING_SECRET: "csv-temp-upload-route-test-secret",
     });
     const fixture: CsvUploadFixture = {
-        session: { user: { id: "user-456", role: "Admin" } },
+        session: { user: { username: "user-456", host: "db.example", port: 6379, role: "Admin" } },
         mode: "local",
         sessionCalls: 0,
         storeCalls: [],
@@ -146,7 +147,7 @@ test("POST streams a BOM-prefixed CSV into owner-scoped storage and returns its 
     const result = await response.json() as { key: string };
     assert.equal(isValidCsvKey(result.key), true);
     assert.deepEqual(fixture.storeCalls, [{
-        owner: hashOwner("user-456"),
+        owner: hashOwner("user-456@db.example:6379"),
         key: result.key,
         csv: "name\nAda\n",
     }]);
@@ -167,7 +168,7 @@ test("POST passes authentication failures through unchanged", async (t) => {
 
 test("POST rejects read-only uploads before storage access", async (t) => {
     const fixture = configure(t);
-    fixture.session = { user: { id: "user-456", role: "Read-Only" } };
+    fixture.session = { user: { username: "user-456", host: "db.example", port: 6379, role: "Read-Only" } };
 
     const response = await POST(multipartRequest());
 
@@ -201,7 +202,7 @@ test("POST cleans up the generated key when the multipart body has no file", asy
     const result = await response.json() as { message: string };
     assert.deepEqual(result, { message: "No file provided." });
     assert.equal(fixture.deleteCalls.length, 1);
-    assert.equal(fixture.deleteCalls[0].owner, hashOwner("user-456"));
+    assert.equal(fixture.deleteCalls[0].owner, hashOwner("user-456@db.example:6379"));
     assert.equal(isValidCsvKey(fixture.deleteCalls[0].key), true);
     assert.deepEqual(fixture.storeCalls, []);
 });
