@@ -12,5 +12,11 @@ applyTo: "e2e/**/*.ts"
   skips with a stated reason, e.g. missing API key, are fine), and a test that fails or passes only on retry is
   fixed at the root (`--repeat-each=10` to reproduce), never by raising retries/timeouts.
 - Wait on conditions (`expect(...).toBeVisible()`, responses), never fixed sleeps.
+- Common causes of flaky tests here:
+  - Reading a value once (`expect(page.url())`, `textContent()`) instead of polling (`toHaveURL`, `expect.poll`).
+  - Acting on the canvas too early: use `waitForCanvasAnimationToEnd` and the click/drag helpers of `GraphPage`, which
+    wait for the final fit and for the canvas to find the node.
+  - Parallel tests share one database: their graphs show up in your lists, and deleting one can raise an error toast
+    that replaces the toast you expect or takes the Escape meant for a menu.
 - Contexts made through `BrowserWrapper` inherit the active project's viewport/touch/storageState.
 - Coerce Cypher count values with `Number()` before exact comparisons.
