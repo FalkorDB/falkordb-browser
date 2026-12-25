@@ -67,28 +67,51 @@ class LocalEndpointRedirectError extends Error {
 
 export const OPTIONS = corsPreflight;
 
+const CATALOG_PROVIDERS = ["openai", "ollama", "gemini", "anthropic", "groq", "cohere", "deepseek", "xai"];
+
+/**
+ * The models text-to-cypher knows for `provider`. A client uses its own key only for the provider
+ * of its model, and the server's environment variables (OPENAI_API_KEY, …) for any other, so list
+ * each provider with a client of its own: a visitor must not spend the server's keys.
+ */
+const listCatalogModels = (falkordbConnection: string, provider: string) =>
+    new TextToCypher({ falkordbConnection, model: `${provider.toLowerCase()}::catalog`, apiKey: "" })
+        .listModelsByProvider(provider);
+
+const listAllCatalogModels = async (falkordbConnection: string) => {
+    const lists = await Promise.all(CATALOG_PROVIDERS.map(async (provider) => {
+        // A provider without a built-in list, such as Ollama, fails when it cannot be reached.
+        const models = await listCatalogModels(falkordbConnection, provider).catch(() => []);
+        return provider === "openai" ? models : models.map((model) => `${provider}::${model}`);
+    }));
+    return lists.flat();
+};
+
+/** getClient's refusal in this route's `{ error }` shape, with its own status: 503 is not 401. */
+async function refused(response: NextResponse, request: NextRequest) {
+    // An abandoned request is answered without a body.
+    if (!response.body) return response;
+    const { message } = await response.json() as { message?: string };
+    return NextResponse.json(
+        { error: message ?? "Unauthorized" },
+        { status: response.status, headers: getCorsHeaders(request) }
+    );
+}
+
 export async function GET(request: NextRequest) {
     try {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const { searchParams } = new URL(request.url);
         const provider = searchParams.get("provider");
-        const textToCypher = new TextToCypher({
-            falkordbConnection: buildFalkorDBConnection(session.user),
-            model: "",
-            apiKey: "",
-        });
-
+        const falkordbConnection = buildFalkorDBConnection(session.user);
         const models = provider
-            ? await textToCypher.listModelsByProvider(provider)
-            : await textToCypher.listModels();
+            ? await listCatalogModels(falkordbConnection, provider)
+            : await listAllCatalogModels(falkordbConnection);
 
         return NextResponse.json({ models }, { status: 200, headers: getCorsHeaders(request) });
     } catch (error) {
@@ -274,10 +297,7 @@ export async function POST(request: NextRequest) {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const body = await request.json() as {

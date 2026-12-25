@@ -143,6 +143,11 @@ The following table lists the configurable parameters of the FalkorDB Browser ch
 | `env.allowedOrigins` | `ALLOWED_ORIGINS`: comma-separated extra browser origins (e.g. a separate frontend) allowed to call the API with the session cookie. The `env.nextauthUrl` origin (unless `auto`) is always allowed; while this is empty, the request's own origin is allowed too. Empty is not emitted. | `""` |
 | `env.trustProxyHeaders` | `TRUST_PROXY_HEADERS`: set `"true"` only when the ingress/proxy overwrites `X-Forwarded-Host` and `X-Forwarded-Proto`; used to derive the request origin when `env.nextauthUrl` is `auto`. Empty is not emitted. | `""` |
 | `env.allowedHosts` | `FALKORDB_ALLOWED_HOSTS`: comma-separated allowlist of database destinations (`host` or `host:port`) the server may connect to. The unauthenticated credentials/token route takes the host from the request, so on an exposed deployment set this to the databases users should reach; every other destination is refused and looks unreachable. A malformed value (bad port, no hosts) refuses every connection and is logged. Empty is not emitted (unrestricted). Include `connection.host` when `connection.enabled`. | `""` |
+| `env.csvMaxUserMb` | `CSV_MAX_USER_MB`: local storage: MB that all waiting CSV files of one user may use. Empty is not emitted (default 1024). | `""` |
+| `env.csvMaxTotalMb` | `CSV_MAX_TOTAL_MB`: local storage: MB that all waiting CSV files of all users may use. Empty is not emitted (default 10240). | `""` |
+| `env.uploadMaxUserMb` | `UPLOAD_MAX_USER_MB`: MB that all waiting Cypher files of one user may use. Empty is not emitted (default 100). | `""` |
+| `env.uploadMaxTotalMb` | `UPLOAD_MAX_TOTAL_MB`: MB that all waiting Cypher files of all users may use. Empty is not emitted (default 1024). | `""` |
+| `env.uploadTempTtlSeconds` | `UPLOAD_TEMP_TTL_SECONDS`: seconds until a Cypher file that is not imported is deleted. Empty is not emitted (default 3600). | `""` |
 | `persistence.enabled` | Enable persistence for API tokens | `false` |
 | `persistence.size` | Size of persistent volume | `1Gi` |
 | `persistence.accessMode` | Access mode for persistent volume | `ReadWriteOnce` |

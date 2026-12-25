@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
     getCsvMaxUploadBytes,
+    getCsvStorageLimits,
     getCsvTempCleanupCutoffMs,
     getCsvTempCleanupSecrets,
     getCsvTempTtlSeconds,
@@ -10,6 +11,8 @@ import {
 const ENV_KEYS = [
     "CSV_TEMP_TTL_SECONDS",
     "CSV_MAX_FILE_SIZE_MB",
+    "CSV_MAX_USER_MB",
+    "CSV_MAX_TOTAL_MB",
     "CSV_TEMP_CLEANUP_SECRET",
     "CRON_SECRET",
 ] as const;
@@ -68,4 +71,18 @@ describe("CSV temporary storage configuration", () => {
         process.env.CSV_TEMP_CLEANUP_SECRET = "  ";
         assert.deepEqual(getCsvTempCleanupSecrets(), ["secondary"]);
     });
+});
+
+describe("CSV storage limits", () => {
+    const keys = ["CSV_MAX_FILE_SIZE_MB", "CSV_MAX_USER_MB", "CSV_MAX_TOTAL_MB"];
+    const limits = (...values: string[]) => {
+        keys.forEach((key, index) => { process.env[key] = values[index] ?? ""; });
+        const { userBytes, totalBytes } = getCsvStorageLimits();
+        return [userBytes / 1024 ** 2, totalBytes / 1024 ** 2];
+    };
+    afterEach(() => { for (const key of keys) delete process.env[key]; });
+
+    it("defaults to 1 GB for a user and 10 GB in total", () => assert.deepEqual(limits(), [1024, 10240]));
+    it("can be changed", () => assert.deepEqual(limits("", "200", "300"), [200, 300]));
+    it("always leaves room for one file of the maximum size", () => assert.deepEqual(limits("20000", "200", "300"), [20000, 20000]));
 });

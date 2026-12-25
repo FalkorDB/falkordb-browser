@@ -8,10 +8,11 @@ import { NextRequest, NextResponse } from "next/server.js";
 
 const routeUrl = import.meta.resolve("./route.ts");
 const authModule = "data:text/javascript,export async function getClient(request) { return globalThis.__modelRouteSession(request); }";
-const catalogModule = "data:text/javascript,export class TextToCypher { async listModels() { return ['all-model']; } async listModelsByProvider(provider) { return [provider + '-model']; } }";
+const catalogModule = "data:text/javascript,export class TextToCypher { constructor(options) { this.options = options; } async listModelsByProvider(provider) { return globalThis.__modelRouteCatalog(this.options, provider); } }";
 
 declare global {
     var __modelRouteSession: ((request: Request) => Promise<unknown>) | undefined;
+    var __modelRouteCatalog: ((options: { model: string; apiKey: string }, provider: string) => string[]) | undefined;
 }
 
 registerHooks({
@@ -43,12 +44,24 @@ const session = () => { globalThis.__modelRouteSession = async () => ({ user: { 
 const post = (body: object, signal?: AbortSignal) => new NextRequest("http://localhost/api/chat/models", {
     method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, signal,
 });
-after(() => { delete globalThis.__modelRouteSession; });
+after(() => {
+    delete globalThis.__modelRouteSession;
+    delete globalThis.__modelRouteCatalog;
+});
 
 test("lists the catalog, optionally filtered by provider", async () => {
     session();
-    assert.deepEqual(await (await GET(new NextRequest("http://localhost/api/chat/models"))).json(), { models: ["all-model"] });
-    assert.deepEqual(await (await GET(new NextRequest("http://localhost/api/chat/models?provider=groq"))).json(), { models: ["groq-model"] });
+    globalThis.__modelRouteCatalog = ({ model, apiKey }, provider) => {
+        // Otherwise the library would use the server's own key for the provider.
+        assert.deepEqual({ model, apiKey }, { model: `${provider.toLowerCase()}::catalog`, apiKey: "" });
+        if (provider === "ollama") throw new Error("not running");
+        return [`${provider}-model`];
+    };
+    assert.deepEqual(await (await GET(new NextRequest("http://localhost/api/chat/models"))).json(), { models: [
+        "openai-model", "gemini::gemini-model", "anthropic::anthropic-model", "groq::groq-model",
+        "cohere::cohere-model", "deepseek::deepseek-model", "xai::xai-model",
+    ] });
+    assert.deepEqual(await (await GET(new NextRequest("http://localhost/api/chat/models?provider=Groq"))).json(), { models: ["Groq-model"] });
 });
 
 test("rejects unauthenticated catalog and live model requests", async () => {
@@ -198,4 +211,20 @@ test("reports local connection failures and cancelled requests", async (t) => {
     const unavailable = await POST(post({ source: "local" }));
     assert.equal(unavailable.status, 503);
     assert.match((await unavailable.json()).error, /Could not connect to Ollama at http:\/\/localhost:11434/);
+});
+
+test("passes on a temporary refusal as 503 instead of calling it unauthorized", async () => {
+    globalThis.__modelRouteSession = async () => NextResponse.json({ message: "Please try again." }, { status: 503 });
+    for (const response of [await GET(new NextRequest("http://localhost/api/chat/models")), await POST(post({ source: "local" }))]) {
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { error: "Please try again." });
+    }
+});
+
+test("passes on the empty answer to an abandoned request", async () => {
+    globalThis.__modelRouteSession = async () => new NextResponse(null, { status: 499 });
+    for (const response of [await GET(new NextRequest("http://localhost/api/chat/models")), await POST(post({ source: "local" }))]) {
+        assert.equal(response.status, 499);
+        assert.equal(await response.text(), "");
+    }
 });

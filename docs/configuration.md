@@ -1,6 +1,6 @@
 # Configuration and operations
 
-How to run FalkorDB Browser in production: public URLs, authentication, sessions, token storage, preconfigured connections and CSV import storage. Most environment variables are listed in [`.env.local.template`](../.env.local.template); a few, such as `API_TOKEN_FALKORDB_URL`, the `PAT_FALKORDB_*` variables and `NODE_EXTRA_CA_CERTS`, are documented only on this page. Kubernetes users set the same values through the [Helm chart](../helm/falkordb-browser/README.md).
+How to run FalkorDB Browser in production: public URLs, authentication, sessions, token storage, preconfigured connections, CSV import storage and limits. Most environment variables are listed in [`.env.local.template`](../.env.local.template); a few, such as `API_TOKEN_FALKORDB_URL`, the `PAT_FALKORDB_*` variables and `NODE_EXTRA_CA_CERTS`, are documented only on this page. Kubernetes users set the same values through the [Helm chart](../helm/falkordb-browser/README.md).
 
 FalkorDB Browser supports FalkorDB 4.x and 6.x, including Valkey-backed 6.x images and
 Redis-backed `-redis` images.
@@ -114,11 +114,14 @@ when it is made outside the browser. An upgrade needs a new login or a new token
 A downgrade does not revoke anything: if the user gets the permission back later, sessions
 and tokens from before the downgrade have their old role again. To end them for good,
 revoke the user's API tokens and have them sign out of every browser they are signed in
-to; signing in again does not end an older session. Sessions also end on their own at
-most 24 hours after sign-in.
+to; signing in again does not end an older session. Each saved connection
+expires 24 hours after it was added; the session itself is renewed while it is in use.
 
-If the database gives an unexpected answer to the permission check, the request is refused
-with 503 and the session is kept.
+If the database cannot be reached, is no longer in `FALKORDB_ALLOWED_HOSTS`, or gives an
+unexpected answer to the permission check, a request on an existing session or with an API
+token is refused with 503, and the session, its other connections and the token stay valid.
+Credentials that the database rejects still end the session. Signing in or adding a
+connection simply fails in all of these cases.
 
 Replacing a user's role also clears existing ACL selectors, so selectors cannot
 retain permissions outside the replacement role and key patterns.
@@ -281,6 +284,35 @@ only by the database. A successfully inspected empty/binary header still rejects
 the import; database fetch/query failures remain explicit import errors.
 File-URI imports remain validated during upload.
 
+### Storage limits
+
+Uploaded files wait on the server until they are imported. How much they may use is limited:
+
+| Files | Limit | Default | Setting |
+| --- | --- | --- | --- |
+| CSV files | One file | 100 MB | `CSV_MAX_FILE_SIZE_MB` |
+| CSV files, local storage | All files of one user | 1 GB | `CSV_MAX_USER_MB` |
+| CSV files, local storage | All files of all users | 10 GB | `CSV_MAX_TOTAL_MB` |
+| CSV files | Age of a file that was not imported | 30 minutes | `CSV_TEMP_TTL_SECONDS` |
+| Cypher files | One file | 5 MB | not configurable |
+| Cypher files | All files of one user | 100 MB | `UPLOAD_MAX_USER_MB` |
+| Cypher files | All files of all users | 1 GB | `UPLOAD_MAX_TOTAL_MB` |
+| Cypher files | Age of a file that was not imported | 1 hour | `UPLOAD_TEMP_TTL_SECONDS` |
+
+- A user is a database username on one database host and port, however often they sign in.
+- An upload over a user's limit is refused with `413`, and one over the total limit with `507`.
+  An imported file no longer counts, nor does one that was deleted because of its age.
+- The per-user CSV limit is never lower than `CSV_MAX_FILE_SIZE_MB`, and the total is never lower
+  than the per-user limit.
+- With local storage, each CSV upload first deletes the CSV files that are too old. Set
+  `CSV_TEMP_TTL_SECONDS` above the time your longest import takes.
+- With S3 or Vercel Blob, the browser uploads straight to the store, so the per-user and total
+  limits do not apply, and old files are deleted only by the scheduled cleanup
+  (`/api/csv-temp/cleanup`) or a lifecycle rule of the bucket.
+- With several replicas, the Cypher file limits apply to each replica on its own. Replicas that
+  share a CSV directory count each other's finished files, but uploads that run at the same
+  moment on different replicas can exceed a limit by the size of those files.
+
 ### Use MinIO for CSV temp uploads (S3-compatible)
 
 The CSV upload flow supports any S3-compatible backend, including MinIO. This
@@ -299,9 +331,10 @@ GET).
 >   `CSV_LOCAL_LOAD_URI_MODE=file` and a shared `IMPORT_FOLDER` (see [Browser-only Docker image](#browser-only-docker-image)); no
 >   HTTPS needed.
 
-1. Start MinIO and create the private CSV temp bucket:
+1. Choose a password, start MinIO and create the private CSV temp bucket:
 
   ```bash
+  echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 16)" >> .env   # not committed
   docker compose -f docker-compose.minio.yml up -d
   ```
 
@@ -312,7 +345,7 @@ GET).
   ```env
   CSV_STORAGE=s3
   S3_ACCESS_KEY_ID=minioadmin
-  S3_SECRET_ACCESS_KEY=minioadmin
+  S3_SECRET_ACCESS_KEY=<MINIO_ROOT_PASSWORD from .env>
   S3_REGION=us-east-1
   S3_BUCKET=falkordb-csv-temp
   S3_ENDPOINT=https://minio.example.com   # must be HTTPS-reachable by FalkorDB
@@ -327,7 +360,24 @@ Notes:
 - Keep the bucket private (default in the init container).
 - Signed URLs are generated automatically for LOAD CSV and must be HTTPS-reachable by FalkorDB.
 - For local non-TLS MinIO (`http://localhost:9000`), prefer `CSV_STORAGE=local` with `CSV_LOCAL_LOAD_URI_MODE=file`.
-- MinIO console is available at `http://localhost:9001` (user/password: `minioadmin`/`minioadmin`).
+- MinIO console is available at `http://localhost:9001` (user `minioadmin`, password from `.env`).
+- The stack is for testing uploads on one machine. All its ports are bound to `127.0.0.1`, so a database in a container cannot download from it, and FalkorDB 6.4 refuses private addresses in any case. To test `LOAD CSV`, use `CSV_STORAGE=local` or a public S3-compatible store.
+
+## Limits
+
+| Limit | Default | When exceeded | Setting |
+| --- | --- | --- | --- |
+| Size of a Cypher query request | 10 MB | `413` | not configurable |
+| Size of any other API request, such as a chat message, a property value or a UDF library | 1 MB | `413` | not configurable |
+| Size of a "Fix with AI" or "Optimize" request | 64 KB | `413` | not configurable |
+| API requests from one address to one group of routes, per minute | 200 | `429` | `RATE_LIMIT_MAX_REQUESTS` (`0` turns it off) |
+| Sign-ins with the preconfigured connection from one address, per minute | 10 | `429` | `PRECONFIGURED_SIGN_IN_MAX_REQUESTS` (`0` turns it off) |
+
+The query limit covers the whole request body, so a query with many quotes or line breaks reaches
+it a little earlier. A query sent in the URL (`GET`) is limited to about 16 KB by the web server,
+which answers `431`. To import more data than fits in one query, use `LOAD CSV` or split the query.
+File uploads have their own limits: 100 MB for a CSV file (`CSV_MAX_FILE_SIZE_MB`; with S3 or R2
+storage the file goes straight to the bucket) and 5 MB for a Cypher file.
 
 ## Query execution
 

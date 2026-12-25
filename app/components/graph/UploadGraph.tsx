@@ -627,6 +627,12 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                     // keep default message
                 }
 
+                // The proxied upload would refuse the file too, but only after sending most of it.
+                if (directInit.status === 413) {
+                    toast({ title: "Upload failed", description: directInitMessage, variant: "destructive" });
+                    return;
+                }
+
                 // Fallback to proxied upload. This keeps local mode resilient when
                 // /api/csv-temp/direct fails transiently (auth/CORS/network).
                 const uploadResult = await uploadFileWithProgress("api/csv-temp", file, toast, setIndicator, setUploadPct);

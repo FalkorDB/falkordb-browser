@@ -1094,25 +1094,90 @@ test("getClient reconnects a bearer client after its cached socket fails health 
     await options.closeCachedConnection("pat:pat-reconnect");
 });
 
-test("getClient rejects a bearer token when its connection cannot be recreated", async (t) => {
+test("getClient keeps an API token when its database is unavailable, and refuses one the database rejects", async (t) => {
     t.mock.method(console, "error", () => {});
     t.mock.method(console, "warn", () => {});
     const current = reset();
     current.headers = new Headers({ Authorization: "Bearer personal-token" });
     current.jwtPayload = {
-        sub: "pat-user",
-        jti: "pat-connect-failure",
-        pbv: 1,
-        host: "db.example",
-        port: 6379,
-        tls: false,
+        sub: "pat-user", jti: "pat-connect-failure", pbv: 1, role: "Read-Write", host: "db.example", port: 6379, tls: false,
     };
+    const request = () => options.getClient(new NextRequest("https://example.test/api/graph"));
+
     current.connectError = new Error("connection refused");
+    await assertUnavailable(await request(), /Could not connect/);
+
+    current.connectError = new Error("WRONGPASS invalid username-password pair");
+    const rejected = await request();
+    assert.ok(rejected instanceof NextResponse);
+    assert.equal(rejected.status, 401);
+    assert.match((await rejected.json()).message, /Invalid or revoked/);
+});
+
+test("getClient keeps the session when its database is unavailable or no longer allowed", async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.mock.method(console, "warn", () => {});
+    const previous = process.env.FALKORDB_ALLOWED_HOSTS;
+    t.after(() => {
+        if (previous === undefined) delete process.env.FALKORDB_ALLOWED_HOSTS;
+        else process.env.FALKORDB_ALLOWED_HOSTS = previous;
+        return options.closeCachedConnection("session-1:connection-1");
+    });
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord());
+    const request = () => options.getClient(new NextRequest("https://example.test/api/graph"));
+
+    current.connectError = new Error("connect ECONNREFUSED");
+    await assertUnavailable(await request(), /Could not connect/);
+    current.connectError = undefined;
+    process.env.FALKORDB_ALLOWED_HOSTS = "other.example";
+    await assertUnavailable(await request(), /Could not connect/);
+    assert.equal(current.clients.length, 0);
+
+    // The same session works again once the database does.
+    delete process.env.FALKORDB_ALLOWED_HOSTS;
+    assert.ok("client" in await request());
+});
+
+test("getClient keeps the session when the connection drops during the role check", async (t) => {
+    t.mock.method(console, "error", () => {});
+    t.mock.method(console, "warn", () => {});
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord({ role: "Read-Write" }));
+    const request = () => options.getClient(new NextRequest("https://example.test/api/graph", {
+        headers: { "X-Connection-Id": "connection-1" },
+    }));
+    assert.ok("client" in await request());
+    t.after(() => options.closeCachedConnection("session-1:connection-1"));
+
+    // The first Token DB read fails, so the cached client is checked again under the lock.
+    // The fake storage reads `fetchError` twice to throw it: once to test it, once to throw.
+    let reads = 0;
+    Object.defineProperty(current, "fetchError", {
+        configurable: true,
+        get: () => (reads++ < 2 ? new Error("storage unavailable") : undefined),
+    });
+    t.after(() => { delete current.fetchError; });
+    current.commandError = new Error("Socket closed unexpectedly");
+
+    await assertUnavailable(await request(), /Could not connect/);
+    assert.equal(current.clients.length, 1);
+});
+
+test("getClient ends the session when the database rejects its stored credentials", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const current = reset();
+    current.jwtToken = { sub: "session-1", id: "session-1", bv: 2, activeConnectionId: "connection-1" };
+    current.tokens.push(connectionRecord());
+    current.connectError = new Error("WRONGPASS invalid username-password pair");
 
     const result = await options.getClient(new NextRequest("https://example.test/api/graph"));
 
     assert.ok(result instanceof NextResponse);
     assert.equal(result.status, 401);
+    assert.equal(result.headers.get("X-Session-Invalid"), "1");
 });
 
 test("getClient prefers the session's active Token DB connection without a request pin", async () => {
@@ -1405,12 +1470,14 @@ test("getClient does not raise a stored role when it has to reconnect", async (t
 
 const unclearReply = new ErrorReply("ERR unknown command 'ACL'");
 
-async function assertRoleUnknown(result: unknown) {
+async function assertUnavailable(result: unknown, message: RegExp) {
     assert.ok(result instanceof NextResponse);
     assert.equal(result.status, 503);
     // The browser signs out on this header, which would drop every saved connection.
     assert.equal(result.headers.get("X-Session-Invalid"), null);
-    assert.match((await result.json()).message, /try again/);
+    const body = await result.json();
+    assert.match(body.message, message);
+    assert.match(body.message, /try again/);
 }
 
 test("newClient closes and forgets a client whose role it cannot detect", async () => {
@@ -1434,14 +1501,14 @@ test("getClient keeps the session and the healthy client when the role check is 
 
     // While reconnecting: the new client is closed.
     current.aclError = unclearReply;
-    await assertRoleUnknown(await request());
+    await assertUnavailable(await request(), /database permissions/);
     assert.equal(current.clients[0].client.closeCount, 1);
 
     // On a cached client: it is kept, and works again once the check does.
     current.aclError = undefined;
     assert.ok("client" in await request());
     current.aclError = unclearReply;
-    await assertRoleUnknown(await request());
+    await assertUnavailable(await request(), /database permissions/);
     current.aclError = undefined;
     const recovered = await request();
     assert.ok("client" in recovered);
@@ -1461,12 +1528,12 @@ test("getClient does not report an API token as revoked when the role check is u
     const request = () => options.getClient(new NextRequest("https://example.test/api/graph"));
 
     current.aclError = unclearReply;
-    await assertRoleUnknown(await request());
+    await assertUnavailable(await request(), /database permissions/);
     assert.equal(current.clients[0].client.closeCount, 1);
     current.aclError = undefined;
     assert.ok("client" in await request());
     current.aclError = unclearReply;
-    await assertRoleUnknown(await request());
+    await assertUnavailable(await request(), /database permissions/);
     assert.equal(current.clients[1].client.closeCount, 0);
     assert.equal(current.clients.length, 2);
 });
