@@ -158,6 +158,35 @@ test("store removes the partial file and never exposes a failed upload", async (
     assert.equal(fs.existsSync(`${finalPath}.part`), false);
 });
 
+test("store preserves the upload error when partial-file cleanup also fails", async (t) => {
+    const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "csv-local-cleanup-failure-test-"));
+    const originalRoot = process.env.CSV_LOCAL_TEMP_DIR;
+    try {
+        process.env.CSV_LOCAL_TEMP_DIR = isolatedRoot;
+        const cleanupAttempts: string[] = [];
+        t.mock.method(fs.promises, "unlink", async (filePath: fs.PathLike) => {
+            cleanupAttempts.push(filePath.toString());
+            throw new Error("cleanup failed");
+        });
+        const upload = Readable.from((async function* () {
+            yield "partial\n";
+            throw new Error("upload interrupted");
+        })());
+
+        await assert.rejects(
+            () => new LocalCsvStorage().store(OWNER_A, KEY_1, upload),
+            /upload interrupted/
+        );
+        assert.deepEqual(cleanupAttempts, [
+            path.join(getCsvTempBaseDir(), OWNER_A, `${KEY_1}.csv.part`),
+        ]);
+    } finally {
+        if (originalRoot === undefined) delete process.env.CSV_LOCAL_TEMP_DIR;
+        else process.env.CSV_LOCAL_TEMP_DIR = originalRoot;
+        fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    }
+});
+
 test("delete removes only the owner's file", async () => {
     const storage = new LocalCsvStorage();
     await storage.store(OWNER_A, KEY_1, streamOf("x"));
@@ -198,6 +227,63 @@ test("cleanupExpired keeps temp files newer than the cutoff", async () => {
     await storage.store(OWNER_B, key, streamOf("fresh\n"));
     assert.equal(await storage.cleanupExpired(Date.now() - 3600_000), 0);
     assert.ok(fs.existsSync(path.join(getCsvTempBaseDir(), OWNER_B, `${key}.csv`)));
+});
+
+test("cleanupExpired leaves CSV files in directories that are not valid owners", async () => {
+    const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "csv-local-invalid-owner-test-"));
+    const originalRoot = process.env.CSV_LOCAL_TEMP_DIR;
+    try {
+        process.env.CSV_LOCAL_TEMP_DIR = isolatedRoot;
+        const ownerPath = path.join(getCsvTempBaseDir(), "not-an-owner");
+        const filePath = path.join(ownerPath, `${KEY_1}.csv`);
+        fs.mkdirSync(ownerPath, { recursive: true });
+        fs.writeFileSync(filePath, "keep outside the owner namespace\n");
+        const old = Date.now() / 1000 - 3600;
+        fs.utimesSync(filePath, old, old);
+
+        assert.equal(await new LocalCsvStorage().cleanupExpired(Date.now()), 0);
+        assert.equal(fs.readFileSync(filePath, "utf-8"), "keep outside the owner namespace\n");
+    } finally {
+        if (originalRoot === undefined) delete process.env.CSV_LOCAL_TEMP_DIR;
+        else process.env.CSV_LOCAL_TEMP_DIR = originalRoot;
+        fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    }
+});
+
+test("cleanupExpired continues scanning when an owner directory becomes unavailable", async (t) => {
+    const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "csv-local-unavailable-owner-test-"));
+    const originalRoot = process.env.CSV_LOCAL_TEMP_DIR;
+    try {
+        process.env.CSV_LOCAL_TEMP_DIR = isolatedRoot;
+        const base = getCsvTempBaseDir();
+        const unavailableOwnerPath = path.join(base, OWNER_A);
+        const readableOwnerPath = path.join(base, OWNER_B);
+        const key = "44444444-4444-4444-8444-444444444444";
+        const filePath = path.join(readableOwnerPath, `${key}.csv`);
+        fs.mkdirSync(unavailableOwnerPath, { recursive: true });
+        fs.mkdirSync(readableOwnerPath, { recursive: true });
+        fs.writeFileSync(filePath, "stale\n");
+        fs.utimesSync(filePath, 0, 0);
+
+        const readDirectory = fs.promises.readdir.bind(fs.promises);
+        t.mock.method(
+            fs.promises,
+            "readdir",
+            async (directory: fs.PathLike, options: { withFileTypes: true }) => {
+                if (directory.toString() === unavailableOwnerPath) {
+                    throw new Error("owner directory is unavailable");
+                }
+                return readDirectory(directory, options);
+            }
+        );
+
+        assert.equal(await new LocalCsvStorage().cleanupExpired(Date.parse("2026-01-01T00:00:00Z")), 1);
+        assert.equal(fs.existsSync(filePath), false);
+    } finally {
+        if (originalRoot === undefined) delete process.env.CSV_LOCAL_TEMP_DIR;
+        else process.env.CSV_LOCAL_TEMP_DIR = originalRoot;
+        fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    }
 });
 
 test("cleanupExpired treats an uninitialized storage directory as empty", async () => {

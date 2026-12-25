@@ -68,12 +68,13 @@ const request = (value: string) => new NextRequest("https://app.example/api/chat
 });
 const post = (value: unknown) => POST(request(JSON.stringify(value)));
 
-function fixture(options: { graphs?: readonly string[]; rows?: readonly unknown[]; moduleVersion?: number; moduleError?: boolean } = {}) {
+function fixture(options: { graphs?: readonly string[]; rows?: readonly unknown[]; moduleVersion?: number; modules?: readonly { name: string; ver?: number }[]; moduleError?: boolean } = {}) {
     const graphQueries: string[] = [];
     const client = {
         connection: Promise.resolve({
             moduleList: async () => {
                 if (options.moduleError) throw new Error("module list failed");
+                if (options.modules) return options.modules;
                 return options.moduleVersion === undefined ? [] : [{ name: "graph", ver: options.moduleVersion }];
             },
         }),
@@ -181,6 +182,7 @@ test("chat forwards UDF context only when the graph module supports it", async (
     for (const [setup, expected] of [
         [{ moduleVersion: 41600 }, [udfs[0]]],
         [{ moduleVersion: 41599 }, undefined],
+        [{ modules: [{ name: "search", ver: 99999 }] }, undefined],
         [{ moduleError: true }, undefined],
     ] as const) {
         const { current } = fixture(setup);

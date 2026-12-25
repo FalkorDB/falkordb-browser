@@ -44,6 +44,7 @@ const {
   fetchOptions,
   formatSyntaxError,
   getConnectionEpoch,
+  getDefaultQuery,
   getGraphListGeneration,
   getMemoryUsage,
   getMetaStats,
@@ -62,6 +63,7 @@ const {
   setActiveConnectionIdGlobal,
   supersedeGraphLists,
   toUserFriendlyMessage,
+  uploadFileWithProgress,
 } = await import("./utils.ts");
 
 const noopToast = () => {};
@@ -86,6 +88,89 @@ function installDeferredSignOut() {
     get attempt() { return attempt; },
     get attempts() { return attempts; },
     restore() { globalThis.__utilsTestSignOut = original; },
+  };
+}
+
+type MockUploadProgressEvent = { lengthComputable: boolean; loaded: number; total: number };
+type MockUploadRequest = {
+  method: string;
+  url: string;
+  status: number;
+  responseText: string;
+  headers: Map<string, string>;
+  responseHeaders: Map<string, string>;
+  sentBody?: FormData;
+  abortCalls: number;
+  upload: { onprogress: ((event: MockUploadProgressEvent) => void) | null };
+  onload: (() => void) | null;
+  onerror: (() => void) | null;
+  onabort: (() => void) | null;
+  ontimeout: (() => void) | null;
+  open(method: string, url: string): void;
+  setRequestHeader(name: string, value: string): void;
+  getResponseHeader(name: string): string | null;
+  send(body: FormData): void;
+  abort(): void;
+};
+
+function installMockXMLHttpRequest() {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+  const requests: MockUploadRequest[] = [];
+
+  class MockXMLHttpRequest implements MockUploadRequest {
+    method = "";
+    url = "";
+    status = 0;
+    responseText = "";
+    headers = new Map<string, string>();
+    responseHeaders = new Map<string, string>();
+    sentBody?: FormData;
+    abortCalls = 0;
+    upload = { onprogress: null as MockUploadRequest["upload"]["onprogress"] };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
+
+    constructor() {
+      requests.push(this);
+    }
+
+    open(method: string, url: string) {
+      this.method = method;
+      this.url = url;
+    }
+
+    setRequestHeader(name: string, value: string) {
+      this.headers.set(name.toLowerCase(), value);
+    }
+
+    getResponseHeader(name: string) {
+      return this.responseHeaders.get(name.toLowerCase()) ?? null;
+    }
+
+    send(body: FormData) {
+      this.sentBody = body;
+    }
+
+    abort() {
+      this.abortCalls += 1;
+      this.onabort?.();
+    }
+  }
+
+  Object.defineProperty(globalThis, "XMLHttpRequest", {
+    configurable: true,
+    writable: true,
+    value: MockXMLHttpRequest,
+  });
+
+  return {
+    requests,
+    restore() {
+      if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
+      else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+    },
   };
 }
 
@@ -124,6 +209,19 @@ describe("formatSyntaxError", () => {
     assert.match(start, /<span class="font-bold text-xl underline mx-1">A<\/span>BC/);
     assert.match(end, /AB<span class="font-bold text-xl underline mx-1">C<\/span>/);
     assert.match(empty, /<span class="font-bold text-xl underline mx-1"> <\/span>/);
+  });
+});
+
+describe("getDefaultQuery", () => {
+  it("uses the graph query fallback when no saved query is available", () => {
+    const defaultQuery = "MATCH (n) OPTIONAL MATCH (n)-[e]-(m) RETURN * LIMIT 100";
+
+    assert.equal(getDefaultQuery(), defaultQuery);
+    assert.equal(getDefaultQuery(""), defaultQuery);
+  });
+
+  it("preserves a saved graph query", () => {
+    assert.equal(getDefaultQuery("MATCH (n:Person) RETURN n"), "MATCH (n:Person) RETURN n");
   });
 });
 
@@ -287,6 +385,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     assert.deepEqual(getQueryWithLimit(property, 300), [property, 5]);
   });
 
+  it("adds an outer limit when a later CALL branch remains unbounded", () => {
+    const query = "CALL { RETURN 1 AS x } RETURN x LIMIT 5 UNION CALL { RETURN 2 AS x } RETURN x";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
+  });
+
   it("recognises UNION after wildcard and keyword-named property projections", () => {
     for (const expression of ["*", "DISTINCT *", "n.return", "n . where", "n.as", "$return"]) {
       const query = `MATCH (n) RETURN ${expression} UNION MATCH (n) RETURN ${expression}`;
@@ -402,6 +505,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     const query = "CALL /* target */ db /* namespace */ . /* procedure */ labels() YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label LIMIT 1000";
     assert.deepEqual(getQueryWithLimit(query, 300), [query, 1000]);
 
+    for (const newline of ["\n", "\r\n"]) {
+      const lineCommentQuery = `CALL // target${newline} db // namespace${newline} . // procedure${newline} labels // invocation${newline} () YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label`;
+      assert.deepEqual(getQueryWithLimit(lineCommentQuery, 300), [`${lineCommentQuery} LIMIT 300`, 300]);
+    }
+
     const subquery = "CALL /* subquery */ { MATCH (n) RETURN n } RETURN n UNION MATCH (m) RETURN m";
     const [result] = getQueryWithLimit(subquery, 300);
     assert.equal(result.startsWith("CALL { CALL /* subquery */"), false);
@@ -413,6 +521,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
       const query = `MATCH ${pattern} RETURN n UNION ALL MATCH (m) RETURN m`;
       assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
     }
+  });
+
+  it("wraps UNION queries when CALL appears in a map-projection expression", () => {
+    const query = "MATCH (n) RETURN call {.x} UNION MATCH (m) RETURN m";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
   });
 
   it("keeps a CYPHER parameter header outside the UNION wrapper", () => {
@@ -473,6 +586,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
 
     const escapedProcedureQuery = "CALL `db`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
     assert.deepEqual(getQueryWithLimit(escapedProcedureQuery, 300), [`${escapedProcedureQuery} LIMIT 300`, 300]);
+  });
+
+  it("recognises escaped backticks in quoted CALL procedure names", () => {
+    const query = "CALL `db``internal`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
   });
 
   it("recognises Unicode procedure-name segments alongside UNION", () => {
@@ -608,6 +726,23 @@ describe("toUserFriendlyMessage database failures", () => {
       toUserFriendlyMessage("Unexpected backend failure", 503).description,
       "Something went wrong on the server. Please try again later.",
     );
+  });
+});
+
+describe("toUserFriendlyMessage empty messages", () => {
+  it("uses a safe fallback for each status class when the response has no message", () => {
+    const cases = [
+      ["", 401, "Your session has expired. Please sign in again."],
+      ["   ", 503, "Something went wrong on the server. Please try again later."],
+      [null, 400, "An unexpected error occurred. Please try again."],
+    ] as const;
+
+    for (const [message, status, description] of cases) {
+      assert.deepEqual(toUserFriendlyMessage(message, status), {
+        title: "Error",
+        description,
+      });
+    }
   });
 });
 
@@ -1087,6 +1222,173 @@ describe("securedFetch session invalidation", () => {
       if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
       else Reflect.deleteProperty(globalThis, "window");
       signOut.restore();
+    }
+  });
+});
+
+describe("uploadFileWithProgress", () => {
+  afterEach(() => setActiveConnectionIdGlobal(null));
+
+  it("does not create an XHR when the signal is already aborted", async () => {
+    const xhr = installMockXMLHttpRequest();
+    const controller = new AbortController();
+    controller.abort();
+
+    try {
+      const result = await uploadFileWithProgress(
+        "/api/upload",
+        new File(["data"], "graph.csv"),
+        noopToast,
+        noopIndicator,
+        undefined,
+        controller.signal,
+      );
+
+      assert.deepEqual(result, { ok: false, status: 0, body: "" });
+      assert.equal(xhr.requests.length, 0);
+    } finally {
+      xhr.restore();
+    }
+  });
+
+  it("sends the file with its connection ID and reports computable progress", async () => {
+    const xhr = installMockXMLHttpRequest();
+    const progress: number[] = [];
+    const indicators: string[] = [];
+    const toasts: unknown[] = [];
+    setActiveConnectionIdGlobal("upload-connection");
+
+    try {
+      const file = new File(["name\nAda"], "graph.csv", { type: "text/csv" });
+      const response = uploadFileWithProgress(
+        "api/upload",
+        file,
+        (toast) => { toasts.push(toast); },
+        (indicator) => { indicators.push(indicator); },
+        (percent) => { progress.push(percent); },
+      );
+      const request = xhr.requests[0];
+      assert.ok(request);
+      assert.equal(request.method, "POST");
+      assert.equal(request.url, "/api/upload");
+      assert.equal(request.headers.get("x-connection-id"), "upload-connection");
+      const uploadedFile = request.sentBody?.get("file");
+      assert.ok(uploadedFile instanceof File);
+      assert.equal(uploadedFile.name, "graph.csv");
+
+      request.upload.onprogress?.({ lengthComputable: true, loaded: 40, total: 100 });
+      request.upload.onprogress?.({ lengthComputable: false, loaded: 100, total: 100 });
+      request.status = 201;
+      request.responseText = "created";
+      request.onload?.();
+
+      assert.deepEqual(await response, { ok: true, status: 201, body: "created" });
+      assert.deepEqual(progress, [40]);
+      assert.deepEqual(indicators, ["online"]);
+      assert.deepEqual(toasts, []);
+    } finally {
+      setActiveConnectionIdGlobal(null);
+      xhr.restore();
+    }
+  });
+
+  it("returns HTTP failures and only marks server or session failures offline", async () => {
+    for (const [status, expectedIndicators] of [[403, []], [503, ["offline"]]] as const) {
+      const xhr = installMockXMLHttpRequest();
+      const indicators: string[] = [];
+      const toasts: unknown[] = [];
+
+      try {
+        const response = uploadFileWithProgress(
+          "/api/upload",
+          new File(["data"], "graph.csv"),
+          (toast) => { toasts.push(toast); },
+          (indicator) => { indicators.push(indicator); },
+        );
+        const request = xhr.requests[0];
+        assert.ok(request);
+        request.status = status;
+        request.responseText = '{"message":"upload rejected"}';
+        request.onload?.();
+
+        assert.deepEqual(await response, { ok: false, status, body: request.responseText });
+        assert.equal(toasts.length, 1);
+        assert.deepEqual(indicators, expectedIndicators);
+      } finally {
+        xhr.restore();
+      }
+    }
+  });
+
+  it("signs out for a marked invalid session response without showing a toast", async () => {
+    const xhr = installMockXMLHttpRequest();
+    const signOut = installDeferredSignOut();
+    const indicators: string[] = [];
+    const toasts: unknown[] = [];
+
+    try {
+      const response = uploadFileWithProgress(
+        "/api/upload",
+        new File(["data"], "graph.csv"),
+        (toast) => { toasts.push(toast); },
+        (indicator) => { indicators.push(indicator); },
+      );
+      const request = xhr.requests[0];
+      assert.ok(request);
+      request.status = 401;
+      request.responseText = '{"message":"Session expired"}';
+      request.responseHeaders.set("x-session-invalid", "1");
+      request.onload?.();
+
+      assert.deepEqual(await response, { ok: false, status: 401, body: request.responseText });
+      assert.equal(signOut.attempts, 1);
+      assert.deepEqual(indicators, ["offline"]);
+      assert.deepEqual(toasts, []);
+    } finally {
+      if (signOut.attempt) {
+        signOut.attempt.reject(new Error("test cleanup"));
+        await signOut.attempt.completion.catch(() => {});
+      }
+      signOut.restore();
+      xhr.restore();
+    }
+  });
+
+  it("handles network errors, in-flight aborts, and timeouts distinctly", async () => {
+    for (const event of ["error", "abort", "timeout"] as const) {
+      const xhr = installMockXMLHttpRequest();
+      const controller = new AbortController();
+      const indicators: string[] = [];
+      const toasts: unknown[] = [];
+
+      try {
+        const response = uploadFileWithProgress(
+          "/api/upload",
+          new File(["data"], "graph.csv"),
+          (toast) => { toasts.push(toast); },
+          (indicator) => { indicators.push(indicator); },
+          undefined,
+          event === "abort" ? controller.signal : undefined,
+        );
+        const request = xhr.requests[0];
+        assert.ok(request);
+
+        if (event === "error") request.onerror?.();
+        if (event === "abort") controller.abort();
+        if (event === "timeout") request.ontimeout?.();
+
+        assert.deepEqual(await response, { ok: false, status: 0, body: "" });
+        if (event === "abort") {
+          assert.equal(request.abortCalls, 1);
+          assert.deepEqual(indicators, []);
+          assert.deepEqual(toasts, []);
+        } else {
+          assert.deepEqual(indicators, ["offline"]);
+          assert.equal(toasts.length, 1);
+        }
+      } finally {
+        xhr.restore();
+      }
     }
   });
 });

@@ -332,6 +332,21 @@ test("direct uploads preserve public access and prioritize a recognized content 
     }
 });
 
+test("direct uploads restrict unrecognized content types to supported CSV formats", async () => {
+    const target = await new VercelBlobCsvStorage().createDirectUploadTarget(OWNER, KEY, {
+        filename: "data.csv",
+        contentType: "application/octet-stream",
+        sizeBytes: 9,
+    });
+
+    assert.ok(target);
+    assert.equal(target.type, "blob-client-token");
+    const encoded = target.token.slice("vercel_blob_client_teststore_".length);
+    const decoded = Buffer.from(encoded, "base64").toString("utf8");
+    const payload = JSON.parse(Buffer.from(decoded.split(".")[1], "base64").toString("utf8"));
+    assert.deepEqual(payload.allowedContentTypes, ["text/csv", "application/vnd.ms-excel", "text/plain"]);
+});
+
 test("direct uploads reject invalid owners, keys, and access settings", async () => {
     const storage = new VercelBlobCsvStorage();
     const request = { filename: "data.csv", contentType: "text/csv", sizeBytes: 1 };

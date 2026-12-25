@@ -361,6 +361,37 @@ describe("validateContentFromPath", () => {
     assert.equal(await validateContentFromPath(".exe", "/missing/untrusted.exe"), false);
   });
 
+  it("validates saved UTF-8 text content from its file descriptor", async () => {
+    const owner = `file-validation-${crypto.randomUUID()}`;
+    const directory = getUploadsDirectory(owner);
+    const createdFiles: string[] = [];
+    await fs.mkdir(directory);
+    try {
+      for (const [contents, expected] of [
+        ["valid text\n", true],
+        [new Uint8Array([0x61, 0x00, 0x62]), false],
+        [new Uint8Array([0xc3, 0x28]), false],
+      ] as const) {
+        const filePath = getUploadFilePath(`${crypto.randomUUID()}.txt`, owner);
+        assert.ok(filePath);
+        const file = await fs.open(filePath, "wx");
+        createdFiles.push(filePath);
+        try {
+          await file.writeFile(contents);
+        } finally {
+          await file.close();
+        }
+
+        assert.equal(await validateContentFromPath(".txt", filePath), expected);
+      }
+    } finally {
+      for (const filePath of createdFiles) {
+        await fs.rm(filePath, { force: true });
+      }
+      await fs.rmdir(directory);
+    }
+  });
+
   it("accepts only non-empty on-disk dump payloads", async () => {
     const owner = `file-validation-${crypto.randomUUID()}`;
     const directory = getUploadsDirectory(owner);

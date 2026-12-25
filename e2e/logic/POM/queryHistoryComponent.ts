@@ -155,6 +155,10 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.selectQueryHistory(queryNumber), (el) => el.click(), `query history button`);
     }
 
+    async doubleClickHistoryQuery(query: string): Promise<void> {
+        await this.selectQueryHistoryButton(query).dblclick();
+    }
+
     /** Runs each query in turn from the main editor, leaving the history panel closed. */
     async runQueries(queries: string[]): Promise<void> {
         for (const query of queries) {
@@ -177,9 +181,13 @@ export default class QueryHistory extends GraphPage {
     }
 
     async addHistoryQueryToFavorites(query: string, name: string): Promise<void> {
-        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
+        await this.clickHistoryFavorite(query);
         await interactWhenVisible(this.favoriteDialog.getByPlaceholder("Favorite name"), (el) => el.fill(name), "favorite name");
         await interactWhenVisible(this.favoriteDialog.getByRole("button", { name: "Save" }), (el) => el.click(), "save favorite");
+    }
+
+    async clickHistoryFavorite(query: string): Promise<void> {
+        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
     }
 
     async clickHistoryFavFilter(): Promise<void> {
