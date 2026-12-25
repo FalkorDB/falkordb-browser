@@ -11,7 +11,14 @@ import { useTheme } from "next-themes";
 import { getTheme } from "@/lib/utils";
 import type { PreconfiguredConnectionInfo } from "@/lib/preconfiguredConnection";
 import type { AclSaveStatus } from "@/app/api/user/model";
-import { consumePasswordChangeNotice, getPasswordChangePersistenceWarning } from "@/lib/password-change-notice";
+import {
+  consumePasswordChangeNotice,
+  consumePasswordChangeRecovery,
+  getPasswordChangePersistenceWarning,
+  PASSWORD_CHANGE_RECOVERY_EVENT,
+  shouldApplyPasswordChangeRecovery,
+  type PasswordChangeRecovery,
+} from "@/lib/password-change-notice";
 import Spinning from "@/app/components/ui/spinning";
 import Button from "@/app/components/ui/Button";
 import LoginForm, { LoginFormCredentials } from "./LoginForm";
@@ -48,8 +55,11 @@ export default function LoginPage() {
   const [autoConnectRetries, setAutoConnectRetries] = useState(0);
   const [lookupError, setLookupError] = useState("");
   const [passwordChangeNotice, setPasswordChangeNotice] = useState<AclSaveStatus | undefined>();
+  const [passwordChangeRecovery, setPasswordChangeRecovery] = useState<PasswordChangeRecovery | undefined>();
   const passwordChangeNoticeConsumed = useRef(false);
   const autoConnectAttempt = useRef<Promise<SignInResponse | undefined> | null>(null);
+  const loginInteracted = useRef(false);
+  const recoveredPasswordChange = useRef(false);
 
   // An explicit logout must not be undone by the next automatic login.
   const signedOut = searchParams.get("signedOut") === "true";
@@ -74,6 +84,26 @@ export default function LoginPage() {
       console.error("Failed to read password-change notice:", error);
     }
   }, []);
+
+  useEffect(() => {
+    const recover = () => {
+      if (status === "loading") return;
+      const recovery = consumePasswordChangeRecovery();
+      if (!recovery || !shouldApplyPasswordChangeRecovery({
+        status,
+        explicitTarget: signedOut || hasConnectionParams,
+        interacted: loginInteracted.current,
+        signingIn: Boolean(autoConnectAttempt.current),
+      })) return;
+      recoveredPasswordChange.current = true;
+      setPasswordChangeRecovery(recovery);
+      setPasswordChangeNotice(recovery.aclSaveStatus);
+    };
+
+    window.addEventListener(PASSWORD_CHANGE_RECOVERY_EVENT, recover);
+    recover();
+    return () => window.removeEventListener(PASSWORD_CHANGE_RECOVERY_EVENT, recover);
+  }, [status, signedOut, hasConnectionParams]);
 
   useEffect(() => {
     let active = true;
@@ -120,7 +150,7 @@ export default function LoginPage() {
     // does not stop rendering this page — so signing in here would race that
     // redirect and open a second session.
     if (status !== "unauthenticated") return undefined;
-    if (!preconfigured?.autoConnect || signedOut || hasConnectionParams) return undefined;
+    if (!preconfigured?.autoConnect || signedOut || hasConnectionParams || recoveredPasswordChange.current) return undefined;
 
     // StrictMode replays this effect in development. Reuse the attempt already
     // in flight, so the replay still handles the response instead of leaving
@@ -159,11 +189,11 @@ export default function LoginPage() {
     // Neither source needs decoding: URLSearchParams already decoded the query
     // params, and the preconfigured values are plain strings. Decoding again
     // corrupts a literal "%25" and throws URIError on a literal "%".
-    setInitialHost(hostParam ?? preconfigured?.host ?? "");
-    setInitialPort(portParam ?? (preconfigured?.port ? String(preconfigured.port) : ""));
-    setInitialUsername(usernameParam ?? preconfigured?.username ?? "");
-    setInitialTLS(tls !== null ? tls === "true" : preconfigured?.tls ?? false);
-  }, [searchParams, preconfigured]);
+    setInitialHost(passwordChangeRecovery?.connection.host ?? hostParam ?? preconfigured?.host ?? "");
+    setInitialPort(passwordChangeRecovery ? String(passwordChangeRecovery.connection.port) : portParam ?? (preconfigured?.port ? String(preconfigured.port) : ""));
+    setInitialUsername(passwordChangeRecovery?.connection.username ?? usernameParam ?? preconfigured?.username ?? "");
+    setInitialTLS(passwordChangeRecovery?.connection.tls ?? (tls !== null ? tls === "true" : preconfigured?.tls ?? false));
+  }, [searchParams, preconfigured, passwordChangeRecovery]);
 
   const retryAutoConnect = () => {
     autoConnectAttempt.current = null;
@@ -172,6 +202,7 @@ export default function LoginPage() {
   };
 
   const handleLogin = async (credentials: LoginFormCredentials) => {
+    loginInteracted.current = true;
     const params: Record<string, unknown> & { redirect: false } = {
       redirect: false,
       host: credentials.host,
@@ -201,7 +232,7 @@ export default function LoginPage() {
   // Either the lookup has not settled yet, or it has and an automatic login is
   // on its way — both mean the form would only flash before being replaced.
   // A visit that suppresses auto-connect wants the form, so it never waits.
-  const autoConnectPossible = !signedOut && !hasConnectionParams;
+  const autoConnectPossible = !signedOut && !hasConnectionParams && !passwordChangeRecovery;
   const connecting =
     !autoConnectError &&
     autoConnectPossible &&
@@ -250,14 +281,16 @@ export default function LoginPage() {
                       Your password was changed, but {getPasswordChangePersistenceWarning(passwordChangeNotice)}
                   </p>
                 )}
-                <LoginForm
-                  onSubmit={handleLogin}
-                  submitButtonLabel="Log in"
-                  initialHost={initialHost}
-                  initialPort={initialPort}
-                  initialUsername={initialUsername}
-                  initialTLS={initialTLS}
-                />
+                <div onFocusCapture={() => { loginInteracted.current = true; }} onPointerDownCapture={() => { loginInteracted.current = true; }}>
+                  <LoginForm
+                    onSubmit={handleLogin}
+                    submitButtonLabel="Log in"
+                    initialHost={initialHost}
+                    initialPort={initialPort}
+                    initialUsername={initialUsername}
+                    initialTLS={initialTLS}
+                  />
+                </div>
               </>
             )}
           </div>

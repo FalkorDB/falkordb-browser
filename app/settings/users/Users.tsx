@@ -4,10 +4,12 @@ import { useEffect, useState, useContext, useCallback } from "react";
 import { signOut } from "next-auth/react";
 import { CreateUser, User, type UpdateUserResponse } from "@/app/api/user/model";
 import { deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
-import captureActiveConnection from "@/lib/connection-ownership";
+import captureActiveConnection, { captureClearedConnection } from "@/lib/connection-ownership";
 import {
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
+    PASSWORD_CHANGE_RECOVERY_EVENT,
+    queuePasswordChangeRecovery,
     writePasswordChangeLogoutTarget,
     writePasswordChangeNotice,
 } from "@/lib/password-change-notice";
@@ -117,6 +119,7 @@ export default function Users() {
         // the connection switched before it answers; signing out then would end the
         // whole session, including the connection the user switched to.
         const isSameConnection = captureActiveConnection();
+        const wasConnectionCleared = captureClearedConnection();
         const releaseInvalidationDeferral = password ? deferSessionInvalidationSignOut() : undefined;
         let discardDeferredInvalidation = false;
         try {
@@ -135,6 +138,14 @@ export default function Users() {
                         // meanwhile are its own and must not sign out the active one; a genuine
                         // invalidation of the active connection recurs on its next request.
                         discardDeferredInvalidation = true;
+                        if (wasConnectionCleared()) {
+                            queuePasswordChangeRecovery({
+                                connection: { host, port, username: loginUsername, tls },
+                                aclSaveStatus: response.aclSaveStatus,
+                            }, wasConnectionCleared);
+                            window.dispatchEvent(new Event(PASSWORD_CHANGE_RECOVERY_EVENT));
+                            return true;
+                        }
                         toast({
                             title: "Password changed",
                             description: `Your password for ${loginUsername}@${host}:${port} changed after you switched connections, so that connection was closed. Add it again with the new password to keep using it.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,

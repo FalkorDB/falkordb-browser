@@ -3,11 +3,14 @@ import test from "node:test";
 import {
     consumePasswordChangeLogoutTarget,
     consumePasswordChangeNotice,
+    consumePasswordChangeRecovery,
     getPasswordChangeLogoutTarget,
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
     PASSWORD_CHANGE_LOGOUT_TARGET_KEY,
     PASSWORD_CHANGE_NOTICE_KEY,
+    queuePasswordChangeRecovery,
+    shouldApplyPasswordChangeRecovery,
     writePasswordChangeLogoutTarget,
     writePasswordChangeNotice,
 } from "./password-change-notice.ts";
@@ -28,6 +31,30 @@ class MemoryStorage {
         this.#values.delete(key);
     }
 }
+
+test("delivers a confirmed password-change recovery once while its connection is still cleared", () => {
+    const details = {
+        connection: { host: "db.example.test", port: 6380, username: "alice", tls: true },
+        aclSaveStatus: "failed" as const,
+    };
+
+    queuePasswordChangeRecovery(details, () => true);
+    assert.deepEqual(consumePasswordChangeRecovery(), details);
+    assert.equal(consumePasswordChangeRecovery(), undefined);
+    queuePasswordChangeRecovery(details, () => false);
+    assert.equal(consumePasswordChangeRecovery(), undefined);
+});
+
+test("does not apply a recovery over a new session, login attempt, explicit target, or edited form", () => {
+    const eligible = { status: "unauthenticated" as const, explicitTarget: false, interacted: false, signingIn: false };
+    assert.equal(shouldApplyPasswordChangeRecovery(eligible), true);
+    for (const change of [
+        { status: "authenticated" as const }, { status: "loading" as const },
+        { explicitTarget: true }, { interacted: true }, { signingIn: true },
+    ]) {
+        assert.equal(shouldApplyPasswordChangeRecovery({ ...eligible, ...change }), false);
+    }
+});
 
 test("writes each supported ACL save status to the one-time notice key", () => {
     const storage = new MemoryStorage();

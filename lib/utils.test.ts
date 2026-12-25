@@ -134,6 +134,21 @@ it("preserves predefined login messages through the toast error sanitizer", () =
   }
 });
 
+it("shows the reason a same-password edit was rejected", () => {
+  const message = "New password must be different from the current password";
+  assert.equal(toUserFriendlyMessage(message, 400).description, message);
+});
+
+it("shows the warning when a password change cannot be confirmed", () => {
+  const message = "Password change could not be confirmed. Your password may or may not have changed. If you need to sign in, try the new password, then the old password.";
+  assert.equal(toUserFriendlyMessage(message, 400).description, message);
+});
+
+it("shows why a self-password edit could not be verified", () => {
+  const message = "Unable to verify the current password. The user was not changed.";
+  assert.equal(toUserFriendlyMessage(message, 502).description, message);
+});
+
 describe("prepareArg (#2209)", () => {
   it("keeps leading and trailing whitespace so 'trail ' is not sent as 'trail'", () => {
     assert.equal(prepareArg("trail "), "trail%20");

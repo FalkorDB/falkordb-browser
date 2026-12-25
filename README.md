@@ -53,7 +53,8 @@ behind a mobile shell.
   OpenAI, Groq, xAI, Ollama or LM Studio models.
 - **Administration.** Users and roles, database configuration, personal access tokens, and an
   OpenAPI reference served at `/docs`.
-  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password.
+  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password. Submitting a password that is already accepted for your user is rejected without changing the user or signing you out.
+  If a connection error prevents confirmation of the password change, the browser warns that it may or may not have succeeded. If you need to sign in, try the new password and then the old password.
   Existing TLS files are temporarily reused, but newly uploaded files take precedence; a client certificate and key must be uploaded together.
 
 See the [feature overview](readme-browser.md) for every page, panel and workflow.

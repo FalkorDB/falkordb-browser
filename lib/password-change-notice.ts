@@ -2,8 +2,37 @@ import type { AclSaveStatus } from "../app/api/user/model.ts";
 
 export const PASSWORD_CHANGE_NOTICE_KEY = "passwordChangeNotice";
 export const PASSWORD_CHANGE_LOGOUT_TARGET_KEY = "passwordChangeLogoutTarget";
+export const PASSWORD_CHANGE_RECOVERY_EVENT = "password-change-recovery";
+
+export type PasswordChangeRecovery = {
+    connection: { host: string; port: number; username: string; tls: boolean };
+    aclSaveStatus: AclSaveStatus;
+};
 
 let passwordChangeLogoutTarget: string | undefined;
+let passwordChangeRecovery: { details: PasswordChangeRecovery; stillApplicable: () => boolean } | undefined;
+
+export function queuePasswordChangeRecovery(details: PasswordChangeRecovery, stillApplicable: () => boolean): void {
+    passwordChangeRecovery = { details, stillApplicable };
+}
+
+export function consumePasswordChangeRecovery(): PasswordChangeRecovery | undefined {
+    const pending = passwordChangeRecovery;
+    passwordChangeRecovery = undefined;
+    return pending?.stillApplicable() ? pending.details : undefined;
+}
+
+export function shouldApplyPasswordChangeRecovery(options: {
+    status: "loading" | "authenticated" | "unauthenticated";
+    explicitTarget: boolean;
+    interacted: boolean;
+    signingIn: boolean;
+}): boolean {
+    return options.status === "unauthenticated"
+        && !options.explicitTarget
+        && !options.interacted
+        && !options.signingIn;
+}
 
 export function getPasswordChangeSignOutTarget(
     responseUrl: string | null | undefined,
