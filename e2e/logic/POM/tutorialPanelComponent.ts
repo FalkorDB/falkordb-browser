@@ -108,28 +108,27 @@ export default class TutorialPanel extends GraphPage {
   }
 
   async scrollTutorialCanvas(deltaY: number): Promise<void> {
-    const box = await this.canvasElement.boundingBox();
-    if (!box) throw new Error("Tutorial canvas has no bounding box");
-    await this.page.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
+    const { x, y } = await this.reachablePoint("falkordb-canvas", 1 / 4);
+    await this.page.mouse.move(x, y);
     await this.page.mouse.wheel(0, deltaY);
   }
 
   /**
-   * The centre of a tutorial target, once a pointer event there reaches it.
+   * A point of a tutorial target, by default its centre, once a pointer event there reaches it.
    * Uses .first() to mirror document.querySelector when the selector matches
    * several elements (e.g. all 15 preset color buttons). The step panel slides
    * to its new place over 300 ms and can pass over the target meanwhile; an
    * event that lands on the panel is lost, so wait until the panel has settled
    * and the point is clear.
    */
-  private async reachableCenter(selector: string): Promise<{ x: number; y: number }> {
+  private async reachablePoint(selector: string, xFraction = 1 / 2): Promise<{ x: number; y: number }> {
     const target = this.page.locator(selector).first();
     await waitForElementToBeVisible(target);
-    let center = { x: 0, y: 0 };
+    let point = { x: 0, y: 0 };
     await expect.poll(async () => {
       const box = await target.boundingBox();
       if (!box) return false;
-      center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      point = { x: box.x + box.width * xFraction, y: box.y + box.height / 2 };
       return this.page.evaluate(({ selector: sel, x, y }) => {
         const panel = document.querySelector(".fixed.bg-background h3")?.closest(".fixed");
         if (panel?.getAnimations().some(animation => animation.playState === "running")) return false;
@@ -137,14 +136,14 @@ export default class TutorialPanel extends GraphPage {
         // The forwarding overlay sits over the target; passthrough steps let events reach it directly.
         return !!hit && (hit.matches('[data-tutorial-overlay="true"][style*="z-index: 51"]')
           || !!document.querySelector(sel)?.contains(hit));
-      }, { selector, ...center });
+      }, { selector, ...point });
     }, { message: `Tutorial target ${selector} never became reachable` }).toBe(true);
-    return center;
+    return point;
   }
 
   /** Click a tutorial target; the overlay over it forwards the click. */
   async clickTutorialTarget(selector: string): Promise<void> {
-    const { x, y } = await this.reachableCenter(selector);
+    const { x, y } = await this.reachablePoint(selector);
     await this.page.mouse.click(x, y);
   }
 
@@ -152,7 +151,7 @@ export default class TutorialPanel extends GraphPage {
    * Perform a mousedown on the tutorial target element.
    */
   async mousedownTutorialTarget(selector: string): Promise<void> {
-    const { x, y } = await this.reachableCenter(selector);
+    const { x, y } = await this.reachablePoint(selector);
     await this.page.mouse.move(x, y);
     await this.page.mouse.down();
     await this.page.mouse.up();
@@ -160,7 +159,7 @@ export default class TutorialPanel extends GraphPage {
 
   /** Move the pointer onto a tutorial target once and leave it resting there. */
   async restPointerOnTutorialTarget(selector: string): Promise<void> {
-    const { x, y } = await this.reachableCenter(selector);
+    const { x, y } = await this.reachablePoint(selector);
     await this.page.mouse.move(x, y);
   }
 
@@ -176,7 +175,7 @@ export default class TutorialPanel extends GraphPage {
     nextStepTitle?: string,
     expectVisibleSelector?: string
   ): Promise<void> {
-    const { x: cx, y: cy } = await this.reachableCenter(selector);
+    const { x: cx, y: cy } = await this.reachablePoint(selector);
     const expected = expectVisibleSelector
       ? this.page.locator(expectVisibleSelector).first()
       : null;

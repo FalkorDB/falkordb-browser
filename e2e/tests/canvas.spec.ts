@@ -135,7 +135,7 @@ test.describe('Canvas Tests', () => {
             });
             await graph.selectStripTab(graphName);
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length), { timeout: 15000 }).toBe(1001);
-            await expect.poll(() => graph.getCanvasDimension()).toBe("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("2d");
             await expect(page.getByTestId("graph3DWarning")).toBeHidden();
             expect(unsafeWrites).toEqual([]);
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>

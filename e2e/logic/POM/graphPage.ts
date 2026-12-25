@@ -453,7 +453,12 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("toast").getByRole("button", { name: "Undo" });
   }
 
-  // Wait for the canvas engine to report "stopped" status.
+  /**
+   * Wait for the canvas engine to report "stopped" and for the fit that follows it.
+   * The canvas schedules that fit (its `zoomToFitDelay`, 50 ms) no later than it
+   * reports "stopped", and it would undo a zoom or move a node about to be clicked.
+   * A page timer of the same length started afterwards fires after it.
+   */
   async waitForCanvasAnimationToEnd(timeout = 4500): Promise<void> {
     const canvasContainer = this.page.locator("falkordb-canvas");
     const canvasCount = await canvasContainer.count();
@@ -466,6 +471,9 @@ export default class GraphPage extends BasePage {
 
     await expect(this.canvasElement, `Canvas animation did not stop within ${timeout}ms`)
       .toHaveAttribute("data-engine-status", "stopped", { timeout });
+    await this.page.evaluate(() => new Promise<void>((resolve) => {
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())), 50);
+    }));
   }
 
   async getCanvasScaling(): Promise<{ scaleX: number; scaleY: number }> {
@@ -610,14 +618,39 @@ export default class GraphPage extends BasePage {
     });
   }
 
+  /**
+   * Moves the pointer to a canvas position. The canvas looks up what is under
+   * the pointer in a hidden copy that it redraws at most every 800 ms, so just
+   * after a layout or zoom a press on a node can hit nothing. For a position on
+   * a node, follow the node until its tooltip shows that the canvas found it.
+   */
+  protected async pointAt(x: number, y: number): Promise<{ x: number; y: number }> {
+    const target = (await this.snapshotNodesScreenPositions())
+      .find((node) => Math.hypot(node.screenX - x, node.screenY - y) < 10);
+    if (!target) {
+      await this.page.mouse.move(x, y);
+      return { x, y };
+    }
+    let position = { x, y };
+    await expect.poll(async () => {
+      const node = (await this.snapshotNodesScreenPositions()).find(({ id }) => id === target.id);
+      if (!node) return false;
+      position = { x: node.screenX, y: node.screenY };
+      await this.page.mouse.move(position.x, position.y);
+      return this.nodeCanvasToolTip.isVisible();
+    }, { message: `the canvas must find node ${target.id} under the pointer` }).toBe(true);
+    return position;
+  }
+
   /** Selects a canvas element. The app defers selection until the
    *  double-click window has passed, so this waits it out. `additive` holds
    *  Shift, which is what ForceGraph reads to extend a selection instead of
    *  replacing it; `mouse.click` takes no modifiers, so the key is held. */
   async elementClick(x: number, y: number, additive = false): Promise<void> {
+    const point = await this.pointAt(x, y);
     if (additive) await this.page.keyboard.down("Shift");
     try {
-      await this.page.mouse.click(x, y);
+      await this.page.mouse.click(point.x, point.y);
     } finally {
       if (additive) await this.page.keyboard.up("Shift");
     }
@@ -627,7 +660,8 @@ export default class GraphPage extends BasePage {
   /** Expands/collapses a node. The second click lands inside the double-click
    *  window, so the pending selection is cancelled and only the expand runs. */
   async elementDoubleClick(x: number, y: number): Promise<void> {
-    await this.page.mouse.dblclick(x, y);
+    const point = await this.pointAt(x, y);
+    await this.page.mouse.dblclick(point.x, point.y);
     await this.page.waitForTimeout(400);
   }
 
@@ -2197,7 +2231,7 @@ export default class GraphPage extends BasePage {
     toX: number,
     toY: number
   ): Promise<void> {
-    await this.page.mouse.move(fromX, fromY);
+    await this.pointAt(fromX, fromY);
     await this.page.mouse.down();
     await this.page.mouse.move(toX, toY);
     await this.page.mouse.up();

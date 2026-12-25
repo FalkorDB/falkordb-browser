@@ -393,6 +393,9 @@ test.describe("@admin Graph tabs", () => {
         const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
         let signedOut = false;
         let syncRequested = false;
+        // The page has seen that it is signed out.
+        let signOutSeen = false;
+        const syncAnswered = Promise.withResolvers<void>();
         let signedOutRequests = 0;
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") {
@@ -400,13 +403,16 @@ test.describe("@admin Graph tabs", () => {
                 await syncGate;
                 signedOut = true;
             }
-            await route.fulfill({ json: signedOut ? null : session });
+            const signOutAnswer = signedOut;
+            await route.fulfill({ json: signOutAnswer ? null : session });
+            if (signOutAnswer) signOutSeen = true;
+            if (route.request().method() === "POST") syncAnswered.resolve();
         });
         await page.route("**/api/connections", route => route.fulfill({
             json: { connections },
         }));
         await page.route("**/api/graph", route => {
-            if (signedOut) signedOutRequests += 1;
+            if (signOutSeen) signedOutRequests += 1;
             return route.fulfill({ json: { opts: [graphOne, graphTwo] } });
         });
         try {
@@ -420,7 +426,8 @@ test.describe("@admin Graph tabs", () => {
             });
             await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
             releaseSync();
-            await page.waitForLoadState("networkidle");
+            await syncAnswered.promise;
+            await expect(page.getByRole("button", { name: "Log in" })).toBeEnabled();
             expect(signedOutRequests).toBe(0);
         } finally {
             releaseSync();
