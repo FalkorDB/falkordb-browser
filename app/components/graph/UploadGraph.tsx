@@ -99,6 +99,13 @@ function isBlobDirectUploadTarget(value: unknown): value is BlobDirectUploadTarg
         && typeof value.contentType === "string";
 }
 
+/**
+ * Pins a CSV request to this tab's connection. The file belongs to the connection's database
+ * user, and without the header the server uses the connection that was selected last.
+ */
+const connectionHeaders = (connectionId: string | null): Record<string, string> =>
+    connectionId ? { "X-Connection-Id": connectionId } : {};
+
 async function uploadCsvToS3PresignedUrl(
     file: File,
     target: S3DirectUploadTarget,
@@ -240,8 +247,9 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
         void fetch(`/api/csv-temp/${encodeURIComponent(key)}`, {
             method: "DELETE",
             credentials: "same-origin",
+            headers: connectionHeaders(activeConnectionId),
         }).catch(() => undefined);
-    }, []);
+    }, [activeConnectionId]);
 
     const openFilePreview = useCallback(async (
         file: File,
@@ -579,7 +587,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             const directInit = await fetch("/api/csv-temp/direct", {
                 method: "POST",
                 credentials: "same-origin",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...connectionHeaders(activeConnectionId) },
                 body: JSON.stringify({
                     filename: file.name,
                     contentType: file.type || "text/csv",

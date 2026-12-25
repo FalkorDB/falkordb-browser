@@ -99,6 +99,7 @@ export function openLocalCsvReadStream(owner: string, key: string): fs.ReadStrea
 
 export class LocalCsvStorage implements CsvStorageProvider {
     private readonly quota = new StorageQuota(getCsvTempBaseDir(), getCsvStorageLimits());
+    private cleaning: Promise<unknown> | null = null;
 
     async store(owner: string, key: string, body: Readable): Promise<void> {
         const filePath = safeFilePath(owner, key);
@@ -108,7 +109,9 @@ export class LocalCsvStorage implements CsvStorageProvider {
         const tempPath = `${filePath}.part`;
         try {
             // Without a scheduled cleanup, abandoned files would use up the quota for good.
-            await this.cleanupExpired(getCsvTempCleanupCutoffMs());
+            // Uploads that start meanwhile share the cleanup, which reads every file's age.
+            this.cleaning ??= this.cleanupExpired(getCsvTempCleanupCutoffMs()).finally(() => { this.cleaning = null; });
+            await this.cleaning;
             await this.quota.store(owner, [tempPath, filePath], async (meter) => {
                 await pipeline(body, meter, fs.createWriteStream(tempPath));
                 await fs.promises.rename(tempPath, filePath);
