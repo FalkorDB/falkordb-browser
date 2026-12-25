@@ -218,7 +218,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
             try {
                 const startEpoch = getConnectionEpoch();
                 const cid = getActiveConnectionIdGlobal();
-                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/nodes`, toast, setIndicator, { connectionId: cid }) as { nodes?: number };
+                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/nodes`, toast, setIndicator, { connectionId: cid, missingGraphExpected: true }) as { nodes?: number };
                 if (getConnectionEpoch() !== startEpoch) return "N/A";
 
                 if (result.nodes == null || !Number.isFinite(Number(result.nodes))) return "N/A";
@@ -234,7 +234,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
             try {
                 const startEpoch = getConnectionEpoch();
                 const cid = getActiveConnectionIdGlobal();
-                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/edges`, toast, setIndicator, { connectionId: cid }) as { edges?: number };
+                const result = await getSSEGraphResult(`api/graph/${prepareArg(opt)}/count/edges`, toast, setIndicator, { connectionId: cid, missingGraphExpected: true }) as { edges?: number };
                 if (getConnectionEpoch() !== startEpoch) return "N/A";
 
                 if (result.edges == null || !Number.isFinite(Number(result.edges))) return "N/A";

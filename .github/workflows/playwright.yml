@@ -296,7 +296,7 @@ jobs:
           # 3 parallel workers exceed the default 200 req/min per API path.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           status=0
@@ -471,7 +471,7 @@ jobs:
           export PAT_FALKORDB_USERNAME=default
           export PAT_FALKORDB_GRAPH_NAME=token_management
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --project="[Stateless] - Chromium" --workers=1 --reporter=dot,list,html
@@ -700,7 +700,7 @@ jobs:
           E2E_AUTH_SERVER_LOG: nextjs.log
         run: |
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --workers=1 --reporter=dot,list,html --project="[TLS - Chromium]" --project="[TLS - Firefox]"
@@ -853,7 +853,7 @@ jobs:
           # default 200 req/min on /api/auth/session; a 429 there signs the page out.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --grep "@cluster" --workers=4 --reporter=dot,list,html
