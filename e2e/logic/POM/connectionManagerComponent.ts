@@ -164,6 +164,12 @@ export default class ConnectionManagerComponent extends BasePage {
             new URL(response.url()).pathname === "/api/connections" && response.request().method() === "POST");
     }
 
+    waitForRemoveConnectionResponse(connectionId: string): Promise<Response> {
+        return this.page.waitForResponse(response =>
+            new URL(response.url()).pathname === `/api/connections/${encodeURIComponent(connectionId)}`
+            && response.request().method() === "DELETE");
+    }
+
     async getConnectionId(username: string): Promise<string | undefined> {
         return ConnectionManagerComponent.connectionIdOf(this.connectionForUser(username), `Connection ${username}`);
     }
