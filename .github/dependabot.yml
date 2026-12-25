@@ -23,7 +23,7 @@ updates:
       # (supports TypeScript below 6.1), the unit tests and coverage-report.mjs need
       # that API. Stay on 6.x until typescript-eslint supports 7.
       - dependency-name: "typescript"
-        versions: [">=7.0.0"]
+        versions: ["7.x"]
 
       # eslint-plugin-react (pulled in transitively by eslint-config-next) has no
       # ESLint 10 compatible release yet: its latest (7.37.x) peer-caps at
