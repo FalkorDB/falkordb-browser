@@ -4,10 +4,12 @@ import { getClient } from "../auth/[...nextauth]/options";
 import { getCsvStorageProvider, getResolvedCsvStorageMode } from "@/app/lib/csv-storage";
 import { generateCsvKey, hashOwner } from "@/app/lib/csv-key";
 import { CSV_UPLOAD_ENABLED } from "@/lib/graphUpload";
+import { generalRateLimit } from "@/lib/rateLimiter";
 import { streamCsvUpload } from "./stream-csv";
 import { uploadUserId } from "@/app/lib/storageQuota";
 
-export const OPTIONS = corsPreflight;
+// The proxy does not run for this route (see its matcher), so apply its rate limit here.
+export const OPTIONS = (request: NextRequest) => generalRateLimit(request) ?? corsPreflight(request);
 
 /**
  * Upload a CSV file into per-user temporary storage.
@@ -23,6 +25,9 @@ export const OPTIONS = corsPreflight;
  * keep it for retry and rely on the scheduled cleanup.
  */
 export async function POST(request: NextRequest) {
+    const limited = generalRateLimit(request);
+    if (limited) return limited;
+
     if (!CSV_UPLOAD_ENABLED) {
         return NextResponse.json(
             { message: "CSV upload is temporarily disabled." },

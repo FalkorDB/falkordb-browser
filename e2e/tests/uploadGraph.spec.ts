@@ -436,6 +436,33 @@ test.describe("Upload Graph – Load CSV", () => {
     expect(uploadedNames).toEqual([CSV_FILE_NAME, CSV_FILE_NAME, CSV_FILE_NAME]);
   });
 
+  test(`@admin A CSV over the size limit is refused before it is uploaded`, async () => {
+    graphName = getRandomString("csvTooLarge");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    let uploads = 0;
+    await page.route("**/api/csv-temp", (route) => {
+      uploads += 1;
+      return route.continue();
+    });
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "csv-too-large-"));
+    try {
+      const file = path.join(directory, "large.csv");
+      fs.writeFileSync(file, "name\nalice\n");
+      fs.truncateSync(file, 101 * 1024 * 1024);
+      await graph.openUploadDialog(graphName);
+      await graph.selectUploadTab("csv");
+      await graph.setUploadFile(file);
+      await graph.csvUploadTempConfirm.click();
+      await expect(graph.errorToast).toContainText("File exceeds the 100 MB limit.");
+      await expect(graph.csvUploadTempConfirm).toBeEnabled();
+      expect(uploads).toBe(0);
+    } finally {
+      fs.rmSync(directory, { recursive: true });
+    }
+  });
+
   test(`@admin A malformed direct upload target keeps the CSV available for a successful retry`, async () => {
     graphName = getRandomString("csvDirectRetry");
     await apiCall.addGraph(graphName);
