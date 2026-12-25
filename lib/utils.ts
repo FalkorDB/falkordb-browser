@@ -2224,6 +2224,17 @@ export async function fetchOptions(
   return { opts, autoSelect: opts.length === 1 ? formatName(opts[0]) : null };
 }
 
+const DEFAULT_CAPTION_KEYS: [string, boolean][] = [["name", false], ["title", false]];
+
+/** Reads stored caption keys: accepts the old string[] format and drops entries that are neither. */
+export function normalizeCaptionKeys(raw: unknown): [string, boolean][] {
+  if (!Array.isArray(raw)) return DEFAULT_CAPTION_KEYS;
+  return raw.flatMap((item: unknown): [string, boolean][] => {
+    if (typeof item === "string") return [[item, false]];
+    return Array.isArray(item) && typeof item[0] === "string" ? [[item[0], item[1] === true]] : [];
+  });
+}
+
 export const areCaptionKeysEqual = (left: [string, boolean][], right: [string, boolean][]) =>
   left.length === right.length && left.every((key, index) => key[0] === right[index][0] && key[1] === right[index][1]);
 

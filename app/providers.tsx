@@ -3,7 +3,7 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { areCaptionKeysEqual, fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, normalizeCaptionKeys, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
@@ -566,7 +566,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [currentTab, setCurrentTab] = useState<Tab>("Graph");
   const [newSecretKey, setNewSecretKey] = useState("");
   const [secretKey, setSecretKey] = useState("");
-  const [hasChanges, setHasChanges] = useState(false);
   const [newMaxSavedMessages, setNewMaxSavedMessages] = useState(0);
   const [maxSavedMessages, setMaxSavedMessages] = useState(0);
   const [chatApiKeys, setChatApiKeys] = useState<ChatApiKey[]>([]);
@@ -743,6 +742,28 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   const dataHash = useMemo(() => JSON.stringify(graph.Data), [graph.Data]);
 
+  // Derived while rendering, not in an effect, so it is never a render behind the drafts.
+  const hasChanges =
+    newTimeout !== timeout ||
+    newLimit !== limit ||
+    newDefaultQuery !== defaultQuery ||
+    newRunDefaultQuery !== runDefaultQuery ||
+    newRefreshInterval !== refreshInterval ||
+    newMaxTabs !== maxTabs ||
+    newGraphsSortOrder !== graphsSortOrder ||
+    newMaxSavedMessages !== maxSavedMessages ||
+    !areCaptionKeysEqual(newCaptionsKeys, captionsKeys) ||
+    newShowPropertyKeyPrefix !== showPropertyKeyPrefix ||
+    newCypherOnly !== cypherOnly ||
+    newColumnWidth !== columnWidth ||
+    newRowHeight !== rowHeight ||
+    newRowHeightExpandMultiple !== rowHeightExpandMultiple ||
+    newMaxItemsForSearch !== maxItemsForSearch ||
+    newChatModelSource !== chatModelSource ||
+    newLocalLlmProvider !== localLlmProvider ||
+    newLocalLlmEndpoint !== localLlmEndpoint ||
+    newModel !== model;
+
   const browserSettingsContext = useMemo(() => ({
     newSettings: {
       querySettings: {
@@ -799,7 +820,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       graphInfo: { showMemoryUsage, refreshInterval, setRefreshInterval, maxItemsForSearch, setMaxItemsForSearch },
     },
     hasChanges,
-    setHasChanges,
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
@@ -861,9 +881,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       localStorage.setItem(LOCAL_LLM_PROVIDER_STORAGE_KEY, normalizeLocalProvider(newLocalLlmProvider));
       localStorage.setItem(LOCAL_LLM_ENDPOINT_STORAGE_KEY, normalizeLocalLlmEndpoint(newLocalLlmProvider, newLocalLlmEndpoint));
       localStorage.setItem("model", sanitizeModelName(newModel));
-      // Reset has changes
-      setHasChanges(false);
-
       // Show success toast
       toast({
         title: "Settings saved",
@@ -892,7 +909,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewLocalLlmProvider(localLlmProvider);
       setNewLocalLlmEndpoint(localLlmEndpoint);
       setNewModel(model);
-      setHasChanges(false);
     }
 
   }), [defaultQuery, hasChanges, lastLimit, limit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
@@ -2360,15 +2376,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         console.error("Failed to parse query history from localStorage", error);
       }
       try {
-        const raw = JSON.parse(localStorage.getItem("captionsKeys") || '[["name", false], ["title", false]]');
-        // Migrate from old string[] format to [string, boolean][] tuple format
-        const normalized: [string, boolean][] = Array.isArray(raw)
-          ? raw.map((item: unknown) => typeof item === 'string' ? [item, false] as [string, boolean] : item as [string, boolean])
-          : [['name', false], ['title', false]];
-        setCaptionsKeys(normalized);
+        setCaptionsKeys(normalizeCaptionKeys(JSON.parse(localStorage.getItem("captionsKeys") || "null")));
       } catch (error) {
         console.error("Failed to parse captions keys from localStorage", error);
-        setCaptionsKeys([['name', false], ['title', false]]);
+        setCaptionsKeys(normalizeCaptionKeys(null));
       }
       const storedTimeout = localStorage.getItem("timeout");
       let timeoutVal: number;
