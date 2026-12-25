@@ -201,6 +201,17 @@ test("cleanupExpired keeps temp files newer than the cutoff", async () => {
     assert.ok(fs.existsSync(path.join(getCsvTempBaseDir(), OWNER_B, `${key}.csv`)));
 });
 
+test("uploads that start together share one cleanup", async (t) => {
+    const storage = new LocalCsvStorage();
+    const cleanup = t.mock.method(storage, "cleanupExpired");
+    const keys = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+    await Promise.all(keys.map((key) => storage.store(OWNER_B, key, Readable.from(["a\n1\n"]))));
+    assert.equal(cleanup.mock.callCount(), 1);
+    await storage.store(OWNER_B, keys[0], Readable.from(["a\n1\n"]));
+    assert.equal(cleanup.mock.callCount(), 2);
+    await Promise.all(keys.map((key) => storage.delete(OWNER_B, key)));
+});
+
 test("store refuses an upload over the user's quota, after deleting expired files", async (t) => {
     const previous = process.env.CSV_MAX_FILE_SIZE_MB;
     process.env.CSV_MAX_FILE_SIZE_MB = "1";

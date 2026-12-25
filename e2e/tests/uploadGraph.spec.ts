@@ -470,6 +470,7 @@ test.describe("Upload Graph – Load CSV", () => {
     const page = await browser.getPage();
     const uploaded: Array<{ body: Buffer; method: string | undefined; marker: string | string[] | undefined }> = [];
     const imports: unknown[] = [];
+    const connections: Array<string | undefined> = [];
     let preparations = 0;
     const storage = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -488,6 +489,7 @@ test.describe("Upload Graph – Load CSV", () => {
       const address = storage.address();
       assert.ok(address && typeof address !== "string");
       await page.route("**/api/csv-temp/direct", async (route) => {
+        connections.push(route.request().headers()["x-connection-id"]);
         preparations += 1;
         await route.fulfill({ json: preparations === 1
           ? { key: "direct-key", upload: { type: "s3-presigned-put", method: "POST" } }
@@ -499,6 +501,7 @@ test.describe("Upload Graph – Load CSV", () => {
       await page.route("**/mock-direct-csv", (route) =>
         route.continue({ url: `http://127.0.0.1:${address.port}/mock-direct-csv` }));
       await page.route(`**/api/graph/${graphName}/load-csv`, async (route) => {
+        connections.push(route.request().headers()["x-connection-id"]);
         imports.push(route.request().postDataJSON());
         await route.fulfill({ json: { message: "Direct import accepted" } });
       });
@@ -521,6 +524,10 @@ test.describe("Upload Graph – Load CSV", () => {
       await expect(graph.toast).toContainText("Direct import accepted");
       expect(preparations).toBe(2);
       expect(imports).toEqual([{ key: "direct-key", withHeaders: true, body: CSV_LOAD_BODY }]);
+      // The file belongs to the connection's user, so upload and import must name the same one.
+      const connectionId = await graph.getActiveConnectionId();
+      expect(connectionId).toBeTruthy();
+      expect(connections).toEqual([connectionId, connectionId, connectionId]);
     } finally {
       await new Promise<void>((resolve, reject) => storage.close((error) => error ? reject(error) : resolve()));
     }
@@ -553,7 +560,9 @@ test.describe("Upload Graph – Load CSV", () => {
     await graph.csvUploadTempConfirm.click();
     await expect(graph.loadCsvRunConfirm).toBeVisible();
     expect(uploads).toBe(2);
+    const deletion = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/api/csv-temp/direct-key"));
     await graph.clickUploadCancel();
+    expect((await deletion).headers()["x-connection-id"]).toBe(await graph.getActiveConnectionId());
   });
 
   test(`@admin Upload CSV button is disabled until a CSV file is selected`, async () => {

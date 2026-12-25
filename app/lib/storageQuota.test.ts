@@ -105,24 +105,58 @@ test("an upload that finishes while another one is measured counts once", async 
     const { readdir } = fs;
     const measured = t.mock.method(fs, "readdir", async (...args: Parameters<typeof readdir>) => {
         measured.mock.restore();
-        // One upload was running already, and another one both starts and finishes now.
         rename.resolve();
         await running;
-        await store("2", 3);
         return readdir(...args);
     });
-    await store("3", 3);
-    assert.deepEqual((await fs.readdir(dir)).sort(), ["1", "2", "3"]);
-    await assert.rejects(store("4", 1), refusedWith(413));
+    await store("2", 6);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ["1", "2"]);
+    await assert.rejects(store("3", 1), refusedWith(413));
+});
+
+test("uploads that start during a measurement share the next one, and a failed one does not stop later uploads", async (t) => {
+    const { base, quota, upload } = await storage(t);
+    await upload("bob", "old", 5);
+    const { readdir } = fs;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let measurements = 0;
+    t.mock.method(fs, "readdir", async (...args: Parameters<typeof readdir>) => {
+        measurements += 1;
+        if (measurements === 2) throw Object.assign(new Error("denied"), { code: "EACCES" });
+        if (measurements === 1) {
+            started.resolve();
+            await release.promise;
+        }
+        return readdir(...args);
+    });
+    const store = (name: string) => quota.store("ann", [path.join(base, "ann", name)], async () => name);
+    const first = store("first");
+    await started.promise;
+    const others = Promise.allSettled(Array.from({ length: 20 }, (_, index) => store(`other-${index}`)));
+    release.resolve();
+    assert.equal(await first, "first");
+    for (const result of await others) assert.equal(result.status, "rejected");
+    assert.equal(measurements, 2);
+
+    // Together again: the limits hold for uploads that share a measurement.
+    const results = await Promise.allSettled([upload("bob", "1", 3), upload("bob", "2", 3), upload("cat", "1", 10)]);
+    assert.deepEqual(results.map(({ status }) => status).sort(), ["fulfilled", "fulfilled", "rejected"]);
+    assert.ok(measurements <= 4);
+    assert.equal((await fs.stat(path.join(base, "cat", "1"))).size, 10);
 });
 
 test("a file deleted while it is measured counts as free, and an unreadable directory fails", async (t) => {
     const { upload } = await storage(t);
     await upload("ann", "1", 10);
-    const stat = t.mock.method(fs, "stat", async () => { throw new Error("gone"); });
+    const stat = t.mock.method(fs, "stat", async () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); });
     await upload("ann", "2", 10);
     assert.equal(stat.mock.callCount(), 1);
     stat.mock.restore();
+
+    const unreadable = t.mock.method(fs, "stat", async () => { throw Object.assign(new Error("broken"), { code: "EIO" }); });
+    await assert.rejects(upload("ann", "3", 1), /broken/);
+    unreadable.mock.restore();
 
     t.mock.method(fs, "readdir", async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
     await assert.rejects(upload("ann", "3", 1), /denied/);
