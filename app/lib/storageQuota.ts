@@ -40,7 +40,7 @@ async function measure(base: string, owner: string, skip: (file: string) => bool
     return usage;
 }
 
-type Upload = { owner: string; file: string; bytes: number };
+type Upload = { owner: string; files: readonly string[]; bytes: number };
 
 /**
  * The stored files are measured once, when an upload starts. The bytes accepted for uploads
@@ -50,6 +50,8 @@ type Upload = { owner: string; file: string; bytes: number };
  */
 export class StorageQuota {
     private readonly uploads = new Set<Upload>();
+    /** For each measurement in progress, the files of uploads that `accepted` counts for it. */
+    private readonly measuring = new Set<Set<string>>();
     /** Bytes accepted since no upload was running. */
     private readonly accepted = { total: 0, by: new Map<string, number>() };
     private readonly base: string;
@@ -61,14 +63,15 @@ export class StorageQuota {
     }
 
     isWriting(file: string): boolean {
-        return [...this.uploads].some((upload) => upload.file === file);
+        return [...this.uploads].some((upload) => upload.files.includes(file));
     }
 
     /**
-     * Runs `write`, which writes `owner`'s upload to `file` through the given stream. The
-     * stream fails with StorageQuotaError at a limit.
+     * Runs `write`, which writes `owner`'s upload through the given stream. The stream fails
+     * with StorageQuotaError at a limit. `files` are all paths the upload has meanwhile, such as
+     * a temporary one and the one it is renamed to.
      */
-    async store<T>(owner: string, file: string, write: (meter: Transform) => Promise<T>): Promise<T> {
+    async store<T>(owner: string, files: readonly string[], write: (meter: Transform) => Promise<T>): Promise<T> {
         const { accepted, uploads } = this;
         const { userBytes, totalBytes } = this.limits;
         const by = () => accepted.by.get(owner) ?? 0;
@@ -76,10 +79,15 @@ export class StorageQuota {
         const sum = (list: Upload[]) => list.reduce((bytes, other) => bytes + other.bytes, 0);
         const baseUser = sum(running.filter((other) => other.owner === owner)) - by();
         const baseTotal = sum(running) - accepted.total;
-        const upload = { owner, file, bytes: 0 };
+        const upload = { owner, files, bytes: 0 };
         uploads.add(upload);
+        // Also skip what finishes during the measurement, or its bytes would count twice.
+        const skip = new Set([...uploads].flatMap((other) => other.files));
+        this.measuring.forEach((other) => files.forEach((file) => other.add(file)));
+        this.measuring.add(skip);
         try {
-            const used = await measure(this.base, owner, (path) => this.isWriting(path));
+            const used = await measure(this.base, owner, (file) => skip.has(file))
+                .finally(() => this.measuring.delete(skip));
             return await write(new Transform({
                 transform: (chunk: Buffer, _encoding, callback) => {
                     if (used.user + baseUser + by() + chunk.length > userBytes) {

@@ -109,7 +109,7 @@ export class LocalCsvStorage implements CsvStorageProvider {
         try {
             // Without a scheduled cleanup, abandoned files would use up the quota for good.
             await this.cleanupExpired(getCsvTempCleanupCutoffMs());
-            await this.quota.store(owner, tempPath, async (meter) => {
+            await this.quota.store(owner, [tempPath, filePath], async (meter) => {
                 await pipeline(body, meter, fs.createWriteStream(tempPath));
                 await fs.promises.rename(tempPath, filePath);
             });

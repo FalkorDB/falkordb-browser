@@ -126,15 +126,19 @@ async function streamToDisk(
       if (!terminalError) terminalError = { error, status };
     };
 
-    // An oversized file fails the upload, so stop reading the request there
-    // instead of draining the rest of the body through the parser.
+    // A refused file fails the upload, so stop reading the request there. The parser is done
+    // then: with the file's stream destroyed, it may never close by itself.
     let source: Readable | null = null;
     let aborted = false;
-    const rejectTooLarge = () => {
-      recordError(413, "File is too large.");
+    const stopReading = () => {
       if (aborted) return;
       aborted = true;
+      busboyClosed = true;
       source?.destroy();
+    };
+    const rejectTooLarge = () => {
+      recordError(413, "File is too large.");
+      stopReading();
     };
 
     // Resolve only once busboy has closed AND any in-flight store has settled, so
@@ -251,7 +255,7 @@ async function streamToDisk(
           });
 
           uploadQuota
-            .store(getUploadOwner(userId), tempFilePath, async (meter) => {
+            .store(getUploadOwner(userId), [tempFilePath, filePath], async (meter) => {
               await pipeline(fileStream, sizeGuard, meter, fs.createWriteStream(tempFilePath));
               if (!sizeLimitHit) {
                 await fs.promises.rename(tempFilePath, filePath);
@@ -263,16 +267,16 @@ async function streamToDisk(
               settleIfReady();
             })
             .catch(async (err: unknown) => {
-              fileStream.resume(); // drain so busboy can finish cleanly
-              await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
-                if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
-              });
               if (err instanceof StorageQuotaError) {
                 recordError(err.status, err.message);
               } else if (!sizeLimitHit) {
                 console.error("Stream pipeline error:", err);
                 recordError(500, "Failed to store uploaded file.");
               }
+              stopReading();
+              await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
+                if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
+              });
               storeSettled = true;
               settleIfReady();
             });
