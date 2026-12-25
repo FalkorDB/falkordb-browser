@@ -20,24 +20,31 @@ export interface StorageLimits {
     totalBytes: number;
 }
 
-/** Bytes of all files under `<base>/<owner>/`, for one owner and for all, without the ones to `skip`. */
-async function measure(base: string, owner: string, skip: (file: string) => boolean): Promise<{ user: number; total: number }> {
-    const usage = { user: 0, total: 0 };
-    const entries = await fs.promises.readdir(base, { recursive: true, withFileTypes: true })
-        .catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return [];
-            throw error;
-        });
-    const ownerDir = path.join(base, owner);
-    await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+interface StoredFiles {
+    total: number;
+    byDirectory: Map<string, number>;
+    byFile: Map<string, number>;
+}
+
+/** The bytes of all files under `base`. */
+async function measure(base: string): Promise<StoredFiles> {
+    const stored: StoredFiles = { total: 0, byDirectory: new Map(), byFile: new Map() };
+    const missing = (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+    };
+    const entries = await fs.promises.readdir(base, { recursive: true, withFileTypes: true }).catch(missing) ?? [];
+    // Wait for all of them, also when one fails, so that the next measurement does not overlap.
+    const results = await Promise.allSettled(entries.filter((entry) => entry.isFile()).map(async (entry) => {
         const file = path.join(entry.parentPath, entry.name);
-        if (skip(file)) return;
         // A file may be deleted meanwhile, which only frees space.
-        const size = await fs.promises.stat(file).then((stat) => stat.size, () => 0);
-        usage.total += size;
-        if (entry.parentPath === ownerDir) usage.user += size;
+        const size = (await fs.promises.stat(file).catch(missing))?.size ?? 0;
+        stored.total += size;
+        stored.byDirectory.set(entry.parentPath, (stored.byDirectory.get(entry.parentPath) ?? 0) + size);
+        stored.byFile.set(file, size);
     }));
-    return usage;
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+    return stored;
 }
 
 type Upload = { owner: string; files: readonly string[]; bytes: number };
@@ -50,8 +57,8 @@ type Upload = { owner: string; files: readonly string[]; bytes: number };
  */
 export class StorageQuota {
     private readonly uploads = new Set<Upload>();
-    /** For each measurement in progress, the files of uploads that `accepted` counts for it. */
-    private readonly measuring = new Set<Set<string>>();
+    private lastMeasurement: Promise<unknown> = Promise.resolve();
+    private nextMeasurement: Promise<StoredFiles> | null = null;
     /** Bytes accepted since no upload was running. */
     private readonly accepted = { total: 0, by: new Map<string, number>() };
     private readonly base: string;
@@ -64,6 +71,20 @@ export class StorageQuota {
 
     isWriting(file: string): boolean {
         return [...this.uploads].some((upload) => upload.files.includes(file));
+    }
+
+    /**
+     * Measures the stored files, once at a time: uploads that start during a measurement share
+     * the next one, so that many uploads and many files do not multiply.
+     */
+    private measure(): Promise<StoredFiles> {
+        this.nextMeasurement ??= this.lastMeasurement.then(() => {
+            this.nextMeasurement = null;
+            const measurement = measure(this.base);
+            this.lastMeasurement = measurement.catch(() => undefined);
+            return measurement;
+        });
+        return this.nextMeasurement;
     }
 
     /**
@@ -81,13 +102,18 @@ export class StorageQuota {
         const baseTotal = sum(running) - accepted.total;
         const upload = { owner, files, bytes: 0 };
         uploads.add(upload);
-        // Also skip what finishes during the measurement, or its bytes would count twice.
-        const skip = new Set([...uploads].flatMap((other) => other.files));
-        this.measuring.forEach((other) => files.forEach((file) => other.add(file)));
-        this.measuring.add(skip);
+        // `accepted` counts these, even if they finish before the measurement does. An upload that
+        // starts later writes nothing until then.
+        const counted = [...uploads].flatMap((other) => other.files);
         try {
-            const used = await measure(this.base, owner, (file) => skip.has(file))
-                .finally(() => this.measuring.delete(skip));
+            const stored = await this.measure();
+            const ownerDir = path.join(this.base, owner);
+            const used = { user: stored.byDirectory.get(ownerDir) ?? 0, total: stored.total };
+            counted.forEach((file) => {
+                const size = stored.byFile.get(file) ?? 0;
+                used.total -= size;
+                if (path.dirname(file) === ownerDir) used.user -= size;
+            });
             return await write(new Transform({
                 transform: (chunk: Buffer, _encoding, callback) => {
                     if (used.user + baseUser + by() + chunk.length > userBytes) {
