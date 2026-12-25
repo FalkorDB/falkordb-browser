@@ -32,6 +32,7 @@ jobs:
       contents: write       # edit the release
       pull-requests: read   # read the PRs it lists
       id-token: write       # lets the shared workflow find its own commit
+      copilot-requests: write # allow the shared workflow to use Copilot CLI
     uses: FalkorDB/.github/.github/workflows/release-notes.yml@main
     with:
       product: FalkorDB Browser
