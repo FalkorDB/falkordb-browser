@@ -3,7 +3,7 @@
     key_type rsa2048
 }
 
-https://127.0.0.1, https://localhost, https://minio.localhost, https://{$DOCKER_GATEWAY}, https://127.0.0.1:443, https://localhost:443, https://minio.localhost:443, https://{$DOCKER_GATEWAY}:443 {
+https://127.0.0.1, https://localhost, https://minio.localhost, https://172.17.0.1, https://127.0.0.1:443, https://localhost:443, https://minio.localhost:443, https://172.17.0.1:443 {
     log
 
     @allowedOrigin header_regexp Origin ^https?://(localhost|127\.0\.0\.1)(:3000)?$
@@ -27,7 +27,7 @@ https://127.0.0.1, https://localhost, https://minio.localhost, https://{$DOCKER_
     reverse_proxy minio:9000 {
         # Force a stable Host value for local 443 reads so SigV4 validation is
         # not sensitive to whether the client sends Host with ':443'.
-        header_up Host {$DOCKER_GATEWAY}
+        header_up Host 172.17.0.1
         header_down -Access-Control-Allow-Origin
         header_down -Access-Control-Allow-Methods
         header_down -Access-Control-Allow-Headers
@@ -47,7 +47,7 @@ https://127.0.0.1, https://localhost, https://minio.localhost, https://{$DOCKER_
     }
 }
 
-https://127.0.0.1:9443, https://localhost:9443, https://minio.localhost:9443, https://{$DOCKER_GATEWAY}:9443 {
+https://127.0.0.1:9443, https://localhost:9443, https://minio.localhost:9443, https://172.17.0.1:9443 {
     log
 
     @allowedOrigin header_regexp Origin ^https?://(localhost|127\.0\.0\.1)(:3000)?$
