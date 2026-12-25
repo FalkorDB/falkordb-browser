@@ -328,6 +328,9 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   `nix run .#e2e -- npm run test:e2e`: Playwright's downloaded browsers need the FHS
   environment that provides.
 * **End-to-end tests** (Playwright): `npm run test:e2e`
+  In CI, a test that passes only on retry is flaky and fails the run (`failOnFlakyTests` in
+  `playwright.config.ts`). Repeat a test with `npx playwright test <file> --repeat-each=10`.
+
   The TLS reauthentication test requires a dedicated application server whose output is
   captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
   with `--workers=1`; it checks the server-side cause of rejected TLS credentials.

@@ -388,7 +388,7 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number; missingGraphExpected?: boolean }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
@@ -581,6 +581,12 @@ export async function getSSEGraphResult(
       if (status === 401 && code === "SESSION_INVALID") {
         triggerSessionInvalidationSignOut();
         setIndicator("offline");
+        finishReject(new Error(message));
+        return;
+      }
+
+      // A graph that was deleted while its row was still listed is not worth a toast.
+      if (options?.missingGraphExpected && /empty key/i.test(message)) {
         finishReject(new Error(message));
         return;
       }

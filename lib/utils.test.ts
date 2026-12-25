@@ -951,6 +951,34 @@ describe("API URL normalization", () => {
     }
   });
 
+  it("stays quiet about a deleted graph only when the caller expects one", async () => {
+    const OriginalEventSource = globalThis.EventSource;
+    let listeners: Record<string, (event: MessageEvent) => void> = {};
+    globalThis.EventSource = class {
+      constructor() { listeners = {}; }
+
+      addEventListener(name: string, listener: (event: MessageEvent) => void) { listeners[name] = listener; }
+
+      close() {}
+    } as unknown as typeof EventSource;
+
+    try {
+      for (const [message, missingGraphExpected, expectedToasts] of [
+        ["ERR Invalid graph operation on empty key", true, 0],
+        ["ERR Invalid graph operation on empty key", false, 1],
+        ["Query timed out", true, 1],
+      ] as const) {
+        const toasts: unknown[] = [];
+        const result = getSSEGraphResult("api/graph/demo/count/nodes", t => { toasts.push(t); }, noopIndicator, { missingGraphExpected });
+        listeners.error({ data: JSON.stringify({ message, status: 400 }) } as MessageEvent);
+        await assert.rejects(result);
+        assert.equal(toasts.length, expectedToasts, `${message} (expected: ${missingGraphExpected})`);
+      }
+    } finally {
+      globalThis.EventSource = OriginalEventSource;
+    }
+  });
+
   it("posts query parameters as JSON while preserving connection routing", async () => {
     const originalFetch = globalThis.fetch;
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
