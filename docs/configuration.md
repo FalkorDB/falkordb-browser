@@ -331,9 +331,10 @@ GET).
 >   `CSV_LOCAL_LOAD_URI_MODE=file` and a shared `IMPORT_FOLDER` (see [Browser-only Docker image](#browser-only-docker-image)); no
 >   HTTPS needed.
 
-1. Start MinIO and create the private CSV temp bucket:
+1. Choose a password, start MinIO and create the private CSV temp bucket:
 
   ```bash
+  echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 16)" >> .env   # not committed
   docker compose -f docker-compose.minio.yml up -d
   ```
 
@@ -344,7 +345,7 @@ GET).
   ```env
   CSV_STORAGE=s3
   S3_ACCESS_KEY_ID=minioadmin
-  S3_SECRET_ACCESS_KEY=minioadmin
+  S3_SECRET_ACCESS_KEY=<MINIO_ROOT_PASSWORD from .env>
   S3_REGION=us-east-1
   S3_BUCKET=falkordb-csv-temp
   S3_ENDPOINT=https://minio.example.com   # must be HTTPS-reachable by FalkorDB
@@ -359,7 +360,8 @@ Notes:
 - Keep the bucket private (default in the init container).
 - Signed URLs are generated automatically for LOAD CSV and must be HTTPS-reachable by FalkorDB.
 - For local non-TLS MinIO (`http://localhost:9000`), prefer `CSV_STORAGE=local` with `CSV_LOCAL_LOAD_URI_MODE=file`.
-- MinIO console is available at `http://localhost:9001` (user/password: `minioadmin`/`minioadmin`).
+- MinIO console is available at `http://localhost:9001` (user `minioadmin`, password from `.env`).
+- The stack is for testing uploads on one machine. All its ports are bound to `127.0.0.1`, so a database in a container cannot download from it, and FalkorDB 6.4 refuses private addresses in any case. To test `LOAD CSV`, use `CSV_STORAGE=local` or a public S3-compatible store.
 
 ## Limits
 
