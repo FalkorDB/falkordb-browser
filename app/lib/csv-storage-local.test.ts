@@ -203,9 +203,27 @@ test("cleanupExpired keeps temp files newer than the cutoff", async () => {
 
 test("uploads that start together share one cleanup", async (t) => {
     const storage = new LocalCsvStorage();
-    const cleanup = t.mock.method(storage, "cleanupExpired");
+    const { mkdir } = fs.promises;
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let stores = 0;
+    t.mock.method(fs.promises, "mkdir", async (...args: Parameters<typeof mkdir>) => {
+        const made = await mkdir(...args);
+        stores += 1;
+        if (stores === 2) ready.resolve();
+        return made;
+    });
+    const cleanupExpired = storage.cleanupExpired.bind(storage);
+    const cleanup = t.mock.method(storage, "cleanupExpired", async (cutoff: number) => {
+        await release.promise;
+        return cleanupExpired(cutoff);
+    });
     const keys = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
-    await Promise.all(keys.map((key) => storage.store(OWNER_B, key, Readable.from(["a\n1\n"]))));
+    const together = Promise.all(keys.map((key) => storage.store(OWNER_B, key, Readable.from(["a\n1\n"]))));
+    await ready.promise;
+    await new Promise((resolve) => { setImmediate(resolve); });
+    release.resolve();
+    await together;
     assert.equal(cleanup.mock.callCount(), 1);
     await storage.store(OWNER_B, keys[0], Readable.from(["a\n1\n"]));
     assert.equal(cleanup.mock.callCount(), 2);

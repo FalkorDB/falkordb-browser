@@ -33,7 +33,8 @@ async function measure(base: string): Promise<StoredFiles> {
         if (error.code !== "ENOENT") throw error;
     };
     const entries = await fs.promises.readdir(base, { recursive: true, withFileTypes: true }).catch(missing) ?? [];
-    await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+    // Wait for all of them, also when one fails, so that the next measurement does not overlap.
+    const results = await Promise.allSettled(entries.filter((entry) => entry.isFile()).map(async (entry) => {
         const file = path.join(entry.parentPath, entry.name);
         // A file may be deleted meanwhile, which only frees space.
         const size = (await fs.promises.stat(file).catch(missing))?.size ?? 0;
@@ -41,6 +42,8 @@ async function measure(base: string): Promise<StoredFiles> {
         stored.byDirectory.set(entry.parentPath, (stored.byDirectory.get(entry.parentPath) ?? 0) + size);
         stored.byFile.set(file, size);
     }));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
     return stored;
 }
 

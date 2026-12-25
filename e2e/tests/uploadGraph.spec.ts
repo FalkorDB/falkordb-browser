@@ -562,7 +562,9 @@ test.describe("Upload Graph – Load CSV", () => {
     expect(uploads).toBe(2);
     const deletion = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/api/csv-temp/direct-key"));
     await graph.clickUploadCancel();
-    expect((await deletion).headers()["x-connection-id"]).toBe(await graph.getActiveConnectionId());
+    const connectionId = await graph.getActiveConnectionId();
+    expect(connectionId).toBeTruthy();
+    expect((await deletion).headers()["x-connection-id"]).toBe(connectionId);
   });
 
   test(`@admin Upload CSV button is disabled until a CSV file is selected`, async () => {

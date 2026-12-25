@@ -118,31 +118,43 @@ test("uploads that start during a measurement share the next one, and a failed o
     const { base, quota, upload } = await storage(t);
     await upload("bob", "old", 5);
     const { readdir } = fs;
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    // The first and the third measurement wait, so that other uploads start meanwhile.
+    const started = [1, 3].map(() => Promise.withResolvers<void>());
+    const release = [1, 3].map(() => Promise.withResolvers<void>());
     let measurements = 0;
     t.mock.method(fs, "readdir", async (...args: Parameters<typeof readdir>) => {
         measurements += 1;
         if (measurements === 2) throw Object.assign(new Error("denied"), { code: "EACCES" });
-        if (measurements === 1) {
-            started.resolve();
-            await release.promise;
+        const held = [1, 3].indexOf(measurements);
+        if (held >= 0) {
+            started[held].resolve();
+            await release[held].promise;
         }
         return readdir(...args);
     });
     const store = (name: string) => quota.store("ann", [path.join(base, "ann", name)], async () => name);
     const first = store("first");
-    await started.promise;
+    await started[0].promise;
     const others = Promise.allSettled(Array.from({ length: 20 }, (_, index) => store(`other-${index}`)));
-    release.resolve();
+    release[0].resolve();
     assert.equal(await first, "first");
     for (const result of await others) assert.equal(result.status, "rejected");
     assert.equal(measurements, 2);
 
     // Together again: the limits hold for uploads that share a measurement.
-    const results = await Promise.allSettled([upload("bob", "1", 3), upload("bob", "2", 3), upload("cat", "1", 10)]);
+    await fs.mkdir(path.join(base, "cat"));
+    const write = (owner: string, name: string, bytes: number) => {
+        const file = path.join(base, owner, name);
+        return quota.store(owner, [file], (meter) => pipeline(Readable.from([Buffer.alloc(bytes)]), meter, createWriteStream(file)));
+    };
+    const third = store("third");
+    await started[1].promise;
+    const together = Promise.allSettled([write("bob", "1", 3), write("bob", "2", 3), write("cat", "1", 10)]);
+    release[1].resolve();
+    await third;
+    const results = await together;
     assert.deepEqual(results.map(({ status }) => status).sort(), ["fulfilled", "fulfilled", "rejected"]);
-    assert.ok(measurements <= 4);
+    assert.equal(measurements, 4);
     assert.equal((await fs.stat(path.join(base, "cat", "1"))).size, 10);
 });
 
@@ -160,6 +172,33 @@ test("a file deleted while it is measured counts as free, and an unreadable dire
 
     t.mock.method(fs, "readdir", async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
     await assert.rejects(upload("ann", "3", 1), /denied/);
+});
+
+test("a failed measurement reads its other files to the end before the next one starts", async (t) => {
+    const { base, quota, upload } = await storage(t);
+    await upload("ann", "broken", 1);
+    await upload("ann", "slow", 1);
+    const { readdir, stat } = fs;
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const failing = t.mock.method(fs, "stat", async (...args: Parameters<typeof stat>) => {
+        if (String(args[0]).endsWith("broken")) throw Object.assign(new Error("broken"), { code: "EIO" });
+        reading.resolve();
+        await release.promise;
+        return stat(...args);
+    });
+    const measured = t.mock.method(fs, "readdir", (...args: Parameters<typeof readdir>) => readdir(...args));
+    const store = (name: string) => quota.store("ann", [path.join(base, "ann", name)], async () => name);
+    const first = assert.rejects(store("1"), /broken/);
+    await reading.promise;
+    const next = assert.rejects(store("2"), /broken/);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(measured.mock.callCount(), 1);
+    release.resolve();
+    await Promise.all([first, next]);
+    assert.equal(measured.mock.callCount(), 2);
+    failing.mock.restore();
+    assert.equal(await store("3"), "3");
 });
 
 test("nothing is used before the first upload", async (t) => {
