@@ -4,9 +4,13 @@ import type { ReadableStream as NodeReadableStream } from "stream/web";
 import { pipeline } from "stream/promises";
 import type { NextRequest } from "next/server";
 import { getCsvMaxUploadBytes } from "../../lib/csv-temp-config.ts";
+import { StorageQuotaError } from "../../lib/storageQuota.ts";
 import { CsvHeadTransform, CsvValidationError } from "./csv-head.ts";
 
 export type CsvUploadResult = { ok: true } | { ok: false; error: string; status: number };
+
+/** Room for the multipart headers around a file of the maximum size. */
+const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 
 /**
  * Stream a multipart request's single `file` part to storage via the `store`
@@ -39,6 +43,7 @@ export async function streamCsvUpload(
 
     const contentType = request.headers.get("content-type") ?? "";
     const maxSize = getCsvMaxUploadBytes();
+    const tooLargeMessage = `File exceeds the ${Math.floor(maxSize / (1024 * 1024))} MB limit.`;
 
     return new Promise<CsvUploadResult>((resolve) => {
         let settled = false;
@@ -101,7 +106,7 @@ export async function streamCsvUpload(
             if (sizeLimitHit) {
                 finish({
                     ok: false,
-                    error: `File exceeds the ${Math.floor(maxSize / (1024 * 1024))} MB limit.`,
+                    error: tooLargeMessage,
                     status: 413,
                 });
                 return;
@@ -127,7 +132,8 @@ export async function streamCsvUpload(
         try {
             busboy = Busboy({
                 headers: { "content-type": contentType },
-                limits: { files: 2, fields: 0, parts: 10, fileSize: maxSize },
+                // Busboy reports the limit once a file reaches it, not when a file exceeds it.
+                limits: { files: 2, fields: 0, parts: 10, fileSize: maxSize + 1 },
             });
         } catch (err) {
             console.error("csv busboy init error:", err);
@@ -187,7 +193,7 @@ export async function streamCsvUpload(
                         settleIfReady();
                     },
                     (err: unknown) => {
-                        if (err instanceof CsvValidationError) {
+                        if (err instanceof CsvValidationError || err instanceof StorageQuotaError) {
                             recordError(err.status, err.message);
                         } else {
                             console.error("csv store error:", err);
@@ -219,11 +225,25 @@ export async function streamCsvUpload(
             failPipeline("Failed to parse upload.");
         });
 
+        let bodyTooLarge = false;
         pipeline(
             Readable.fromWeb(body as NodeReadableStream<Uint8Array>),
+            // Busboy reads a refused file to its end, so stop the body itself.
+            async function* limitBody(chunks: AsyncIterable<Buffer>) {
+                let bytes = 0;
+                for await (const chunk of chunks) {
+                    bytes += chunk.length;
+                    if (bytes > maxSize + MULTIPART_OVERHEAD_BYTES) {
+                        bodyTooLarge = true;
+                        recordError(413, tooLargeMessage);
+                        throw new Error(tooLargeMessage);
+                    }
+                    yield chunk;
+                }
+            },
             busboy
         ).catch((err: unknown) => {
-            console.error("csv upload stream error:", err);
+            if (!bodyTooLarge) console.error("csv upload stream error:", err);
             failPipeline("Failed to parse upload.");
         });
     });

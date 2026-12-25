@@ -1,28 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
-import {
-    DEFAULT_TRUSTED_PROXY_HOPS,
-    clientAddressFromForwardedFor,
-    readNonNegativeInt,
-    isPreconfiguredSignIn,
-} from "@/lib/rateLimitKey";
+import { generalRateLimit, getClientIP, isRateLimited, tooManyRequests } from "@/lib/rateLimiter";
+import { readNonNegativeInt, isPreconfiguredSignIn } from "@/lib/rateLimitKey";
 import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraphPath } from "@/lib/tokenStorageGraph";
+import { bodyTooLargeMessage, isBodyOverLimit, requestBodyLimit } from "@/lib/requestBodyLimit";
 import { getCorsHeaders } from "@/app/api/utils";
 
-/**
- * Simple in-memory sliding-window rate limiter.
- * State is per process: with multiple instances each replica keeps its own
- * budget. For a shared limit, replace with a Redis-backed solution.
- */
-
-type RateLimitEntry = {
-    timestamps: number[];
-};
-
-const rateLimitStore = new Map<string, RateLimitEntry>();
-
-// Clean up stale entries every 60 seconds
-const CLEANUP_INTERVAL = 60_000;
-let lastCleanup = Date.now();
 const DEFAULT_CONNECT_SRC = [
     "'self'",
     "https://cdn.jsdelivr.net",
@@ -37,67 +19,7 @@ const DEFAULT_CONNECT_SRC = [
 // Parse and cache CSP_CONNECT_SRC once at module load time
 const EXTRA_CONNECT_SRC = getExtraConnectSrc();
 
-function cleanup(windowMs: number) {
-    const now = Date.now();
-    if (now - lastCleanup < CLEANUP_INTERVAL) return;
-    lastCleanup = now;
-
-    for (const [key, entry] of rateLimitStore) {
-        entry.timestamps = entry.timestamps.filter(t => now - t < windowMs);
-        if (entry.timestamps.length === 0) {
-            rateLimitStore.delete(key);
-        }
-    }
-}
-
-function isRateLimited(key: string, maxRequests: number, windowMs: number): boolean {
-    const now = Date.now();
-    cleanup(windowMs);
-
-    const entry = rateLimitStore.get(key);
-    if (!entry) {
-        rateLimitStore.set(key, { timestamps: [now] });
-        return false;
-    }
-
-    // Remove timestamps outside the window
-    entry.timestamps = entry.timestamps.filter(t => now - t < windowMs);
-    
-    if (entry.timestamps.length >= maxRequests) {
-        return true;
-    }
-
-    entry.timestamps.push(now);
-    return false;
-}
-
-// Reverse proxies in front of the browser that append to X-Forwarded-For.
-const TRUSTED_PROXY_HOPS = readNonNegativeInt(process.env.TRUSTED_PROXY_HOPS, DEFAULT_TRUSTED_PROXY_HOPS);
-
-function getClientIP(request: NextRequest): string {
-    return (
-        clientAddressFromForwardedFor(request.headers.get("x-forwarded-for"), TRUSTED_PROXY_HOPS) ??
-        // Next.js fills X-Forwarded-For whenever it is absent, so this is only
-        // reached on a platform that sets X-Real-IP instead.
-        request.headers.get("x-real-ip") ??
-        "unknown"
-    );
-}
-
-// Rate limit configurations per route pattern
-type RateLimitConfig = {
-    maxRequests: number;
-    windowMs: number;
-};
-
 const DEFAULT_PRECONFIGURED_SIGN_IN_MAX_REQUESTS = 10;
-function tooManyRequests() {
-    return NextResponse.json(
-        { error: "Too many requests. Please try again later." },
-        { status: 429, headers: { "Retry-After": "60" } }
-    );
-}
-
 function getExtraConnectSrc(): string[] {
     const raw = process.env.CSP_CONNECT_SRC;
     if (!raw) return [];
@@ -126,18 +48,8 @@ export async function proxy(request: NextRequest) {
     const { pathname } = request.nextUrl;
 
     // --- Rate limiting (API routes only) ---
-    // Set RATE_LIMIT_MAX_REQUESTS=0 to disable the general limit. A value that
-    // is not a whole non-negative number falls back to the default, not "off".
-    const maxRequests = readNonNegativeInt(process.env.RATE_LIMIT_MAX_REQUESTS, 200);
-    const config: RateLimitConfig | null = maxRequests !== 0 ? { maxRequests, windowMs: 60_000 } : null;
-    if (config) {
-        const ip = getClientIP(request);
-        const key = `${ip}:${pathname.split("/").slice(0, 4).join("/")}`;
-
-        if (isRateLimited(key, config.maxRequests, config.windowMs)) {
-            return tooManyRequests();
-        }
-    }
+    const limited = generalRateLimit(request);
+    if (limited) return limited;
 
     // A separate budget, so it holds even where the general limit is raised or
     // disabled. Set PRECONFIGURED_SIGN_IN_MAX_REQUESTS=0 to disable it.
@@ -160,6 +72,15 @@ export async function proxy(request: NextRequest) {
         // preflight still gets the route's normal answer, so trusted origins can read the 404.
         if (request.method !== "OPTIONS" && isTokenStorageGraphPath(pathname)) {
             return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
+        }
+        const limit = requestBodyLimit(request.method, pathname);
+        if (limit !== null && await isBodyOverLimit(request, limit)) {
+            const message = bodyTooLargeMessage(limit);
+            return NextResponse.json(
+                // Chat and the other AI features show `error`, everything else `message`.
+                { message, error: message },
+                { status: 413, headers: getCorsHeaders(request) }
+            );
         }
         return NextResponse.next();
     }
@@ -214,13 +135,15 @@ export const config = {
     matcher: [
         // Match all routes except static files and images
         {
-            source: "/((?!_next/static|_next/image|favicon.ico).*)",
+            source: "/((?!_next/static|_next/image|favicon.ico|api/csv-temp/?$).*)",
             missing: [
                 { type: "header", key: "next-router-prefetch" },
                 { type: "header", key: "purpose", value: "prefetch" },
             ],
         },
-        // Always match API routes for rate limiting
-        "/api/:path*",
+        // Always match API routes for rate limiting. Next.js keeps a copy of every body for the
+        // proxy and cuts it at `proxyClientMaxBodySize`, so CSV uploads skip it; their route
+        // limits its own rate.
+        "/api/((?!csv-temp/?$).*)",
     ],
 };

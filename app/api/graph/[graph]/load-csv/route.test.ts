@@ -10,7 +10,7 @@ import replaceEnv from "../../../test-env.ts";
 
 type Fixture = {
     session: NextResponse | {
-        user: { id: string; role: string };
+        user: { username: string; host: string; port: number; role: string };
         client: { selectGraph: (name: string) => { query: (query: string, options: { params: { csvUrl: string } }) => Promise<unknown> } };
     };
     provider: {
@@ -30,6 +30,7 @@ const storageModule = "data:text/javascript,export function getCsvStorageProvide
 registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../../../lib/storageQuota.ts", import.meta.url).href, context);
             if (specifier.includes("auth/[...nextauth]/options")) return { url: authModule, shortCircuit: true };
             if (specifier === "@/app/lib/csv-storage") return { url: storageModule, shortCircuit: true };
             if (specifier === "@/app/lib/csv-key") return nextResolve(new URL("../../../../lib/csv-key.ts", import.meta.url).href, context);
@@ -66,7 +67,7 @@ function configure(t: TestContext) {
     const calls: unknown[][] = [];
     const fixture: Fixture = {
         session: {
-            user: { id: "owner-1", role: "Admin" },
+            user: { username: "owner-1", host: "db.example", port: 6379, role: "Admin" },
             client: { selectGraph: (name) => {
                 calls.push(["selectGraph", name]);
                 return { query: async (query, options) => { calls.push(["query", query, options]); return { rows: 2 }; } };
@@ -150,10 +151,10 @@ test("executes a parameterized import and deletes the owner-scoped file after su
     assert.equal(response.headers.get("vary"), "Origin");
     assert.deepEqual(await response.json(), { message: "LOAD CSV completed successfully.", result: { rows: 2 } });
     assert.deepEqual(calls, [
-        ["resolveReadUrl", hashOwner("owner-1"), key],
+        ["resolveReadUrl", hashOwner("owner-1@db.example:6379"), key],
         ["selectGraph", "example"],
         ["query", "LOAD CSV WITH HEADERS FROM $csvUrl AS row\nRETURN row", { params: { csvUrl: "file:///imports/test.csv" } }],
-        ["delete", hashOwner("owner-1"), key],
+        ["delete", hashOwner("owner-1@db.example:6379"), key],
     ]);
 });
 
@@ -168,7 +169,7 @@ test("reports query errors in the stream and retains the file for retry", async 
         message: "Failed reading CSV header row. Verify the file has a valid header row, or turn off 'Use CSV headers' and access columns as row[0], row[1], ... (resolved storage host: ).",
         status: 422,
     } });
-    assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1"), key]]);
+    assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1@db.example:6379"), key]]);
 });
 
 test("explains when FalkorDB cannot reach a local CSV URL after a header fetch error", async (t) => {
@@ -192,7 +193,7 @@ test("explains when FalkorDB cannot reach a local CSV URL after a header fetch e
     assert.match(result.error.message, /could not reach the storage URL from inside its container/);
     assert.match(result.error.message, /host: localhost:9443/);
     assert.match(result.error.message, /S3_READ_URL_HOST/);
-    assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1"), key]]);
+    assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1@db.example:6379"), key]]);
 });
 
 test("gives remote CSV fetch errors configuration guidance and preserves other query errors", async (t) => {
@@ -222,6 +223,6 @@ test("gives remote CSV fetch errors configuration guidance and preserves other q
         const result = await response.json();
         assert.equal(result.error.status, 422);
         assert.equal(result.error.message, expectedMessage);
-        assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1"), key]]);
+        assert.deepEqual(calls, [["resolveReadUrl", hashOwner("owner-1@db.example:6379"), key]]);
     }
 });

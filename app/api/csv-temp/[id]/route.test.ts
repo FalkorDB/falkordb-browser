@@ -9,7 +9,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import { hashOwner, signCsvCapability } from "../../../lib/csv-key.ts";
 import replaceEnv from "../../test-env.ts";
 
-type Session = NextResponse | { user: { id: string; role: string } };
+type Session = NextResponse | { user: { username: string; host: string; port: number; role: string } };
 type CsvTempFixture = {
     mode: string;
     session: Session;
@@ -36,6 +36,7 @@ const csvKeyUrl = new URL("../../../lib/csv-key.ts", import.meta.url).href;
 const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../../lib/storageQuota.ts", import.meta.url).href, context);
             if (specifier === "@/app/lib/csv-storage") {
                 return { url: storageModule, shortCircuit: true };
             }
@@ -94,7 +95,7 @@ function configure(t: TestContext): CsvTempFixture {
     });
     const fixture: CsvTempFixture = {
         mode: "local",
-        session: { user: { id: "user-123", role: "Admin" } },
+        session: { user: { username: "user-123", host: "db.example", port: 6379, role: "Admin" } },
         stream: null,
         openCalls: [],
         deleteCalls: [],
@@ -128,7 +129,7 @@ function signedRequest(owner: string, key: string): NextRequest {
 test("GET streams a signed local CSV capability with cache-safe download headers", async (t) => {
     const fixture = configure(t);
     const key = "11111111-1111-4111-8111-111111111111";
-    const owner = hashOwner("user-123");
+    const owner = hashOwner("user-123@db.example:6379");
     fixture.stream = Readable.from([Buffer.from("name\nAda\n")]);
 
     const response = await GET(signedRequest(owner, key), params(key));
@@ -144,7 +145,7 @@ test("GET streams a signed local CSV capability with cache-safe download headers
 test("GET rejects invalid keys, owners, and signatures without opening local files", async (t) => {
     const fixture = configure(t);
     const key = "11111111-1111-4111-8111-111111111111";
-    const owner = hashOwner("user-123");
+    const owner = hashOwner("user-123@db.example:6379");
 
     const invalidKey = await GET(
         signedRequest(owner, key),
@@ -171,7 +172,7 @@ test("GET rejects invalid keys, owners, and signatures without opening local fil
 test("GET hides local files when storage is cloud-backed or the file is absent", async (t) => {
     const fixture = configure(t);
     const key = "11111111-1111-4111-8111-111111111111";
-    const owner = hashOwner("user-123");
+    const owner = hashOwner("user-123@db.example:6379");
     const signed = signedRequest(owner, key);
 
     fixture.mode = "s3";
@@ -217,12 +218,12 @@ test("DELETE passes authentication failures through unchanged", async (t) => {
 
 test("DELETE blocks read-only sessions and rejects invalid keys without deleting", async (t) => {
     const fixture = configure(t);
-    fixture.session = { user: { id: "user-123", role: "Read-Only" } };
+    fixture.session = { user: { username: "user-123", host: "db.example", port: 6379, role: "Read-Only" } };
     const readOnlyResponse = await DELETE(
         request("11111111-1111-4111-8111-111111111111", "DELETE"),
         params(),
     );
-    fixture.session = { user: { id: "user-123", role: "Admin" } };
+    fixture.session = { user: { username: "user-123", host: "db.example", port: 6379, role: "Admin" } };
     const invalidKeyResponse = await DELETE(
         request("invalid", "DELETE"),
         params("invalid"),
@@ -248,7 +249,7 @@ test("DELETE removes only the authenticated owner's normalized CSV key", async (
     assert.equal(response.status, 204);
     assert.equal(await response.text(), "");
     assert.deepEqual(fixture.deleteCalls, [{
-        owner: hashOwner("user-123"),
+        owner: hashOwner("user-123@db.example:6379"),
         key: normalizedKey,
     }]);
 });
