@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { generalRateLimit, getClientIP, isRateLimited, tooManyRequests } from "@/lib/rateLimiter";
 import { readNonNegativeInt, isPreconfiguredSignIn } from "@/lib/rateLimitKey";
 import { TOKEN_GRAPH_NOT_FOUND, isTokenStorageGraphPath } from "@/lib/tokenStorageGraph";
+import { bodyTooLargeMessage, isBodyOverLimit, requestBodyLimit } from "@/lib/requestBodyLimit";
 import { getCorsHeaders } from "@/app/api/utils";
 
 const DEFAULT_CONNECT_SRC = [
@@ -72,6 +73,15 @@ export async function proxy(request: NextRequest) {
         if (request.method !== "OPTIONS" && isTokenStorageGraphPath(pathname)) {
             return NextResponse.json(TOKEN_GRAPH_NOT_FOUND, { status: 404, headers: getCorsHeaders(request) });
         }
+        const limit = requestBodyLimit(request.method, pathname);
+        if (limit !== null && await isBodyOverLimit(request, limit)) {
+            const message = bodyTooLargeMessage(limit);
+            return NextResponse.json(
+                // Chat and the other AI features show `error`, everything else `message`.
+                { message, error: message },
+                { status: 413, headers: getCorsHeaders(request) }
+            );
+        }
         return NextResponse.next();
     }
 
@@ -132,7 +142,8 @@ export const config = {
             ],
         },
         // Always match API routes for rate limiting. Next.js keeps a copy of every body for the
-        // proxy and cuts it at 10 MB, so CSV uploads skip it; their route limits its own rate.
+        // proxy and cuts it at `proxyClientMaxBodySize`, so CSV uploads skip it; their route
+        // limits its own rate.
         "/api/((?!csv-temp/?$).*)",
     ],
 };
