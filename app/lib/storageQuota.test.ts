@@ -15,13 +15,13 @@ async function storage(t: TestContext, limits: Partial<StorageLimits> = {}) {
     const upload = async (owner: string, name: string, bytes: number) => {
         const file = path.join(base, owner, name);
         await fs.mkdir(path.dirname(file), { recursive: true });
-        await quota.store(owner, file, (meter) => pipeline(Readable.from([Buffer.alloc(bytes)]), meter, createWriteStream(file)));
+        await quota.store(owner, [file], (meter) => pipeline(Readable.from([Buffer.alloc(bytes)]), meter, createWriteStream(file)));
     };
     /** An upload whose accepted bytes are not on the disk, as with a slow disk. */
     const start = async (owner: string, name: string) => {
         const started = Promise.withResolvers<Transform>();
         const finished = Promise.withResolvers<void>();
-        const done = quota.store(owner, path.join(base, owner, name), (meter) => {
+        const done = quota.store(owner, [path.join(base, owner, name)], (meter) => {
             started.resolve(meter);
             return finished.promise;
         });
@@ -85,6 +85,37 @@ test("a running upload's file is not counted a second time", async (t) => {
     await Promise.all([first.finish(), second.finish()]);
 });
 
+test("an upload that finishes while another one is measured counts once", async (t) => {
+    const { base, quota } = await storage(t);
+    const dir = path.join(base, "ann");
+    await fs.mkdir(dir);
+    const store = (name: string, bytes: number, beforeRename?: () => Promise<void>) => {
+        const [part, file] = [path.join(dir, `${name}.part`), path.join(dir, name)];
+        return quota.store("ann", [part, file], async (meter) => {
+            await pipeline(Readable.from([Buffer.alloc(bytes)]), meter, createWriteStream(part));
+            await beforeRename?.();
+            await fs.rename(part, file);
+        });
+    };
+    const written = Promise.withResolvers<void>();
+    const rename = Promise.withResolvers<void>();
+    const running = store("1", 4, () => { written.resolve(); return rename.promise; });
+    await written.promise;
+
+    const { readdir } = fs;
+    const measured = t.mock.method(fs, "readdir", async (...args: Parameters<typeof readdir>) => {
+        measured.mock.restore();
+        // One upload was running already, and another one both starts and finishes now.
+        rename.resolve();
+        await running;
+        await store("2", 3);
+        return readdir(...args);
+    });
+    await store("3", 3);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ["1", "2", "3"]);
+    await assert.rejects(store("4", 1), refusedWith(413));
+});
+
 test("a file deleted while it is measured counts as free, and an unreadable directory fails", async (t) => {
     const { upload } = await storage(t);
     await upload("ann", "1", 10);
@@ -100,7 +131,7 @@ test("a file deleted while it is measured counts as free, and an unreadable dire
 test("nothing is used before the first upload", async (t) => {
     const { base } = await storage(t);
     const quota = new StorageQuota(path.join(base, "missing"), { userBytes: 1, totalBytes: 1 });
-    assert.equal(await quota.store("ann", "file", async () => "stored"), "stored");
+    assert.equal(await quota.store("ann", ["file"], async () => "stored"), "stored");
 });
 
 test("uploads belong to a database user, whatever the login", () => {

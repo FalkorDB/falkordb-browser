@@ -306,10 +306,28 @@ test("a user's unused uploads may fill 100 MB, and the next one is refused witho
     assert.match((await refused.json()).error, /up to 100 MB/);
     assert.deepEqual(await fs.readdir(uploadDir), before);
 
-    // A refused file larger than the stream buffers must not leave the request hanging.
-    const large = await POST(requestWithFile("large.cypher", "text/plain", "a".repeat(MAX_FILE_SIZE)));
-    assert.equal(large.status, 413);
-    assert.match((await large.json()).error, /up to 100 MB/);
+    // A refused file larger than the stream buffers must not leave the request hanging,
+    // whether it arrives at once or in pieces, as from a network.
+    const large = () => requestWithFile("large.cypher", "text/plain", "a".repeat(MAX_FILE_SIZE));
+    const whole = large();
+    const bytes = new Uint8Array(await whole.clone().arrayBuffer());
+    let sent = 0;
+    const pieces = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            await new Promise((resolve) => { setImmediate(resolve); });
+            if (sent >= bytes.length) { controller.close(); return; }
+            controller.enqueue(bytes.slice(sent, sent + 16_384));
+            sent += 16_384;
+        },
+    });
+    const inPieces = new NextRequest(whole.url, { method: "POST", headers: whole.headers, body: pieces, duplex: "half" });
+    for (const request of [large(), inPieces]) {
+        const response = await POST(request);
+        assert.equal(response.status, 413);
+        assert.match((await response.json()).error, /up to 100 MB/);
+    }
+    assert.ok(sent < bytes.length, "the rest of a refused file is not read");
+    assert.deepEqual(await fs.readdir(uploadDir), before);
 
     await fs.rm(filler);
     assert.equal((await POST(requestWithFile("input.cypher", "text/plain", "RETURN 1"))).status, 200);

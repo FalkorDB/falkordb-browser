@@ -27,10 +27,12 @@ function normalizeHost(host: string): string {
     return canonicalIPv6(stripped) ?? stripped;
 }
 
-/** The compressed form of an IPv6 literal, or null for anything else. */
+/** The compressed form of an IPv6 literal, with its zone (`%eth0`) if any, or null for anything else. */
 function canonicalIPv6(value: string): string | null {
+    // `new URL()` does not accept a zone.
+    const [, address, zone = ""] = /^([^%]*)(%[^%\s]+)?$/.exec(value.toLowerCase()) ?? [];
     try {
-        return new URL(`http://[${value}]`).hostname.replace(/^\[(.*)\]$/, "$1");
+        return new URL(`http://[${address}]`).hostname.replace(/^\[(.*)\]$/, "$1") + zone;
     } catch {
         return null;
     }
