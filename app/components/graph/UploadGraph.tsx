@@ -269,9 +269,12 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
 
     useEffect(() => {
         // Closing or reloading the tab does not unmount the component.
-        window.addEventListener("pagehide", discardPendingCypherUpload);
+        const handlePageHide = (event: PageTransitionEvent) => {
+            if (!event.persisted) discardPendingCypherUpload();
+        };
+        window.addEventListener("pagehide", handlePageHide);
         return () => {
-            window.removeEventListener("pagehide", discardPendingCypherUpload);
+            window.removeEventListener("pagehide", handlePageHide);
             discardPendingCypherUpload();
         };
     }, [discardPendingCypherUpload]);
@@ -538,17 +541,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 cid
             );
             if (!processResult.ok) {
-                processingRequestPending = false;
-                pendingCypherUploadRef.current = null;
                 if (processResult.status === 404) {
-                    const errorBody: unknown = await processResult.json().catch((error: unknown) => {
-                        console.error("Could not read upload error response:", error);
-                        return null;
-                    });
+                    const errorBody: unknown = await processResult.json();
                     if (isRecord(errorBody) && errorBody.code === "STAGED_UPLOAD_MISSING") {
                         setCypherFiles([]);
                     }
                 }
+                processingRequestPending = false;
+                pendingCypherUploadRef.current = null;
                 return;
             }
             const data = await processResult.json() as { message?: string } | null;
