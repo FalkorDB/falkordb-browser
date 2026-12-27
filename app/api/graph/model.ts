@@ -322,20 +322,18 @@ export class GraphInfo {
   }
 }
 
-/** Returns true when a DataCell contains an element with the given id.
+/** Returns true when a DataCell contains the node (`isNode`) or relationship with the given id.
+ *  The server numbers nodes and relationships separately, so an id alone can match both.
  *  Handles NodeCell, LinkCell, PathCell, and homogeneous arrays of each.
  *  PathCell members live inside `.nodes[]` / `.edges[]` and have no top-level `id`. */
-function cellContainsElementId(cell: DataCell, elementId: number): boolean {
+function cellContainsElement(cell: DataCell, elementId: number, isNode: boolean): boolean {
   if (!cell || typeof cell !== "object") return false;
-  if (Array.isArray(cell)) return cell.some((c) => cellContainsElementId(c as DataCell, elementId));
+  if (Array.isArray(cell)) return cell.some((c) => cellContainsElement(c as DataCell, elementId, isNode));
   if ("nodes" in cell && Array.isArray((cell as PathCell).nodes)) {
     const path = cell as PathCell;
-    return (
-      path.nodes.some((n) => n.id === elementId) ||
-      (path.edges?.some((e) => e.id === elementId) ?? false)
-    );
+    return (isNode ? path.nodes : path.edges ?? []).some((e) => e.id === elementId);
   }
-  return "id" in cell && (cell as NodeCell | LinkCell).id === elementId;
+  return (isNode ? "labels" : "relationshipType") in cell && (cell as NodeCell | LinkCell).id === elementId;
 }
 
 /** Type guard: a NodeCell always carries a `labels` array. */
@@ -1083,7 +1081,7 @@ export class Graph {
           if (
             cell &&
             typeof cell === "object" &&
-            elements.some((element) => cellContainsElementId(cell, element.id))
+            elements.some((element) => cellContainsElement(cell, element.id, "labels" in element))
           ) {
             return [key, undefined];
           }
@@ -1125,7 +1123,7 @@ export class Graph {
             if (
               cellToCheck &&
               typeof cellToCheck === "object" &&
-              cellContainsElementId(cell, selectedElement.id) &&
+              cellContainsElement(cell, selectedElement.id, true) &&
               "labels" in cellToCheck
             ) {
               // Use map + spread so only the matching node is updated immutably;
@@ -1217,7 +1215,7 @@ export class Graph {
             if (
               cellToCheck &&
               typeof cellToCheck === "object" &&
-              cellContainsElementId(cell, selectedElement.id) &&
+              cellContainsElement(cell, selectedElement.id, true) &&
               "labels" in cellToCheck
             ) {
               // Spread labels to avoid mutating the original array (shallow copy
@@ -1303,7 +1301,7 @@ export class Graph {
           cellToCheck &&
           typeof cellToCheck === "object" &&
           'id' in cellToCheck &&
-          cellContainsElementId(cell, id) &&
+          cellContainsElement(cell, id, type) &&
           (type ? isNodeCell(cellToCheck) : isLinkCell(cellToCheck))
         ) {
           if (Array.isArray(cell)) {
