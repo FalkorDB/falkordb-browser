@@ -304,9 +304,16 @@ test.describe("Upload Graph – Cypher batch", () => {
     });
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);
+    const staged = page.waitForRequest(request =>
+      request.method() === "POST" && new URL(request.url()).pathname === "/api/upload");
     await graph.submitUpload();
+    const stagingConnectionId = (await staged).headers()["x-connection-id"];
+    expect(stagingConnectionId).toBeTruthy();
     await expect(graph.errorToast).toContainText("Upload state uncertain");
+    const cleanup = page.waitForRequest(request =>
+      request.method() === "DELETE" && new URL(request.url()).pathname === "/api/upload/abandoned-file");
     await graph.clickUploadCancel();
+    expect((await cleanup).headers()["x-connection-id"]).toBe(stagingConnectionId);
     await expect.poll(() => deleteCalls).toBe(1);
     await expect(graph.uploadConfirm).toBeHidden();
   });
