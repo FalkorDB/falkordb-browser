@@ -197,6 +197,8 @@ export default function ForceGraph({
         // stored metadata) races the canvas's own deferred zoomToFit, which would
         // otherwise win. Re-apply once that has had its turn.
         const handle = setTimeout(apply, CANVAS_AUTO_ZOOM_DELAY);
+        // Restarted here, or the hold taken when the data was drawn would end just before this restore.
+        holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
 
         return () => clearTimeout(handle);
     }, [canvasRef, viewport, canvasLoaded, dataRevision]);
