@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
+import { randomUUID } from "node:crypto";
+import { StorageQuotaError } from "../../lib/storageQuota.ts";
 import { streamCsvUpload, type CsvUploadResult } from "./stream-csv.ts";
 
 type StreamCsvRequest = Parameters<typeof streamCsvUpload>[0];
@@ -47,6 +49,30 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
         }),
     ]);
 }
+
+test("streamCsvUpload rejects a missing request body without starting storage", async () => {
+    let storeCalls = 0;
+    const request = { body: null, headers: new Headers() } as unknown as StreamCsvRequest;
+
+    const result = await streamCsvUpload(request, async () => { storeCalls += 1; });
+
+    assert.deepEqual(result, { ok: false, error: "Request body is missing.", status: 400 });
+    assert.equal(storeCalls, 0);
+});
+
+test("streamCsvUpload rejects an invalid content type before starting storage", async (t) => {
+    t.mock.method(console, "error", () => {});
+    let storeCalls = 0;
+    const request = {
+        body: new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } }),
+        headers: new Headers({ "content-type": "application/json" }),
+    } as unknown as StreamCsvRequest;
+
+    const result = await streamCsvUpload(request, async () => { storeCalls += 1; });
+
+    assert.deepEqual(result, { ok: false, error: "Failed to parse upload.", status: 400 });
+    assert.equal(storeCalls, 0);
+});
 
 test("streamCsvUpload stores a valid .csv and resolves ok", async () => {
     const sink = collectingStore();
@@ -163,6 +189,13 @@ test("streamCsvUpload settles when the store rejects immediately (no deadlock)",
     if (!result.ok) assert.equal(result.status, 500);
 });
 
+test("streamCsvUpload passes on a storage quota's status and message", async () => {
+    const result = await run([{ field: "file", filename: "data.csv", content: "a,b\n1,2\n" }], async () => {
+        throw new StorageQuotaError(507, "Storage is full.");
+    });
+    assert.deepEqual(result, { ok: false, status: 507, error: "Storage is full." });
+});
+
 test("streamCsvUpload rejects a second large file part without hanging", async () => {
     const sink = collectingStore();
     const bigSecondFile = Buffer.alloc(8 * 1024 * 1024, 0x61);
@@ -246,4 +279,49 @@ test("streamCsvUpload settles (500) without crashing when the source errors mid-
     const result = await withTimeout(streamCsvUpload(request, store), 5000);
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.status, 500);
+});
+
+for (const [name, filename] of [["an oversized file", "big.csv"], ["a refused file type", "big.txt"]]) {
+    test(`streamCsvUpload stops reading the body of ${name} at the limit`, async (t) => {
+        const previous = process.env.CSV_MAX_FILE_SIZE_MB;
+        process.env.CSV_MAX_FILE_SIZE_MB = "1";
+        t.after(() => {
+            if (previous === undefined) delete process.env.CSV_MAX_FILE_SIZE_MB;
+            else process.env.CSV_MAX_FILE_SIZE_MB = previous;
+        });
+        const boundary = randomUUID();
+        const chunk = Buffer.alloc(64 * 1024, "a");
+        let sent = 0;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n\r\n`));
+            },
+            pull(controller) {
+                sent += chunk.length;
+                if (sent > 20 * 1024 * 1024) controller.close();
+                else controller.enqueue(chunk);
+            },
+        });
+        const request = { body, headers: new Headers({ "content-type": `multipart/form-data; boundary=${boundary}` }) };
+
+        const result = await withTimeout(streamCsvUpload(request as unknown as StreamCsvRequest, collectingStore().store), 5000);
+
+        assert.deepEqual(result, filename.endsWith(".csv")
+            ? { ok: false, error: "File exceeds the 1 MB limit.", status: 413 }
+            : { ok: false, error: "Only .csv files are accepted.", status: 400 });
+        assert.ok(sent < 2 * 1024 * 1024, `read ${sent} bytes`);
+    });
+}
+
+test("streamCsvUpload accepts a file of exactly the maximum size, and refuses one more byte", async (t) => {
+    const previous = process.env.CSV_MAX_FILE_SIZE_MB;
+    process.env.CSV_MAX_FILE_SIZE_MB = "1";
+    t.after(() => {
+        if (previous === undefined) delete process.env.CSV_MAX_FILE_SIZE_MB;
+        else process.env.CSV_MAX_FILE_SIZE_MB = previous;
+    });
+    const upload = (bytes: number) => run([{ field: "file", filename: "a.csv", content: Buffer.alloc(bytes, "a") }], collectingStore().store);
+
+    assert.deepEqual(await upload(1024 * 1024), { ok: true });
+    assert.deepEqual(await upload(1024 * 1024 + 1), { ok: false, error: "File exceeds the 1 MB limit.", status: 413 });
 });

@@ -68,7 +68,9 @@ the app; other links open in the system browser.
 
 `npm test` covers the server-URL rules in `capacitor.config.ts` and the
 release version stamping (`scripts/android-version.sh`); `npm run lint` and
-`npm run typecheck` check the TypeScript.
+`npm run typecheck` check the TypeScript. With Nix, all three also run inside
+`nix develop` (root README, "Nix and NixOS"); the native builds still need the Android
+SDK and a JDK 21 (Android Studio is optional; see below) or Xcode.
 
 CI (`.github/workflows/mobile.yml`) runs those tests, lints the CloudFormation
 template and builds a debug APK on every change to `mobile/`. iOS builds need certificates

@@ -42,6 +42,18 @@ type NodeScreenPosition = {
 };
 
 export default class GraphPage extends BasePage {
+  public get graphPage(): Locator {
+    return this.page.getByTestId("graphPage");
+  }
+
+  public get memoryValue(): Locator {
+    return this.page.getByRole("button", { name: "Memory:" }).locator("..").locator("h2");
+  }
+
+  public get memoryLoadingIndicator(): Locator {
+    return this.page.getByRole("button", { name: "Memory:" }).locator("..").locator("svg.animate-spin");
+  }
+
   // CREATE
   public get create(): Locator {
     return this.page.getByTestId("createGraph");
@@ -106,6 +118,27 @@ export default class GraphPage extends BasePage {
     return this.uploadDialog.locator('input[type="file"]');
   }
 
+  public get uploadFilePreview(): Locator {
+    return this.uploadDialog.locator(".monaco-editor");
+  }
+
+  public get uploadViewFile(): Locator {
+    return this.uploadDialog.getByRole("button", { name: /Preview selected (Cypher|CSV) file/ });
+  }
+
+  public get uploadHidePreview(): Locator {
+    return this.uploadDialog.getByRole("button", { name: "Hide preview" });
+  }
+
+  public async getUploadPreviewContent(): Promise<string | undefined> {
+    return this.uploadDialog.evaluate(dialog => {
+      const monaco = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      return monaco?.editor.getEditors()
+        .find(editor => dialog.contains(editor.getContainerDomNode()))
+        ?.getValue();
+    });
+  }
+
   public get loadCsvTabTrigger(): Locator {
     return this.page.getByRole("tab", { name: "Load CSV" });
   }
@@ -163,6 +196,30 @@ export default class GraphPage extends BasePage {
   // MANAGE
   public get manage(): Locator {
     return this.page.getByTestId("manageGraphs");
+  }
+
+  public get graphListRows(): Locator {
+    return this.page.getByTestId("queryList").locator(":scope > li");
+  }
+
+  public get graphListPageButton(): (pageNumber: number) => Locator {
+    return (pageNumber: number) => this.page.getByRole("button", { name: `Page ${pageNumber}`, exact: true });
+  }
+
+  async useAlphabeticalGraphOrder(): Promise<void> {
+    await this.page.addInitScript(() => localStorage.setItem("graphsSortOrder", "a-z"));
+  }
+
+  async pressKey(key: string): Promise<void> {
+    await this.page.keyboard.press(key);
+  }
+
+  /** Blurs the graph search, then focuses it again without a key press (as when the window regains focus). */
+  async blurAndRefocusSearch(): Promise<void> {
+    const search = this.search();
+    await search.blur();
+    await expect(search).not.toBeFocused();
+    await search.focus();
   }
 
   public get manageContent(): Locator {
@@ -349,6 +406,14 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("nodesCount");
   }
 
+  public get propertyKeysCount(): Locator {
+    return this.page.getByTestId("propertyKeysCount");
+  }
+
+  public graphInfoLabel(name: string): Locator {
+    return this.page.getByTestId(`graphInfo${name}Node`);
+  }
+
   public get nodesCountLoader(): Locator {
     return this.page.getByTestId("nodesCountLoader");
   }
@@ -388,14 +453,13 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("toast").getByRole("button", { name: "Undo" });
   }
 
-  private get skeleton(): Locator {
-    return this.page.locator("#skeleton").first();
-  }
-
-  // Wait for the canvas engine to report "stopped" status.
+  /**
+   * Wait for the canvas engine to report "stopped" and for the fit that follows it.
+   * The canvas schedules that fit (its `zoomToFitDelay`, 50 ms) no later than it
+   * reports "stopped", and it would undo a zoom or move a node about to be clicked.
+   * A page timer of the same length started afterwards fires after it.
+   */
   async waitForCanvasAnimationToEnd(timeout = 4500): Promise<void> {
-    await waitForElementToBeVisible(this.skeleton);
-
     const canvasContainer = this.page.locator("falkordb-canvas");
     const canvasCount = await canvasContainer.count();
 
@@ -407,6 +471,9 @@ export default class GraphPage extends BasePage {
 
     await expect(this.canvasElement, `Canvas animation did not stop within ${timeout}ms`)
       .toHaveAttribute("data-engine-status", "stopped", { timeout });
+    await this.page.evaluate(() => new Promise<void>((resolve) => {
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())), 50);
+    }));
   }
 
   async getCanvasScaling(): Promise<{ scaleX: number; scaleY: number }> {
@@ -479,9 +546,7 @@ export default class GraphPage extends BasePage {
     return this.readNodesScreenPositions();
   }
 
-  /** Positions without waiting out the force simulation. `waitForCanvasAnimationToEnd`
-   *  costs a flat five seconds once the graph has loaded — too much to spend again on a
-   *  re-read that only has a camera move to wait for. */
+  /** Positions without waiting out the force simulation. */
   async readNodesScreenPositions(): Promise<any[]> {
     await this.page.waitForTimeout(500);
 
@@ -553,14 +618,70 @@ export default class GraphPage extends BasePage {
     });
   }
 
+  /** Where node `id` is once the pointer hits the renderer's inner canvas there and resolves to that node's
+   *  tooltip. The projected position can settle before the hit-test canvas catches up, so a click made from a
+   *  position snapshot alone can miss the node. */
+  protected async hittableNodePosition(id: number, action: string): Promise<{ screenX: number; screenY: number }> {
+    const caption = await this.page.evaluate((nodeId) => {
+      const canvas = document.querySelector("falkordb-canvas");
+      const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
+      const label = canvas?.getGraph()?.nodeLabel();
+      if (!node || typeof label !== "function") {
+        throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
+      }
+      return String(label(node));
+    }, id);
+
+    const seen: { position?: { screenX: number; screenY: number } } = {};
+    await expect.poll(async () => {
+      const current = (await this.snapshotNodesScreenPositions())
+        .find((node) => node.id === id && node.isVisible);
+      seen.position = current;
+      if (!current) return null;
+      const receivesPointer = await this.canvasElement.evaluate((canvas, { screenX, screenY }) => {
+        const root = canvas.getRootNode();
+        if (!(root instanceof ShadowRoot)) {
+          throw new Error("Expected the 2D graph canvas to be inside a shadow root");
+        }
+        return document.elementFromPoint(screenX, screenY) === root.host
+          && root.elementFromPoint(screenX, screenY) === canvas;
+      }, current);
+      if (!receivesPointer) return null;
+
+      await this.page.mouse.move(current.screenX, current.screenY);
+      return (await this.nodeCanvasToolTip.filter({ visible: true }).allTextContents())[0] ?? "";
+    }, { message: `the pointer must hit the inner canvas and resolve to node ${id} before ${action}` }).toBe(caption);
+
+    if (!seen.position) throw new Error(`Node ${id} is no longer visible`);
+    return seen.position;
+  }
+
+  /**
+   * Moves the pointer to a canvas position. For a position on a node, waits until the canvas finds
+   * the closest one there, and returns where that node is now.
+   */
+  protected async pointAt(x: number, y: number): Promise<{ x: number; y: number }> {
+    const [closest] = (await this.snapshotNodesScreenPositions())
+      .map(({ id, screenX, screenY }) => ({ id, distance: Math.hypot(screenX - x, screenY - y) }))
+      .filter(({ distance }) => distance < 10)
+      .sort((first, second) => first.distance - second.distance);
+    if (!closest) {
+      await this.page.mouse.move(x, y);
+      return { x, y };
+    }
+    const { screenX, screenY } = await this.hittableNodePosition(closest.id, "the pointer acts on it");
+    return { x: screenX, y: screenY };
+  }
+
   /** Selects a canvas element. The app defers selection until the
    *  double-click window has passed, so this waits it out. `additive` holds
    *  Shift, which is what ForceGraph reads to extend a selection instead of
    *  replacing it; `mouse.click` takes no modifiers, so the key is held. */
   async elementClick(x: number, y: number, additive = false): Promise<void> {
+    const point = await this.pointAt(x, y);
     if (additive) await this.page.keyboard.down("Shift");
     try {
-      await this.page.mouse.click(x, y);
+      await this.page.mouse.click(point.x, point.y);
     } finally {
       if (additive) await this.page.keyboard.up("Shift");
     }
@@ -570,7 +691,8 @@ export default class GraphPage extends BasePage {
   /** Expands/collapses a node. The second click lands inside the double-click
    *  window, so the pending selection is cancelled and only the expand runs. */
   async elementDoubleClick(x: number, y: number): Promise<void> {
-    await this.page.mouse.dblclick(x, y);
+    const point = await this.pointAt(x, y);
+    await this.page.mouse.dblclick(point.x, point.y);
     await this.page.waitForTimeout(400);
   }
 
@@ -804,6 +926,10 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId(`editorMaximize`);
   }
 
+  public get editorMinimize(): Locator {
+    return this.page.getByTestId("editorMinimize");
+  }
+
   // QUERY HISTORY
   public get queryHistory(): Locator {
     return this.page.getByTestId(`queryHistory`);
@@ -833,6 +959,60 @@ export default class GraphPage extends BasePage {
     return this.querySearchList.locator(
       ".monaco-list-row .contents, .monaco-list-row .label-name"
     );
+  }
+
+  public querySuggestion(name: string): Locator {
+    return this.querySearchList.locator(".monaco-list-row")
+      .filter({ has: this.page.locator(".label-name").getByText(name, { exact: true }) });
+  }
+
+  async openQuerySuggestions(): Promise<void> {
+    await this.page.keyboard.press("End");
+    await this.page.keyboard.press("Control+Space");
+  }
+
+  async procedureTokenType(): Promise<string> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      if (!m) throw new Error("Monaco is not available");
+      return m.editor.tokenize("SPpaths", "cypher-custom-language")[0]?.[0]?.type ?? "";
+    });
+  }
+
+  async waitForProcedureCatalog(): Promise<void> {
+    await expect.poll(() => this.procedureTokenType()).toMatch(/^function\./);
+  }
+
+  async acceptQuerySuggestion(name: string): Promise<void> {
+    const target = this.querySuggestion(name);
+    await expect(target).toBeVisible();
+    const focused = this.querySearchList.locator(".monaco-list-row.focused");
+    const targetIndexText = await target.getAttribute("data-index");
+    const focusedIndexText = await focused.getAttribute("data-index");
+    if (targetIndexText === null || focusedIndexText === null) {
+      throw new Error("Monaco suggestion row is missing its index");
+    }
+    const targetIndex = Number(targetIndexText);
+    const focusedIndex = Number(focusedIndexText);
+    if (!Number.isInteger(targetIndex) || !Number.isInteger(focusedIndex)) {
+      throw new Error("Monaco suggestion row has an invalid index");
+    }
+    const direction = targetIndex >= focusedIndex ? "ArrowDown" : "ArrowUp";
+    for (let i = 0; i < Math.abs(targetIndex - focusedIndex); i += 1) {
+      await this.page.keyboard.press(direction);
+    }
+    await expect(target).toHaveClass(/focused/);
+    await this.page.keyboard.press("Enter");
+  }
+
+  async queryText(): Promise<string> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      const container = document.querySelector('[data-testid="editorContainer"]');
+      const editor = m?.editor.getEditors().find((e) => container?.contains(e.getContainerDomNode()));
+      if (!editor) throw new Error("Monaco editor not found");
+      return editor.getValue();
+    });
   }
 
   private get duplicateGraphBtn(): Locator {
@@ -2086,7 +2266,7 @@ export default class GraphPage extends BasePage {
     toX: number,
     toY: number
   ): Promise<void> {
-    await this.page.mouse.move(fromX, fromY);
+    await this.pointAt(fromX, fromY);
     await this.page.mouse.down();
     await this.page.mouse.move(toX, toY);
     await this.page.mouse.up();

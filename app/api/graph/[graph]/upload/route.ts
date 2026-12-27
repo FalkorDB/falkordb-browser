@@ -5,6 +5,7 @@ import fs from "fs";
 import path from "path";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../utils";
 import { executeCypherBatch } from "./upload-utils";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 const CYPHER_BATCH_EXTENSIONS = [".txt", ".cypher"] as const;
 type CypherBatchExtension = (typeof CYPHER_BATCH_EXTENSIONS)[number];
@@ -54,7 +55,7 @@ export async function POST(
       );
     }
 
-    const storedUpload = getStoredUpload(fileId, session.user.id);
+    const storedUpload = getStoredUpload(fileId, uploadUserId(session.user));
 
     if (!storedUpload?.filePath) {
       return NextResponse.json(

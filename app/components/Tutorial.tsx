@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { Copy, CornerDownLeft, CornerDownRight, CornerLeftDown, CornerRightDown } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { cn, Tab, GraphRef } from "@/lib/utils";
+import { whenConditionMet } from "@/lib/whenConditionMet";
 import type { LayoutMode } from "@falkordb/canvas";
 import { Graph } from "@/app/api/graph/model";
 import { GraphContext, PanelContext, ForceGraphContext } from "./provider";
@@ -1313,9 +1314,8 @@ function TutorialPortal({
                     }
 
                     const condition = tutorialSteps[step].advanceCondition!;
-                    const advanceHandler = () => {
+                    const advance = () => {
                         if (advancePendingRef.current) return;
-                        if (!condition()) return;
                         advancePendingRef.current = true;
                         advanceCancelledRef.current = false;
                         advanceRaf1Ref.current = window.requestAnimationFrame(() => {
@@ -1339,10 +1339,19 @@ function TutorialPortal({
                             });
                         });
                     };
+                    // The move that opens the sub-menu reaches this listener before
+                    // Radix renders the content, and a pointer resting on the item
+                    // sends no further moves — so wait for the content instead.
+                    let stopWaiting: (() => void) | null = null;
+                    const advanceHandler = () => {
+                        if (advancePendingRef.current || stopWaiting) return;
+                        stopWaiting = whenConditionMet(document.body, condition, advance);
+                    };
                     element.addEventListener('pointermove', advanceHandler);
 
                     return () => {
                         clearAdvance();
+                        stopWaiting?.();
                         disabledObserver.disconnect();
                         element.removeEventListener('pointermove', advanceHandler);
                         // Don't restore dimmed siblings here — the keep-alive owns them
@@ -1869,6 +1878,16 @@ function Tutorial({ open, onClose, onLoadDemoGraphs, onCleanupDemoGraphs }: Tuto
     }, [demoGraphName, handleSetGraphName, setGraph, runQuery, setCurrentTab, setLayout, setDirection, onTogglePanel, panelOpen, canvasRef]);
 
     const handleClose = async () => {
+        // Saved before cleanup: leaving mid-cleanup must not bring the tutorial back.
+        // Replay clears this flag, so a later Replay still wins. Graphs that were not deleted keep their
+        // ownership record: a later visit reclaims it once this tab's Web Lock is free. Without Web Locks
+        // that only happens on a reload of the same tab, or after 24 hours of inactivity.
+        try {
+            localStorage.setItem("tutorial", "false");
+        } catch (error) {
+            // Unwritable storage must not stop the cleanup below.
+            console.error("Could not save the tutorial dismissal", error);
+        }
         // Cleanup demo graphs before closing
         if (onCleanupDemoGraphs) {
             await onCleanupDemoGraphs();
@@ -1879,7 +1898,6 @@ function Tutorial({ open, onClose, onLoadDemoGraphs, onCleanupDemoGraphs }: Tuto
         setDemoLoaded(false);
         setDemoGraphName("");
         setStep(0);
-        localStorage.setItem("tutorial", "false");
         onClose();
     };
 

@@ -1,7 +1,6 @@
 // Smoke test for lib/aclGetUser.ts against a REAL FalkorDB server (Redis- or
-// Valkey-based). Login role detection depends on it: the typed node-redis
-// aclGetUser() crashes on Valkey 9.x replies, so every login failed on
-// falkordb/falkordb:latest (6.2.0+). Gated like the other smoke tests:
+// Valkey-based). The user list depends on it: the typed node-redis aclGetUser()
+// crashes on Valkey 9.x replies (falkordb/falkordb:latest, 6.2.0+). Gated like the other smoke tests:
 //   * FALKORDB_SMOKE unset            → skipped.
 //   * FALKORDB_SMOKE=1, cannot connect → FAIL.
 //

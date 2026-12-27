@@ -4,7 +4,7 @@ const swaggerSpec = {
   info: {
     title: "FalkorDB Browser API",
     version: "1.4.6",
-    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.",
+    description: "REST API for FalkorDB Browser - Graph Database Management Interface.\n\nThe former `/api/app-links` and `/api/app-download/android` endpoints have been removed. App installers are available through GitHub release notes.\n\nFor a signed-in session or an existing token, an endpoint that uses a database connection answers 503 when that database cannot be reached or the caller's role in it cannot be checked. The session or token stays valid; try again. An endpoint that answers with Server-Sent Events may already have started its 200 response; it then sends this status in an `error` event.\n\nA request body may be up to 10 MB for a Cypher query (`POST /api/graph/{graph}` and `/api/graph/{graph}/profile`), 64 KB for `/api/chat/fix` and `/api/chat/optimize`, and 1 MB for other requests; a larger one is answered with 413. File uploads have their own limits.\n\nWhen API tokens are stored in FalkorDB, the graph name that holds them (`PAT_FALKORDB_GRAPH_NAME`, default `token_management`) is reserved on every connection: it is not listed, and every `/api/graph/{graph}` route answers 404 `{\"message\":\"Graph not found\"}` for it.",
   },
   components: {
     securitySchemes: {
@@ -247,7 +247,7 @@ const swaggerSpec = {
                   },
                   password: {
                     type: "string",
-                    description: "Password for database connection. Can be omitted (or empty) only when using the `default` user on localhost; otherwise a non-empty password is required.",
+                    description: "Password for database connection. Omit it only when using the `default` user on localhost; otherwise a non-empty password is required. An empty string is rejected (400).",
                     example: ""
                   },
                   name: {
@@ -700,11 +700,66 @@ const swaggerSpec = {
         }
       }
     },
+    "/api/upload": {
+      post: {
+        tags: ["Graph"],
+        summary: "Stage a file for upload",
+        description: "Stages one file for the authenticated user. Non-dump files are limited to 5 MiB; dump restore is currently disabled.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "multipart/form-data": {
+              schema: {
+                type: "object",
+                required: ["file"],
+                properties: { file: { type: "string", format: "binary" } },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "File staged successfully",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["id", "path", "status"],
+                  properties: {
+                    id: { type: "string" },
+                    path: { type: "string" },
+                    status: { type: "integer", example: 200 },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid multipart request or file" },
+          "401": { description: "Authentication failed" },
+          "403": { description: "Read-only access or dump restore disabled" },
+          "413": {
+            description: "The file exceeds the upload size limit, or the user's files that were not imported yet exceed their storage limit",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["error"],
+                  properties: { error: { type: "string", example: "File is too large." } },
+                },
+              },
+            },
+          },
+          "500": { description: "Failed to store or validate the upload" },
+          "507": { description: "The server's storage for uploaded files is full" },
+        },
+      },
+    },
     "/api/graph": {
       get: {
         tags: ["Graph"],
         summary: "List all graphs",
-        description: "Get a list of all graphs in the FalkorDB instance",
+        description: "Get a list of all graphs in the FalkorDB instance, except legacy `*_schema` graphs and, when API tokens are stored in FalkorDB, the token graph (its name is reserved on every connection)",
         security: [{ bearerAuth: [] }],
         responses: {
           "200": {
@@ -813,7 +868,7 @@ const swaggerSpec = {
         ],
         responses: {
           "200": {
-            description: "Query executed successfully (Server-Sent Events stream)"
+            description: "Query executed successfully (Server-Sent Events stream). Errors arrive as an `error` event with a status; a read-only session's LOAD CSV query (a Read-Only user, or any user with `readOnly=true`) is refused this way with status 403 before it runs."
           }
         }
       },
@@ -842,7 +897,13 @@ const swaggerSpec = {
                 required: ["query"],
                 properties: {
                   query: { type: "string", description: "Cypher query to execute" },
-                  timeout: { type: "number", description: "Query timeout in seconds" }
+                  timeout: { type: "number", description: "Query timeout in seconds" },
+                  ttl: {
+                    type: "integer",
+                    minimum: 60,
+                    maximum: 86400,
+                    description: "Tutorial demo graphs only (names like tutorial-social-demo-<id>): seconds after which the graph expires, set once the query succeeds. Only a graph this request creates gets an expiry; an existing graph keeps whatever it has. Any other graph name, or a ttl without a query, returns 400."
+                  }
                 }
               }
             }
@@ -867,6 +928,9 @@ const swaggerSpec = {
           },
           "400": {
             description: "Bad request"
+          },
+          "403": {
+            description: "A read-only session (a Read-Only user, or any user with `readOnly=true`) sent a query with LOAD CSV, refused before it runs: FalkorDB runs LOAD CSV in read-only mode, where it could read the database's import folder or fetch URLs"
           },
           "500": {
             description: "Internal server error"
@@ -915,7 +979,10 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - graph already exists or missing sourceName"
+            description: "Bad request - graph already exists, missing sourceName, the source is a detected non-graph key, or the source is a tutorial demo graph that still has an expiry and the new name is not a tutorial demo name (duplicate the graph instead)"
+          },
+          "404": {
+            description: "The source or the new name is the API token graph (when tokens are stored in FalkorDB)"
           },
           "500": {
             description: "Internal server error"
@@ -963,6 +1030,54 @@ const swaggerSpec = {
           }
         }
       }
+    },
+    "/api/chat/models": {
+      get: {
+        tags: ["AI Assistance"],
+        summary: "List known AI models",
+        description: "List the models the server's AI library knows, for all providers or for one.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: "query", name: "provider", required: false, schema: { type: "string" }, description: "Only this provider's models" },
+        ],
+        responses: {
+          "200": { description: "`{ models }`" },
+          "401": { description: "Authentication failed" },
+          "500": { description: "Internal server error" },
+        },
+      },
+      post: {
+        tags: ["AI Assistance"],
+        summary: "Load live models from a provider or a local LLM server",
+        description: "With `source: local`, the endpoint must be a loopback address and its redirects are never followed.",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  source: { type: "string", enum: ["api-key", "local"], default: "api-key" },
+                  key: { type: "string", writeOnly: true, description: "Provider API key; required unless `source` is `local`" },
+                  localProvider: { type: "string", enum: ["ollama", "lmstudio"], default: "ollama" },
+                  endpoint: { type: "string", description: "Local LLM server address" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "`{ models }`, plus `providerName` for a local server" },
+          "400": { description: "The API key is missing or the provider rejected it" },
+          "401": { description: "Authentication failed" },
+          "429": { description: "The provider is rate limiting requests" },
+          "500": { description: "Internal server error, or the local endpoint is not allowed or answered with an error" },
+          "502": { description: "The provider failed, or the local LLM endpoint tried to redirect; the server refuses to follow it" },
+          "503": { description: "Could not connect to the local LLM server, or to the caller's database" },
+          "504": { description: "The provider or local LLM server timed out" },
+        },
+      },
     },
     "/api/chat/fix": {
       post: {
@@ -1013,6 +1128,7 @@ const swaggerSpec = {
           "413": { description: "Request body is too large" },
           "422": { description: "The provider could not complete the request" },
           "500": { description: "Internal server error" },
+          "502": { description: "The local LLM endpoint tried to redirect; the server refuses to follow it" },
         },
       },
     },
@@ -1064,9 +1180,11 @@ const swaggerSpec = {
           },
           "400": { description: "Invalid request or unable to read the query plan" },
           "401": { description: "Authentication failed or the provider rejected its API key" },
+          "404": { description: "`graphName` is the API token graph (when tokens are stored in FalkorDB)" },
           "413": { description: "Request body is too large" },
           "422": { description: "The provider could not complete the request" },
           "500": { description: "Internal server error" },
+          "502": { description: "The local LLM endpoint tried to redirect; the server refuses to follow it" },
         },
       },
     },
@@ -1183,7 +1301,7 @@ const swaggerSpec = {
                   type: "object",
                   properties: {
                     result: {
-                      description: "Query result containing the requested information"
+                      description: "Query result containing the requested information in data rows with an info field"
                     }
                   }
                 }
@@ -1200,7 +1318,7 @@ const swaggerSpec = {
       get: {
         tags: ["Graph"],
         summary: "Get graph element counts",
-        description: "Get the count of nodes and relationships in a graph",
+        description: "Get the count of nodes and relationships in a graph as Server-Sent Events. The counts always run read-only, so a missing graph yields an `error` event instead of being created",
         security: [{ bearerAuth: [] }],
         parameters: [
           {
@@ -1217,6 +1335,59 @@ const swaggerSpec = {
           "200": {
             description: "Element counts retrieved successfully"
           }
+        }
+      }
+    },
+    "/api/graph/{graph}/load-csv": {
+      post: {
+        tags: ["Graph"],
+        summary: "Import an uploaded CSV",
+        description: "Runs LOAD CSV using an owner-scoped temporary upload. Successful imports delete the temporary file; query failures retain it for retry.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        parameters: [
+          { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["key", "body"],
+                properties: {
+                  key: { type: "string", description: "Temporary CSV upload key" },
+                  withHeaders: { type: "boolean" },
+                  body: { type: "string", description: "Cypher following the LOAD CSV clause" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Streamed JSON result. Query errors have an error object with status 422; inaccessible CSV sources report a storage configuration error.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    message: { type: "string" },
+                    result: { type: "object" },
+                    error: {
+                      type: "object",
+                      properties: { message: { type: "string" }, status: { type: "integer" } }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { description: "Invalid request" },
+          "401": { description: "Authentication required" },
+          "403": { description: "Upload disabled or connection is read-only" },
+          "404": { description: "Temporary upload not found" },
+          "422": { description: "CSV storage URL or file validation failed" },
+          "500": { description: "Failed to start the import" }
         }
       }
     },
@@ -1291,8 +1462,73 @@ const swaggerSpec = {
           "400": {
             description: "Bad request - missing sourceName parameter"
           },
+          "404": {
+            description: "The source or the destination is the API token graph (when tokens are stored in FalkorDB)"
+          },
           "500": {
             description: "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/graph/{graph}/expire": {
+      post: {
+        tags: ["Graph"],
+        summary: "Set a tutorial demo graph's expiry",
+        description: "Renews the expiry of a tutorial demo graph that is still counting down, so graphs left behind by a closed tab expire on their own while an open tutorial keeps its own alive. Only tutorial demo graph names (tutorial-social-demo-<id> and tutorial-social-test-<id>) are accepted, and a graph without an expiry is never made to expire by this route.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          {
+            in: "path",
+            name: "graph",
+            required: true,
+            schema: {
+              type: "string"
+            },
+            description: "Tutorial demo graph name"
+          }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["ttl"],
+                properties: {
+                  ttl: { type: "integer", minimum: 60, maximum: 86400, description: "Seconds until the graph expires" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Expiry updated",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message"],
+                  properties: { message: { type: "string", example: "tutorial-social-demo-1a2b graph expiry updated" } }
+                }
+              }
+            }
+          },
+          "400": {
+            description: "Bad request - malformed body, invalid ttl, the name is not a tutorial demo graph, or the server refused the command (for example an ACL without PEXPIRE)"
+          },
+          "403": {
+            description: "Read-only users cannot change a graph's expiry"
+          },
+          "404": {
+            description: "The graph does not exist (for example it already expired)"
+          },
+          "409": {
+            description: "The graph has no expiry to renew (it never had one, or the key is not a graph)"
+          },
+          "500": {
+            description: "Internal server error, including a lost connection to the database"
           }
         }
       }
@@ -3039,7 +3275,7 @@ const swaggerSpec = {
                   },
                   password: {
                     type: "string",
-                    description: "New password for the user (optional, omit to keep current password). Must be at least 8 characters with uppercase, lowercase, digit, and special character."
+                    description: "New password for the user (optional, omit to keep current password). Must be at least 8 characters with uppercase, lowercase, digit, and special character. The literal \"undefined\" is rejected as a missing-credential sentinel."
                   }
                 },
                 required: ["role"]
@@ -3050,16 +3286,62 @@ const swaggerSpec = {
         responses: {
           "200": {
             description: "User updated successfully",
+            headers: {
+              "Set-Cookie": {
+                schema: { type: "string" },
+                description: "Set for a browser session with an active connection after its own password is changed. PAT self-updates do not set this five-minute HttpOnly handoff cookie."
+              }
+            },
             content: {
               "application/json": {
                 schema: {
-                  type: "object",
-                  properties: {
-                    message: {
-                      type: "string",
-                      example: "User role updated"
+                  oneOf: [
+                    {
+                      type: "object",
+                      properties: {
+                        message: {
+                          type: "string",
+                          example: "User role updated"
+                        },
+                        requiresReauthentication: { type: "boolean", enum: [false] }
+                      },
+                      required: ["message", "requiresReauthentication"],
+                      additionalProperties: false
+                    },
+                    {
+                      type: "object",
+                      properties: {
+                        message: {
+                          type: "string",
+                          example: "User role updated"
+                        },
+                        requiresReauthentication: { type: "boolean", enum: [true] },
+                        aclSaveStatus: {
+                          type: "string",
+                          enum: ["saved", "failed", "unknown"],
+                          description: "When reauthentication is required, reports the ACL SAVE result: saved on success, failed on a database error reply, or unknown when the outcome could not be confirmed and the server may have completed the save"
+                        },
+                        reauthenticationConnection: {
+                          type: "object",
+                          description: "When reauthentication is required, the database connection to use for the next sign-in; the user must enter the new password. For a browser session, TLS material is retained server-side in a short-lived HttpOnly handoff (see Set-Cookie). A PAT self-update creates no handoff, so a caller whose connection needs a CA or client certificate must supply that material again.",
+                          required: ["host", "port", "username", "tls"],
+                          properties: {
+                            host: { type: "string" },
+                            port: { type: "integer" },
+                            username: { type: "string" },
+                            tls: { type: "boolean" }
+                          }
+                        }
+                      },
+                      required: [
+                        "message",
+                        "requiresReauthentication",
+                        "aclSaveStatus",
+                        "reauthenticationConnection"
+                      ],
+                      additionalProperties: false
                     }
-                  }
+                  ]
                 }
               }
             }

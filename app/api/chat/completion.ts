@@ -1,5 +1,6 @@
 import { getChatCompletionsUrl, getProviderModelName, type ChatCompletionsTarget, type ChatMessage } from "../../../lib/aiFix.ts";
 import { OVER_LIMIT, readChatBodyWithLimit } from "./requestBody.ts";
+import { isRedirectResponse, LOCAL_ENDPOINT_REDIRECT_MESSAGE } from "../../../lib/local-llm-utils.ts";
 
 type CompletionResult =
   | { ok: true; reply: string }
@@ -40,14 +41,23 @@ export async function requestAiCompletion(input: {
     && input.target.provider === "openai"
     && !CHAT_COMPLETIONS_OPENAI_MODEL.test(model);
   const url = responses ? "https://api.openai.com/v1/responses" : getChatCompletionsUrl(input.target);
+  const local = input.target.source === "local";
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...input.authHeader },
     body: JSON.stringify(responses
       ? { model, input: input.messages, store: false }
       : { model, messages: input.messages, temperature: 0 }),
+    // A local endpoint is only validated as loopback on its first URL, so never follow a
+    // redirect off it with the request body (SSRF). Hosted endpoints are hardcoded HTTPS.
+    redirect: local ? "manual" : "follow",
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(responses ? 240_000 : 30_000)]),
   });
+  if (local && isRedirectResponse(response)) {
+    // Release the connection instead of leaving the unread body to the timeout.
+    await response.body?.cancel().catch(() => {});
+    return { ok: false, error: LOCAL_ENDPOINT_REDIRECT_MESSAGE, status: 502 };
+  }
   // A failure body that can't be read still carries the provider's status, so report that
   // instead of letting the read error mask it.
   const raw = await readChatBodyWithLimit(response, 256 * 1024).catch((error: unknown) => {

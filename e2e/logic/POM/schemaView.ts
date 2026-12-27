@@ -178,6 +178,17 @@ export default class SchemaView extends GraphPage {
       .evaluateAll((icons) => icons.map((icon) => icon.getAttribute("aria-label") ?? ""));
   }
 
+  public async focusSchemaDataPanelRule(key: string, label: string): Promise<void> {
+    await this.schemaDataPanel
+      .getByTestId(`DataPanelAttributeIndicators${key}`)
+      .getByRole("img", { name: label })
+      .focus();
+  }
+
+  public schemaRuleTooltip(description: string): Locator {
+    return this.page.getByRole("tooltip").filter({ hasText: description });
+  }
+
   /** The index types the details panel lists for one property key, if any. */
   public async getSchemaDataPanelIndexTypes(key: string): Promise<string> {
     const cell = this.schemaDataPanel.getByTestId(`DataPanelAttributeIndex${key}`);

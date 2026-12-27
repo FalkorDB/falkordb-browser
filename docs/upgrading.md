@@ -22,3 +22,11 @@ This release hardens query and token handling. Check these before upgrading:
   non-persistent `API_TOKEN_STORAGE_PATH` (e.g. `docker run` without a volume or Helm
   without `persistence.enabled`) makes users log in again after every restart. Sessions created before connection IDs existed
   must log in once.
+
+## FalkorDB 4.x to 6.x
+
+FalkorDB 6.2.0+ uses the Rust graph engine and Valkey-based images by default. The browser
+supports both 4.x and 6.x server lines, and its connections and stored browser state need
+no change when the server is upgraded. The server's own data is a separate matter: 6.x
+changes the RDB encoding, so follow FalkorDB's 6.2.0 release and upgrade notes before
+starting a 6.x image on an existing 4.x data volume or restoring 4.x backups.

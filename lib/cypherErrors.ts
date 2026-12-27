@@ -18,6 +18,9 @@
 // This module is intentionally free of React/Next/DOM imports so it stays pure and
 // can be unit-tested directly with `node --test`.
 
+import { maskCommentsAndStrings } from "./cypherSuggestions.ts";
+import { CSV_OPEN_ERROR_PATTERN, CSV_UNSUPPORTED_URI_PATTERN } from "./graphUpload.ts";
+
 export type HintLink = {
   /** URL — an external docs page, or an internal app path (starts with "/"). */
   href: string;
@@ -48,20 +51,100 @@ export type SyntaxErrorInfo = {
   column: number;
 };
 
-// Parses FalkorDB parser error format:
-// "errMsg: <message> line: <N>, column: <N>, offset: <N> errCtx: <snippet> errCtxOffset: <N>"
-// Uses [\s\S] for multiline tolerance and avoids strict end-of-string anchoring.
-export function parseSyntaxError(raw: string): SyntaxErrorInfo | null {
+function utf8OffsetToUtf16(text: string, position: number): number | null {
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let offset = 0;
+  for (const character of text) {
+    if (bytes === position) break;
+    bytes += encoder.encode(character).length;
+    offset += character.length;
+    if (bytes > position) return null;
+  }
+  return bytes === position ? offset : null;
+}
+
+// FalkorDB 6.x names `]` RBrace and `}` RBracket in parser errors.
+const MODERN_SYNTAX_TOKENS = new Map([
+  ["LParen", "("], ["LBrace", "["], ["LBracket", "{"],
+  ["RParen", ")"], ["RBrace", "]"], ["RBracket", "}"], ["Comma", ","],
+  ["Semicolon", ";"], ["Colon", ":"], ["Equal", "="], ["Star", "*"],
+  ["Slash", "/"], ["Dot", "."], ["NotEqual", "<>"], ["Pipe", "|"],
+]);
+
+// Both server lines use UTF-8 byte offsets; 6.x replaces newlines in its context
+// and can report the whitespace immediately before the invalid token.
+export function parseSyntaxError(raw: string, query?: string, options?: { exactContext?: boolean }): SyntaxErrorInfo | null {
   const match = raw.match(
     /errMsg:\s*([\s\S]+?)\s+line:\s*(\d+),\s*column:\s*(\d+),\s*offset:\s*\d+\s+errCtx:\s?([\s\S]+?)\s+errCtxOffset:\s*(\d+)/
   );
-  if (!match) return null;
+  if (match) {
+    const line = Math.max(1, Number(match[2]));
+    const byteColumn = Math.max(1, Number(match[3]));
+    const lineText = query?.split("\n")[line - 1];
+    const columnOffset = lineText === undefined ? null : utf8OffsetToUtf16(lineText, byteColumn - 1);
+    const contextOffset = Number(match[5]);
+    return {
+      message: match[1].trim(),
+      line,
+      column: columnOffset === null ? byteColumn : columnOffset + 1,
+      context: match[4],
+      contextOffset: utf8OffsetToUtf16(match[4], contextOffset) ?? contextOffset,
+    };
+  }
+
+  const modern = raw.match(/^(Invalid input[\s\S]+?), errCtx: ([\s\S]*), pos (\d+)$/);
+  if (!modern) return null;
+  let context = modern[2];
+  const bytePosition = Number(modern[3]);
+  let contextOffset: number | null;
+  if (query !== undefined) {
+    const queryBytes = new TextEncoder().encode(query).length;
+    const queryPosition = Math.min(bytePosition, queryBytes);
+    contextOffset = utf8OffsetToUtf16(query, queryPosition);
+    if (contextOffset === null) return null;
+
+    if (options?.exactContext !== false) {
+      let startByte = Math.max(0, queryPosition - 80);
+      let endByte = Math.min(queryBytes, queryPosition + 80);
+      let start = utf8OffsetToUtf16(query, startByte);
+      let end = utf8OffsetToUtf16(query, endByte);
+      while (start === null) start = utf8OffsetToUtf16(query, --startByte);
+      while (end === null) end = utf8OffsetToUtf16(query, ++endByte);
+      const expected = `${startByte ? "..." : ""}${query.slice(start, end).replace(/[\r\n]/g, " ")}${endByte < queryBytes ? "..." : ""}`;
+      if (context !== expected && context !== query.replace(/[\r\n]/g, " ")) return null;
+    }
+
+    // Modern servers can abbreviate the context to an 80-byte window.
+    const truncated = context.startsWith("...") && bytePosition > 80;
+    let startByte = truncated ? bytePosition - 80 : 0;
+    if (startByte > queryBytes) return null;
+    let start = utf8OffsetToUtf16(query, startByte);
+    while (start === null) {
+      start = utf8OffsetToUtf16(query, --startByte);
+    }
+    const excerpt = truncated ? context.slice(3) : context;
+    if (utf8OffsetToUtf16(excerpt, bytePosition - startByte) === null) return null;
+    if (query.slice(start, contextOffset).replace(/[\r\n]/g, " ") !== excerpt.slice(0, contextOffset - start)) return null;
+    context = query;
+  } else {
+    contextOffset = utf8OffsetToUtf16(context, bytePosition);
+    if (contextOffset === null) return null;
+  }
+  const tokenMatch = modern[1].match(/^Invalid input (?:'([^']*)'|(\w+)\b)/);
+  const token = tokenMatch?.[2] ? MODERN_SYNTAX_TOKENS.get(tokenMatch[2]) : tokenMatch?.[1];
+  if (token && !/^\s/.test(token)) {
+    const remaining = context.slice(contextOffset);
+    const trimmed = remaining.trimStart();
+    if (trimmed.startsWith(token)) contextOffset += remaining.length - trimmed.length;
+  }
+  const lines = context.slice(0, contextOffset).split("\n");
   return {
-    message: match[1].trim(),
-    line: Math.max(1, Number(match[2])),
-    column: Math.max(1, Number(match[3])),
-    context: match[4],
-    contextOffset: Number(match[5]),
+    message: modern[1],
+    context,
+    contextOffset,
+    line: lines.length,
+    column: lines[lines.length - 1].length + 1,
   };
 }
 
@@ -260,7 +343,7 @@ const CATALOG: CatalogEntry[] = [
   {
     // EMSG_DELETE_INVALID_ARGUMENTS "DELETE can only be called on nodes, paths and relationships"
     id: "delete-invalid-target",
-    test: /DELETE can only be called on nodes, paths and relationships/i,
+    test: /(?:DELETE can only be called on nodes, paths and relationships|Delete type mismatch, expecting either Node or Relationship)/i,
     hint: "DELETE works on nodes, relationships, or paths — not properties. To clear a property use REMOVE n.prop or SET n.prop = null.",
   },
   {
@@ -290,7 +373,7 @@ const CATALOG: CatalogEntry[] = [
   {
     // EMSG_MISSING_PARAMETERS "Missing parameters"
     id: "missing-parameters",
-    test: /^Missing parameters$/i,
+    test: /^(?:Missing parameters|Parameter .+ not found)$/i,
     hint: "This query uses a $parameter that wasn't provided. Supply the parameter, or inline the value.",
   },
   {
@@ -308,20 +391,20 @@ const CATALOG: CatalogEntry[] = [
   {
     // EMSG_INVALID_CSV_URI "URI to CSV must be a string"
     id: "csv-uri-not-string",
-    test: /^URI to CSV must be a string$/i,
+    test: /^(?:URI to CSV must be a string|File path must be a string)$/i,
     hint: "The expression after LOAD CSV FROM has to evaluate to a string, e.g. FROM 'https://example.com/data.csv'.",
   },
   {
     // EMSG_UNSUPPORTED_CSV_URI "Unsupported URI" (op_load_csv.c)
     id: "csv-unsupported-uri",
-    test: /^Unsupported URI$/i,
+    test: CSV_UNSUPPORTED_URI_PATTERN,
     hint: "LOAD CSV reads only https:// and file:// sources.",
     action: "upload-csv",
   },
   {
     // "Error opening CSV URI: %s" (op_load_csv.c) — the source could not be opened at all.
     id: "csv-open-failed",
-    test: /^Error opening CSV URI:/i,
+    test: CSV_OPEN_ERROR_PATTERN,
     hint: "The database could not open that source. A file:// path is resolved inside the database's own import folder, not on this computer, and an https:// URL has to be reachable from the database.",
     action: "upload-csv",
   },
@@ -366,9 +449,28 @@ export const HINT_LINKS: Record<string, HintLink> = {
   "query-timed-out": { href: "/settings?tab=Browser&focus=timeout", label: "Open timeout settings" },
 };
 
-export function getCypherErrorHint(raw: string): CypherErrorHint | undefined {
+export type CypherErrorHintContext = {
+  query?: string;
+};
+
+export function getCypherErrorHint(
+  raw: string,
+  context?: CypherErrorHintContext
+): CypherErrorHint | undefined {
   if (!raw) return undefined;
-  const entry = CATALOG.find(({ test }) => test.test(raw));
+  const query = context?.query ? maskCommentsAndStrings(context.query) : "";
+  const unknown = raw.match(/^Unknown function '([a-z_]\w*(?:\.[a-z_]\w*)*)'/i);
+  const procedureName = unknown?.[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let specificId: string | undefined;
+  if (procedureName && new RegExp(`\\bCALL\\s+${procedureName}\\s*\\(`, "i").test(query)) {
+    specificId = "procedure-not-registered";
+  } else if (
+    /^Invalid input 'RETURN': expected '\)'/i.test(raw)
+    && /\bFOREACH\s*\([^|]*\|\s*RETURN\b/i.test(query)
+  ) {
+    specificId = "foreach-non-updating";
+  }
+  const entry = CATALOG.find(({ id, test }) => specificId ? id === specificId : test.test(raw));
   return entry
     ? { id: entry.id, hint: entry.hint, link: HINT_LINKS[entry.id], action: entry.action }
     : undefined;

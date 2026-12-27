@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
-import { Readable } from "stream";
+import { Readable, Transform } from "stream";
 import type { ReadableStream as NodeReadableStream } from "stream/web";
 import { pipeline } from "stream/promises";
 import fs from "fs";
@@ -8,12 +8,16 @@ import { randomUUID } from "crypto";
 import Busboy from "busboy";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../utils";
 import { getClient } from "../auth/[...nextauth]/options";
+import { StorageQuotaError, uploadUserId } from "../../lib/storageQuota";
 import {
+  expireUpload,
   getAllowedFileType,
   getUploadFilePath,
+  getUploadOwner,
   getUploadsDirectory,
   validateContentFromPath,
   MAX_FILE_SIZE,
+  uploadQuota,
 } from "./file-validation";
 import { DUMP_RESTORE_ENABLED } from "@/lib/graphUpload";
 
@@ -122,6 +126,21 @@ async function streamToDisk(
       if (!terminalError) terminalError = { error, status };
     };
 
+    // A refused file fails the upload, so stop reading the request there. The parser is done
+    // then: with the file's stream destroyed, it may never close by itself.
+    let source: Readable | null = null;
+    let aborted = false;
+    const stopReading = () => {
+      if (aborted) return;
+      aborted = true;
+      busboyClosed = true;
+      source?.destroy();
+    };
+    const rejectTooLarge = () => {
+      recordError(413, "File is too large.");
+      stopReading();
+    };
+
     // Resolve only once busboy has closed AND any in-flight store has settled, so
     // a late partsLimit/filesLimit/fieldsLimit or parse error isn't missed by
     // returning success the moment the file stream ends.
@@ -150,9 +169,10 @@ async function streamToDisk(
       // Conservative limits make the single-file upload contract explicit and cap
       // the DoS surface: at most one file part, no text fields, and a small ceiling
       // on total parts so a flood of parts can't tie up the parser.
+      // Busboy emits "limit" at the ceiling, so allow one byte past the maximum.
       busboy = Busboy({
         headers: { "content-type": contentType },
-        limits: { files: 1, fields: 0, parts: 10, fileSize: parserMaxFileSize },
+        limits: { files: 1, fields: 0, parts: 10, fileSize: parserMaxFileSize + 1 },
       });
     } catch (err) {
       // A malformed/missing multipart content-type makes the parser throw on
@@ -205,53 +225,58 @@ async function streamToDisk(
       }
 
       const tempFilePath = `${filePath}.tmp`;
+      let sizeLimitHit = false;
+      fileStream.on("limit", () => {
+        sizeLimitHit = true;
+        rejectTooLarge();
+      });
       storePending = true;
       fs.promises
         .mkdir(uploadsDir, { recursive: true })
         .then(() => {
-          const writeStream = fs.createWriteStream(tempFilePath);
-
+          if (sizeLimitHit) {
+            fileStream.resume();
+            storeSettled = true;
+            settleIfReady();
+            return;
+          }
           const sizeLimit = BINARY_EXTENSIONS.has(extension) ? MAX_DUMP_SIZE : MAX_FILE_SIZE;
           let bytesWritten = 0;
-          let sizeLimitHit = false;
 
-      // If the busboy fileSize ceiling truncates the stream (an oversized upload
-      // right at the ceiling that the strict `>` check below can miss), reject it
-      // rather than silently accepting a truncated file.
-          fileStream.on("limit", () => {
-            if (sizeLimitHit) return;
-            sizeLimitHit = true;
-            writeStream.destroy();
-            fs.unlink(tempFilePath, () => {});
-            recordError(413, "File is too large.");
+          const sizeGuard = new Transform({
+            transform(chunk: Buffer, _encoding, callback) {
+              bytesWritten += chunk.length;
+              if (bytesWritten > sizeLimit) {
+                sizeLimitHit = true;
+                rejectTooLarge();
+              }
+              callback(null, sizeLimitHit ? undefined : chunk);
+            },
           });
 
-          fileStream.on("data", (chunk: Buffer) => {
-            bytesWritten += chunk.length;
-            if (bytesWritten > sizeLimit) {
-              sizeLimitHit = true;
-              fileStream.destroy();
-              writeStream.destroy();
-              fs.unlink(tempFilePath, () => {});
-              recordError(413, "File is too large.");
-            }
-          });
-
-          pipeline(fileStream, writeStream)
-            .then(async () => {
+          uploadQuota
+            .store(getUploadOwner(userId), [tempFilePath, filePath], async (meter) => {
+              await pipeline(fileStream, sizeGuard, meter, fs.createWriteStream(tempFilePath));
               if (!sizeLimitHit) {
                 await fs.promises.rename(tempFilePath, filePath);
                 storedFilename = filename;
+              } else {
+                await fs.promises.unlink(tempFilePath);
               }
               storeSettled = true;
               settleIfReady();
             })
-            .catch((err: unknown) => {
-              fs.unlink(tempFilePath, () => {});
-              if (!sizeLimitHit) {
+            .catch(async (err: unknown) => {
+              if (err instanceof StorageQuotaError) {
+                recordError(err.status, err.message);
+              } else if (!sizeLimitHit) {
                 console.error("Stream pipeline error:", err);
                 recordError(500, "Failed to store uploaded file.");
               }
+              stopReading();
+              await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
+                if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
+              });
               storeSettled = true;
               settleIfReady();
             });
@@ -289,11 +314,10 @@ async function streamToDisk(
     // Use pipeline (not a bare .pipe) so errors on the source stream — e.g. a
     // client disconnect mid-upload — are handled instead of being silently
     // dropped or surfacing as an unhandled 'error' event.
-    pipeline(
-      Readable.fromWeb(body as NodeReadableStream<Uint8Array>),
-      busboy
-    ).catch((err: unknown) => {
-      console.error("Upload stream error:", err);
+    source = Readable.fromWeb(body as NodeReadableStream<Uint8Array>);
+    pipeline(source, busboy).catch((err: unknown) => {
+      // An abort for an oversized file already recorded its 413.
+      if (!aborted) console.error("Upload stream error:", err);
       recordError(400, parseUploadErrorMessage(err));
       busboyClosed = true;
       settleIfReady();
@@ -320,8 +344,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const userId = uploadUserId(session.user);
     // Always parse multipart and stream file bytes to disk.
-    const result = await streamToDisk(request, session.user.id);
+    const result = await streamToDisk(request, userId);
 
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status, headers: corsHeaders });
@@ -329,7 +354,7 @@ export async function POST(request: NextRequest) {
 
     const { filename } = result;
     const extension = path.extname(filename).toLowerCase();
-    const filePath = getUploadFilePath(filename, session.user.id);
+    const filePath = getUploadFilePath(filename, userId);
 
     if (!filePath) {
       return NextResponse.json({ error: "Invalid file name." }, { status: 400, headers: corsHeaders });
@@ -350,6 +375,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid file contents." }, { status: 400, headers: corsHeaders });
     }
 
+    expireUpload(filePath);
+
     return NextResponse.json(
       { id: filename, path: `/api/upload/${filename}`, status: 200 },
       { headers: corsHeaders }
@@ -362,4 +389,3 @@ export async function POST(request: NextRequest) {
     );
   }
 }
-

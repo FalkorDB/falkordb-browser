@@ -23,12 +23,15 @@ const HOSTILE_KEY = "k} ) DETACH DELETE n //";
 const BACKTICK_LABEL = "x` DETACH DELETE n //";
 const BACKTICK_KEY = "x`: 0} ) DETACH DELETE n //";
 const SENTINELS = 'CREATE (:Victim {name: "a"}), (:Victim {name: "b"})';
-// FalkorDB's parse error for the doubled backtick, passed through by the
-// routes. Pinning it keeps an unrelated refusal (a 403, a validation 400) from
-// passing for this one.
-const expectParseRefusal = ({ status, body }: { status: number; body: { message?: string } }) => {
+// Server errors for the doubled backtick, passed through by the routes.
+// FalkorDB 6 can instead report unhandled inlined properties.
+const expectIdentifierRefusal = (
+  { status, body }: { status: number; body: { message?: string } },
+  propertyKey = false
+) => {
   expect(status).toBe(400);
-  expect(body.message).toMatch(/Invalid input '`'/);
+  if (propertyKey && body.message === "Encountered unhandled type in inlined properties.") return;
+  expect(body.message).toMatch(/^(?:errMsg: )?Invalid input '`(?:'|[^']*`')/);
 };
 
 test.describe("Cypher identifier escaping", () => {
@@ -151,9 +154,9 @@ test.describe("Cypher identifier escaping", () => {
 
     // FalkorDB has no backtick escape inside a quoted name, so both are syntax errors.
     const added = await apiCall.addGraphNodeLabelWithStatus(graphName, "0", { label: BACKTICK_LABEL });
-    expectParseRefusal(added);
+    expectIdentifierRefusal(added);
     const removed = await apiCall.deleteGraphNodeLabelWithStatus(graphName, "0", { label: BACKTICK_LABEL });
-    expectParseRefusal(removed);
+    expectIdentifierRefusal(removed);
 
     expect(await countVictims(graphName)).toBe(2);
     const response = await apiCall.runQuery(
@@ -170,15 +173,15 @@ test.describe("Cypher identifier escaping", () => {
     await apiCall.addGraph(graphName);
     await apiCall.runQuery(graphName, SENTINELS);
 
-    const attempts: Parameters<ApiCalls["createGraphElement"]>[1][] = [
-      { type: true, label: [BACKTICK_LABEL], attributes: [["k", "payload"]] },
-      { type: true, label: ["Payload"], attributes: [[BACKTICK_KEY, "payload"]] },
-      { type: false, label: [BACKTICK_LABEL], attributes: [["k", "payload"]], selectedNodes: [{ id: 0 }, { id: 1 }] },
-      { type: false, label: ["REL"], attributes: [[BACKTICK_KEY, "payload"]], selectedNodes: [{ id: 0 }, { id: 1 }] },
+    const attempts: { payload: Parameters<ApiCalls["createGraphElement"]>[1]; propertyKey: boolean }[] = [
+      { payload: { type: true, label: [BACKTICK_LABEL], attributes: [["k", "payload"]] }, propertyKey: false },
+      { payload: { type: true, label: ["Payload"], attributes: [[BACKTICK_KEY, "payload"]] }, propertyKey: true },
+      { payload: { type: false, label: [BACKTICK_LABEL], attributes: [["k", "payload"]], selectedNodes: [{ id: 0 }, { id: 1 }] }, propertyKey: false },
+      { payload: { type: false, label: ["REL"], attributes: [[BACKTICK_KEY, "payload"]], selectedNodes: [{ id: 0 }, { id: 1 }] }, propertyKey: true },
     ];
-    for (const attempt of attempts) {
-      const created = await apiCall.createGraphElement(graphName, attempt);
-      expectParseRefusal(created);
+    for (const { payload, propertyKey } of attempts) {
+      const created = await apiCall.createGraphElement(graphName, payload);
+      expectIdentifierRefusal(created, propertyKey);
     }
 
     expect(await countVictims(graphName)).toBe(2);

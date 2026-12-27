@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { withQuery } from "@/lib/editorEchoes";
+import { flushSync } from "react-dom";
 import * as monaco from "monaco-editor";
 import { Monaco } from "@monaco-editor/react";
 import { useTheme } from "next-themes";
@@ -85,6 +86,8 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
     const [activeFilters, setActiveFilters] = useState<string[]>([]);
     const [favFilter, setFavFilter] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
+    // Any synchronous update also renders the edits still queued behind it.
+    const [, renderPendingEdits] = useReducer((count: number) => count + 1, 0);
     const [tab, setTab] = useState<Tab>("text");
     // Timestamps, not query text: the same text can be run many times, and text-keyed
     // selection makes delete/export/un-fav hit every repeat. `timestamp` is already the
@@ -352,12 +355,22 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
         const lintDisposable = attachGrammarLinting(monaco, e, engineRef.current, setIsQueryValid);
         e.onDidDispose(() => lintDisposable.dispose());
 
-        // eslint-disable-next-line no-bitwise
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+        const submitFromKeyboard = () => {
+            // The last edit may not have rendered yet, and Run would then send the text before it.
+            flushSync(renderPendingEdits);
             submitQuery.current?.click();
-        });
+        };
 
-        e.addAction({
+        const actions: monaco.IDisposable[] = [];
+
+        actions.push(e.addAction({
+            id: 'run-history-shortcut',
+            label: 'Run query',
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+            run: submitFromKeyboard,
+        }));
+
+        actions.push(e.addAction({
             id: 'escape-focus-search',
             label: 'Focus search',
             keybindings: [monaco.KeyCode.Escape],
@@ -365,37 +378,43 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
             run: () => {
                 searchQueryRef.current?.focus();
             },
-        });
+        }));
 
-        // eslint-disable-next-line no-bitwise
-        e.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
-            e.trigger('keyboard', 'type', { text: '\n' });
-        });
+        actions.push(e.addAction({
+            id: 'newline-history',
+            label: 'Insert newline',
+            keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+            run: () => { e.trigger('keyboard', 'type', { text: '\n' }); },
+        }));
 
-        e.addAction({
+        actions.push(e.addAction({
             id: 'submit',
             label: 'Submit Query',
             keybindings: [monaco.KeyCode.Enter],
             contextMenuOrder: 1.5,
-            run: async () => {
-                submitQuery.current?.click();
-            },
+            run: submitFromKeyboard,
             precondition: '!suggestWidgetVisible',
-        });
+        }));
 
-        /* eslint-disable no-bitwise */
         // Enable the Monaco find widget in the history editor.
-        e.addAction({
+        actions.push(e.addAction({
             id: 'open-find-history',
             label: 'Find',
             keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF],
             run: (editor) => { editor.getAction('actions.find')?.run(); },
-        });
+        }));
         // Prevent browser reload shortcuts from reloading the page inside the history editor.
         // Users can press Escape to leave the editor, then reload normally.
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR, () => { });
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR, () => { });
-        /* eslint-enable no-bitwise */
+        actions.push(e.addAction({
+            id: 'prevent-reload-history',
+            label: 'Prevent reload',
+            keybindings: [
+                monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR,
+                monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR,
+            ],
+            run: () => {},
+        }));
+        e.onDidDispose(() => actions.forEach((action) => action.dispose()));
     };
 
     // The only way this panel runs a query. Both entry points — the Run button and

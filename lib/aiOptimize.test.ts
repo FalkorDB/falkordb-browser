@@ -28,6 +28,15 @@ describe("buildOptimizeMessages", () => {
     assert.ok(messages[1].content.includes("NodeByLabelScan"));
     assert.ok(messages[1].content.includes('"RANGE"'));
   });
+
+  it("bounds oversized explain plans and index metadata", () => {
+    const plan = "p".repeat(32_001);
+    const indexes = "i".repeat(32_001);
+    const content = buildOptimizeMessages({ query: "RETURN 1", plan, indexes })[1].content;
+
+    assert.ok(content.includes(`FalkorDB EXPLAIN plan:\n${JSON.stringify(plan).slice(0, 32_000)}… [truncated]`));
+    assert.ok(content.includes(`Existing graph indexes:\n${JSON.stringify(indexes).slice(0, 32_000)}… [truncated]`));
+  });
 });
 
 describe("isQueryOptimization", () => {

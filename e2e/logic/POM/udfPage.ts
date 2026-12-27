@@ -12,11 +12,12 @@ export default class UdfPage extends HeaderComponent {
     return this.page.getByTestId("loadUdfTrigger");
   }
 
-  private get loadDialog(): Locator {
+  /** The open dialog: Load, Delete or Flush. */
+  public get loadDialog(): Locator {
     return this.page.getByRole("dialog");
   }
 
-  private get nameInput(): Locator {
+  public get nameInput(): Locator {
     return this.page.getByTestId("udfNameInput");
   }
 
@@ -46,6 +47,27 @@ export default class UdfPage extends HeaderComponent {
 
   public get errorToast(): Locator {
     return this.page.getByTestId("toast-destructive");
+  }
+
+  public get successToast(): Locator {
+    return this.page.getByTestId("toast");
+  }
+
+  private get flushTrigger(): Locator {
+    return this.page.getByTestId("flushUdfTrigger");
+  }
+
+  public get flushButton(): Locator {
+    return this.page.getByTestId("udfFlushButton");
+  }
+
+  public get deleteButton(): Locator {
+    return this.page.getByTestId("udfDeleteButton");
+  }
+
+  /** The row holding a library's toggle, name and delete trigger. */
+  private libraryRow(name: string): Locator {
+    return this.page.getByRole("button", { name: `Toggle ${name} functions`, exact: true }).locator("xpath=..");
   }
 
   /** The server's own message; the toast only shows it after "See more". */
@@ -78,6 +100,36 @@ export default class UdfPage extends HeaderComponent {
     });
     // The button stays disabled until the file has been read, and click waits for it to enable.
     await this.loadButton.click();
+  }
+
+  /** Opens the Load Library dialog and picks a file, leaving the name for the dialog to fill. */
+  async chooseLibraryFile(fileName: string, code: string): Promise<void> {
+    await interactWhenVisible(this.loadTrigger, (el) => el.click(), "Load Library Trigger");
+    await this.fileInput.setInputFiles({
+      name: fileName,
+      mimeType: "application/javascript",
+      buffer: Buffer.from(code),
+    });
+  }
+
+  async clickLoadButton(): Promise<void> {
+    await this.loadButton.click();
+  }
+
+  async openDeleteDialog(name: string): Promise<void> {
+    await interactWhenVisible(this.libraryRow(name).getByTestId("deleteUdfTrigger"), (el) => el.click(), `Delete ${name} Trigger`);
+  }
+
+  async confirmDelete(): Promise<void> {
+    await interactWhenVisible(this.deleteButton, (el) => el.click(), "UDF Delete Button");
+  }
+
+  async openFlushDialog(): Promise<void> {
+    await interactWhenVisible(this.flushTrigger, (el) => el.click(), "Flush Libraries Trigger");
+  }
+
+  async confirmFlush(): Promise<void> {
+    await interactWhenVisible(this.flushButton, (el) => el.click(), "UDF Flush Button");
   }
 
   /** Loads a library through the dialog and waits for it to close. */

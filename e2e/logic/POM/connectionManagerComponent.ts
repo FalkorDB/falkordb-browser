@@ -1,4 +1,5 @@
 import { APIResponse, Locator, Response } from "playwright";
+import { expect } from "@playwright/test";
 import BasePage from "@/e2e/infra/ui/basePage";
 import { interactWhenVisible } from "@/e2e/infra/utils";
 
@@ -35,7 +36,7 @@ export default class ConnectionManagerComponent extends BasePage {
         return this.logoutDialog.getByTestId("connectionLogoutConfirm");
     }
 
-    private get logoutCancel(): Locator {
+    public get logoutCancel(): Locator {
         return this.logoutDialog.getByTestId("connectionLogoutCancel");
     }
 
@@ -93,8 +94,11 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async closeDropdown(): Promise<void> {
-        await this.page.keyboard.press("Escape");
-        await this.dropdownContent.waitFor({ state: "hidden" });
+        // Escape closes the newest layer only: first a toast that arrived after the menu opened, then the menu.
+        await expect(async () => {
+            if (await this.dropdownContent.isVisible()) await this.page.keyboard.press("Escape");
+            await expect(this.dropdownContent).toBeHidden({ timeout: 1000 });
+        }).toPass({ timeout: 10000 });
     }
 
     async selectConnection(username: string): Promise<void> {
@@ -119,6 +123,15 @@ export default class ConnectionManagerComponent extends BasePage {
 
     async cancelRemoval(): Promise<void> {
         await interactWhenVisible(this.logoutCancel, (el) => el.click(), "Cancel connection logout");
+    }
+
+    async dismissRemovalWithEscape(): Promise<void> {
+        await this.page.keyboard.press("Escape");
+    }
+
+    async closeAddDialog(): Promise<void> {
+        await interactWhenVisible(this.addDialog.getByRole("button", { name: "Close" }), (el) => el.click(), "Close add connection dialog");
+        await this.addDialog.waitFor({ state: "hidden" });
     }
 
     async fillAdditionalPassword(password: string): Promise<void> {
@@ -155,6 +168,12 @@ export default class ConnectionManagerComponent extends BasePage {
             new URL(response.url()).pathname === "/api/connections" && response.request().method() === "POST");
     }
 
+    waitForRemoveConnectionResponse(connectionId: string): Promise<Response> {
+        return this.page.waitForResponse(response =>
+            new URL(response.url()).pathname === `/api/connections/${encodeURIComponent(connectionId)}`
+            && response.request().method() === "DELETE");
+    }
+
     async getConnectionId(username: string): Promise<string | undefined> {
         return ConnectionManagerComponent.connectionIdOf(this.connectionForUser(username), `Connection ${username}`);
     }
@@ -170,6 +189,17 @@ export default class ConnectionManagerComponent extends BasePage {
 
     async getSession(): Promise<APIResponse> {
         return this.page.request.get(new URL("/api/auth/session", this.page.url()).href);
+    }
+
+    async signOutSession(): Promise<APIResponse> {
+        const origin = new URL(this.page.url()).origin;
+        const csrf = await this.page.request.get(`${origin}/api/auth/csrf`);
+        if (!csrf.ok()) throw new Error(`Could not get sign-out CSRF token: HTTP ${csrf.status()}`);
+        const { csrfToken }: { csrfToken: string } = await csrf.json();
+        return this.page.request.post(`${origin}/api/auth/signout`, {
+            headers: { Origin: origin },
+            form: { csrfToken },
+        });
     }
 
     async getLastActiveConnectionId(): Promise<string | null> {

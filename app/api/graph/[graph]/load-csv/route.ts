@@ -3,9 +3,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../../../utils";
 import { getCsvStorageProvider } from "@/app/lib/csv-storage";
 import { hashOwner, isValidCsvKey, normalizeCsvKey } from "@/app/lib/csv-key";
-import { assertFalkorFetchableCsvUrl, CsvUrlConfigError } from "@/app/lib/csv-load-url";
+import { assertFalkorFetchableCsvUrl, CsvUrlConfigError, isCsvFetchError } from "@/app/lib/csv-load-url";
 import { CSV_UPLOAD_ENABLED, containsLoadCsv } from "@/lib/graphUpload";
 import { validateCsvHeadFromUrl } from "@/app/api/csv-temp/csv-url-head";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 /**
  * Interval for keep-alive heartbeat bytes streamed while a (potentially long,
@@ -97,7 +98,7 @@ export async function POST(
             );
         }
 
-        owner = hashOwner(session.user.id);
+        owner = hashOwner(uploadUserId(session.user));
         const safeKey = normalizeCsvKey(key);
         const provider = getCsvStorageProvider();
 
@@ -177,7 +178,7 @@ export async function POST(
                     console.error(queryError);
                     const raw = (queryError as Error).message || "Failed to execute the LOAD CSV query.";
                     const isHeaderError = /failed reading csv header row/i.test(raw);
-                    const isFetchError = /(unsupported uri|error opening csv uri)/i.test(raw);
+                    const isFetchError = isCsvFetchError(raw);
                     const csvUrlHost = (() => {
                         try {
                             return new URL(csvUrl).host;

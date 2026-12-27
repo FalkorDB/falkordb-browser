@@ -886,4 +886,130 @@ test.describe("Data panel Tests", () => {
     await graph.clickDataPanelSetAttributeCancel();
     await apicalls.removeGraph(graphName);
   });
+
+  test("@admin Enter saves a property edit and Escape abandons one", async () => {
+    const graphName = getRandomString("propertyKeys");
+    await apicalls.addGraph(graphName);
+    graphToRemove = graphName;
+    await apicalls.runQuery(graphName, "CREATE (:Person {name: 'keyboard-target', age: 30})");
+    const graph = await browser.createNewPage(DataPanel, urls.graphUrl);
+    await browser.setPageToFullScreen();
+    await graph.selectGraphByName(graphName);
+    await graph.insertQuery(FETCH_FIRST_TEN_NODES);
+    await graph.clickRunQuery();
+    await graph.searchElementInCanvas("keyboard-target");
+
+    await graph.hoverDataPanelAttribute("age");
+    await graph.clickDataPanelSetAttribute();
+    await graph.fillDataPanelSetAttributeValue("31");
+    await graph.pressInDataPanelSetAttributeValue("Enter");
+    expect(await graph.isNotEditingAttribute()).toBe(true);
+    expect(await graph.getAttributeValueByName("31")).toBe("31");
+    const saved = await apicalls.runQuery(graphName, "MATCH (n:Person) RETURN n.age AS age");
+    expect(Number(saved.data[0].age)).toBe(31);
+
+    await graph.hoverDataPanelAttribute("age");
+    await graph.clickDataPanelSetAttribute();
+    await graph.fillDataPanelSetAttributeValue("99");
+    await graph.pressInDataPanelSetAttributeValue("Escape");
+    expect(await graph.isNotEditingAttribute()).toBe(true);
+    // Escape stops at the editor rather than also closing the panel
+    expect(await graph.isVisibleDataPanel()).toBe(true);
+    expect(await graph.getAttributeValueByName("31")).toBe("31");
+    expect(await graph.isAttributeValueByNameVisible("99")).toBe(false);
+    const kept = await apicalls.runQuery(graphName, "MATCH (n:Person) RETURN n.age AS age");
+    expect(Number(kept.data[0].age)).toBe(31);
+  });
+
+  test("@admin adding an attribute from the keyboard refuses empty fields, saves on Enter and discards on Escape", async () => {
+    const graphName = getRandomString("propertyAddKeys");
+    await apicalls.addGraph(graphName);
+    graphToRemove = graphName;
+    await apicalls.runQuery(graphName, "CREATE (:Person {name: 'add-keyboard-target'})");
+    const graph = await browser.createNewPage(DataPanel, urls.graphUrl);
+    await browser.setPageToFullScreen();
+    await graph.selectGraphByName(graphName);
+    await graph.insertQuery(FETCH_FIRST_TEN_NODES);
+    await graph.clickRunQuery();
+    await graph.searchElementInCanvas("add-keyboard-target");
+
+    await graph.clickDataPanelAddAttribute();
+    await graph.pressInDataPanelAddAttributeKey("Enter");
+    expect(await graph.getErrorToastText()).toContain("Please fill in both fields");
+    expect(await graph.isAddingAttribute()).toBe(true);
+
+    await graph.fillDataPanelAddAttributeKey("city");
+    await graph.fillDataPanelAddAttributeValue("Haifa");
+    await graph.pressInDataPanelAddAttributeValue("Enter");
+    expect(await graph.isNotAddingAttribute()).toBe(true);
+    expect(await graph.getAttributeValueByName("Haifa")).toBe("Haifa");
+
+    await graph.clickDataPanelAddAttribute();
+    await graph.fillDataPanelAddAttributeKey("discarded");
+    await graph.fillDataPanelAddAttributeValue("never saved");
+    await graph.pressInDataPanelAddAttributeKey("Escape");
+    expect(await graph.isNotAddingAttribute()).toBe(true);
+    expect(await graph.isVisibleDataPanel()).toBe(true);
+    expect(await graph.isAttributeValueByNameVisible("never saved")).toBe(false);
+
+    const result = await apicalls.runQuery(graphName, "MATCH (n:Person) RETURN n.city AS city, n.discarded AS discarded");
+    expect(result.data[0].city).toBe("Haifa");
+    expect(result.data[0].discarded).toBeNull();
+  });
+
+  test("@admin a value that does not fit the chosen type is refused until it is corrected", async () => {
+    const graphName = getRandomString("propertyType");
+    await apicalls.addGraph(graphName);
+    graphToRemove = graphName;
+    await apicalls.runQuery(graphName, "CREATE (:Person {name: 'type-target'})");
+    const graph = await browser.createNewPage(DataPanel, urls.graphUrl);
+    await browser.setPageToFullScreen();
+    await graph.selectGraphByName(graphName);
+    await graph.insertQuery(FETCH_FIRST_TEN_NODES);
+    await graph.clickRunQuery();
+    await graph.searchElementInCanvas("type-target");
+
+    await graph.clickDataPanelAddAttribute();
+    await graph.fillDataPanelAddAttributeKey("score");
+    await graph.selectDataPanelValueType("integer");
+    await graph.fillDataPanelAddAttributeValue("1.5");
+    await graph.clickDataPanelAddAttributeConfirm();
+    expect(await graph.getErrorToastText()).toContain("Value has to be a whole number");
+    expect(await graph.isAddingAttribute()).toBe(true);
+    const refused = await apicalls.runQuery(graphName, "MATCH (n:Person) RETURN n.score AS score");
+    expect(refused.data[0].score).toBeNull();
+
+    await graph.fillDataPanelAddAttributeValue("2");
+    await graph.clickDataPanelAddAttributeConfirm();
+    expect(await graph.isNotAddingAttribute()).toBe(true);
+    const saved = await apicalls.runQuery(graphName, "MATCH (n:Person) RETURN n.score AS score, typeOf(n.score) AS type");
+    expect(Number(saved.data[0].score)).toBe(2);
+    expect(saved.data[0].type).toBe("Integer");
+  });
+
+  test("@admin a value longer than three lines is clamped and expands with Show more", async () => {
+    const graphName = getRandomString("propertyLong");
+    await apicalls.addGraph(graphName);
+    graphToRemove = graphName;
+    const longValue = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+    await apicalls.runQuery(graphName, `CREATE (:Note {name: 'long-target', body: '${longValue}'})`);
+    const graph = await browser.createNewPage(DataPanel, urls.graphUrl);
+    await browser.setPageToFullScreen();
+    await graph.selectGraphByName(graphName);
+    await graph.insertQuery(FETCH_FIRST_TEN_NODES);
+    await graph.clickRunQuery();
+    await graph.searchElementInCanvas("long-target");
+
+    await expect(graph.dataPanelValueToggle).toHaveText("Show more");
+    const clamped = await graph.getAttributeValueHeight(longValue);
+
+    await graph.clickDataPanelValueToggle();
+    await expect(graph.dataPanelValueToggle).toHaveText("Show less");
+    await expect.poll(() => graph.getAttributeValueHeight(longValue)).toBeGreaterThan(clamped * 2);
+
+    // The toggle is a keyboard control too
+    await graph.pressDataPanelValueToggle("Enter");
+    await expect(graph.dataPanelValueToggle).toHaveText("Show more");
+    await expect.poll(() => graph.getAttributeValueHeight(longValue)).toBe(clamped);
+  });
 });
