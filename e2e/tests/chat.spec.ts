@@ -5,7 +5,7 @@ import ChatComponent from "../logic/POM/chatComponent";
 import GraphInfoPage from "../logic/POM/graphInfoPage";
 import SettingsBrowserPage from "../logic/POM/settingsBrowserPage";
 import urls from "../config/urls.json";
-import { getRandomString, waitForChatKeyMigration } from "../infra/utils";
+import { getRandomString, softCleanup, waitForChatKeyMigration } from "../infra/utils";
 
 const DEFAULT_CHAT_MODEL = "gpt-4o-mini";
 
@@ -106,7 +106,7 @@ test.describe("Chat Feature Tests", () => {
       await page.getByTestId("chatToggleButton").click();
       await expect(page.getByTestId("chatPanel")).toBeVisible();
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -136,7 +136,7 @@ test.describe("Chat Feature Tests", () => {
       await chat.clickChatSendButton();
       expect(await chat.getNotificationErrorToast()).toBe(true);
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -500,7 +500,7 @@ test.describe("Chat Feature Tests", () => {
         expect(resultCount).toBe(0);
       }
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -707,7 +707,7 @@ test.describe("Chat Feature Tests", () => {
       expect(await chat.getNotificationErrorToast()).toBe(false);
     } finally {
       await page?.unroute("**/api/chat");
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -1174,7 +1174,7 @@ test.describe("Chat Feature Tests", () => {
       expect(tall!.height).toBeGreaterThan(wide!.height);
       expect(tall!.y).toBeGreaterThanOrEqual(info!.y);
     } finally {
-      await apiCall.removeGraph(graphName);
+      await softCleanup(`remove graph ${graphName}`, async () => (await apiCall.removeGraph(graphName)).status < 400);
     }
   });
 
@@ -1461,10 +1461,17 @@ test.describe("Chat API validation", () => {
     });
   }
 
+  test("@admin an API request over 1 MB is refused before anything else", async () => {
+    const response = await apiCall.postChatModels({ key: "a".repeat(1024 * 1024) }, false);
+
+    expect(response.status).toBe(413);
+    expect(response.body.message).toBe("The request is too large. The limit is 1 MB.");
+  });
+
   test("@admin POST /api/chat/models rejects an unauthenticated request", async () => {
     const response = await apiCall.postChatModels({ key: apiKey }, false);
 
     expect(response.status).toBe(401);
-    expect(response.body.error).toBe("Unauthorized");
+    expect(response.body.error).toBe("Not authenticated");
   });
 });

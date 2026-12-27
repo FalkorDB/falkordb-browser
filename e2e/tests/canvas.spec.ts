@@ -120,6 +120,8 @@ test.describe('Canvas Tests', () => {
             await page.exposeFunction("recordUnsafeRestore", (count: number) => { unsafeWrites.push(count); });
             await canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
+                // Laying out 1,001 nodes in the default 300 steps blocks the page for seconds on a slow machine.
+                c.setConfig({ simulation: { warmupTicks: 10 } });
                 const setDimension = c.setDimension.bind(c);
                 c.setDimension = async dimension => {
                     if (dimension === "2d") await new Promise(resolve => setTimeout(resolve, 200));

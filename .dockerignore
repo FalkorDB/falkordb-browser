@@ -8,3 +8,11 @@ node_modules
 desktop
 mobile
 docs
+# Nix and agent tooling, not part of the image; `result*` are links into the host's Nix store
+result
+result-*
+flake.nix
+flake.lock
+nix
+.envrc
+.claude

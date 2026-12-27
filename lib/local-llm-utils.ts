@@ -56,3 +56,20 @@ export const normalizeLocalEndpoint = (provider: LocalProvider, endpoint?: strin
     url.hash = "";
     return url.toString().replace(/\/$/, "");
 };
+
+/**
+ * Shared refusal when a local-LLM endpoint tries to redirect. `normalizeLocalEndpoint` only
+ * validates the first URL, so a loopback endpoint that answers with a 3xx could send a
+ * `redirect: "follow"` fetch to any internal address (SSRF). Local-endpoint fetches use
+ * `redirect: "manual"` and reject with this instead; a real Ollama/LM Studio call never
+ * redirects. The message is fixed so it never reveals the redirect target.
+ */
+export const LOCAL_ENDPOINT_REDIRECT_MESSAGE =
+    "The local LLM endpoint tried to redirect; refusing to follow it. Point it directly at the local server.";
+
+/**
+ * Whether a fetch Response is a redirect that must not be followed: an `opaqueredirect`
+ * (what `redirect: "manual"` yields for a 3xx) or any 3xx status.
+ */
+export const isRedirectResponse = (response: { type?: string; status: number }): boolean =>
+    response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);

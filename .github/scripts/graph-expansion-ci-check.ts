@@ -55,7 +55,7 @@ function assertDisposableService(): void {
     const service = inspection[0];
     assert.equal(service.Id, containerId);
     assert.equal(service.State.Running, true);
-    assert.equal(service.Config.Image, line === "4" ? "falkordb/falkordb:v4.22.5" : "falkordb/falkordb:6.2.1");
+    assert.equal(service.Config.Image, line === "4" ? "falkordb/falkordb:v4.22.5" : "falkordb/falkordb:6.4.0");
     assert.ok(service.NetworkSettings.Ports["6379/tcp"].some(
         (binding: { HostIp: string; HostPort: string }) =>
             (binding.HostIp === "0.0.0.0" || binding.HostIp === "127.0.0.1") && binding.HostPort === "6379"

@@ -51,3 +51,7 @@ next-env.d.ts
 /uploads/
 /falkordb-import/
 .history
+
+# nix build output links (Tailwind and Turbopack must not scan the Nix store through them)
+/result
+/result-*

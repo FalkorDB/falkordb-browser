@@ -1009,6 +1009,17 @@ export default class SettingsBrowserPage extends BasePage {
     return (await this.showPropertyKeyPrefixSwitch.getAttribute('data-state')) === 'checked';
   }
 
+  /** Sends Escape as soon as the switch's new state reaches the DOM, before any later render. */
+  async pressEscapeWhenShowPropertyKeyPrefixChanges(): Promise<void> {
+    await this.showPropertyKeyPrefixSwitch.evaluate((element) => {
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      observer.observe(element, { attributeFilter: ["data-state"] });
+    });
+  }
+
   async clickShowPropertyKeyPrefixSwitch(): Promise<void> {
     await this.showPropertyKeyPrefixSwitch.click();
   }

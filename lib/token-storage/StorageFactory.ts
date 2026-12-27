@@ -2,6 +2,8 @@ import * as path from 'path';
 import { ITokenStorage } from './ITokenStorage';
 import FileTokenStorage from './FileTokenStorage';
 import FalkorDBTokenStorage from './FalkorDBTokenStorage';
+import { parseFalkorDBUrl } from './falkordb-client';
+import { sharedTokenStoreWarning, usesFalkorDBTokenStorage } from '../tokenStorageGraph.ts';
 
 /**
  * Factory for creating the appropriate token storage instance
@@ -37,9 +39,10 @@ class StorageFactory {
     // PAT_FALKORDB_HOST is already used by falkordb-client.ts as the fallback
     // connection target, so if it is set the PAT FalkorDB is intentionally
     // configured and we should store tokens there instead of in a local file.
-    if (process.env.API_TOKEN_FALKORDB_URL || process.env.PAT_FALKORDB_HOST) {
+    if (usesFalkorDBTokenStorage()) {
       // eslint-disable-next-line no-console
       console.log('Using FalkorDB storage for API tokens');
+      this.warnIfUsersCanReachTokenStore();
       this.instance = new FalkorDBTokenStorage();
     } else {
       // eslint-disable-next-line no-console
@@ -53,6 +56,18 @@ class StorageFactory {
     return this.instance;
   }
 
+  /** Warns when users may connect to the FalkorDB that holds the token graph. */
+  private static warnIfUsersCanReachTokenStore(): void {
+    let store;
+    try {
+      store = parseFalkorDBUrl();
+    } catch {
+      return; // A bad URL fails on first use with its own error.
+    }
+    const warning = sharedTokenStoreWarning({ host: store.host, port: store.port });
+    if (warning) console.warn(warning);
+  }
+
   /**
    * Reset the singleton instance (useful for testing)
    */
@@ -64,14 +79,14 @@ class StorageFactory {
    * Check if using FalkorDB storage
    */
   static isFalkorDBStorage(): boolean {
-    return !!(process.env.API_TOKEN_FALKORDB_URL || process.env.PAT_FALKORDB_HOST);
+    return usesFalkorDBTokenStorage();
   }
 
   /**
    * Check if using file storage
    */
   static isFileStorage(): boolean {
-    return !(process.env.API_TOKEN_FALKORDB_URL || process.env.PAT_FALKORDB_HOST);
+    return !usesFalkorDBTokenStorage();
   }
 }
 

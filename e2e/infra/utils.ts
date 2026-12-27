@@ -1,8 +1,19 @@
 /* eslint-disable no-param-reassign */
 /* eslint-disable no-await-in-loop */
+import { expect } from "@playwright/test";
 import { Locator, Page, type Request } from "playwright";
 import { readFileSync } from "fs";
 import crypto from "crypto";
+
+/** Runs a test's cleanup in a `finally` without letting it replace the test's own failure:
+ *  a thrown error and an unsuccessful result are both reported as soft failures. */
+export async function softCleanup(label: string, cleanup: () => Promise<boolean>): Promise<void> {
+  const outcome = await cleanup().then(
+    ok => ({ ok, error: "" }),
+    (error: unknown) => ({ ok: false, error: `: ${error instanceof Error ? error.message : String(error)}` }),
+  );
+  expect.soft(outcome.ok, `${label}${outcome.error}`).toBe(true);
+}
 
 const adminAuthFile = "playwright/.auth/admin.json";
 

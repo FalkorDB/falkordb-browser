@@ -288,6 +288,23 @@ test.describe("Connection Manager Tests: own session", () => {
     expect(cleanup.map((result) => (result.status === "fulfilled" ? result.value : result.reason))).toEqual(cleanup.map(() => 200));
   });
 
+  test(`@admin Escape still closes the connections menu when an error toast arrived after it opened`, async ({ page }) => {
+    let failLoad!: () => void;
+    const loadFailed = new Promise<void>((resolve) => { failLoad = resolve; });
+    await page.route("**/api/connection-info", async (route) => {
+      await loadFailed;
+      await route.fulfill({ status: 400, json: { message: "Late failure" } });
+    });
+    const requested = page.waitForRequest("**/api/connection-info");
+    await page.goto(urls.graphUrl);
+    await requested;
+    await manager.openDropdown();
+    failLoad();
+    // The toast takes the first Escape, so the menu may need a second one.
+    await expect(page.getByTestId("toast-destructive")).toBeVisible();
+    await manager.closeDropdown();
+  });
+
   test(`@admin Verify a self-password change answered after a connection switch keeps the new connection signed in`, async ({ page }) => {
     const username = getRandomString("selfPassword");
     const usersPage = new SettingsUsersPage(page);

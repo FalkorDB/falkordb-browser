@@ -17,6 +17,11 @@ npm test         # the shell's own logic (lib/shell.cjs), no Electron needed
 npm run lint
 ```
 
+With Nix (see the root README, "Nix and NixOS"), `npm ci`, `npm test` and
+`npm run lint` work inside `nix develop`. Starting or packaging Electron is not supported
+there: npm skips Electron's binary download, and the downloaded binary would not run on
+NixOS anyway.
+
 Installers are built for the OS you run on (AppImage, dmg/zip, or nsis exe),
 because the server's native modules (`@falkordb/text-to-cypher`) are traced
 for the build machine. CI builds all three: `.github/workflows/desktop.yml`.
