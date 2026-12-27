@@ -6,6 +6,7 @@ import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { getCorsHeaders, resolveReadOnly } from "@/app/api/utils";
 import { hashOwner, isValidCsvKey, isValidOwner, normalizeCsvKey, verifyCsvCapability } from "@/app/lib/csv-key";
 import { CSV_UPLOAD_ENABLED } from "@/lib/graphUpload";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 /**
  * Serve a temporarily uploaded CSV for FalkorDB's `LOAD CSV` in local HTTP mode.
@@ -100,7 +101,7 @@ export async function DELETE(
         );
     }
 
-    const owner = hashOwner(session.user.id);
+    const owner = hashOwner(uploadUserId(session.user));
     await getCsvStorageProvider().delete(owner, normalizeCsvKey(id));
 
     return new NextResponse(null, { status: 204, headers: getCorsHeaders(request) });

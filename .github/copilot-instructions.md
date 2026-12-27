@@ -93,10 +93,11 @@ Rules for every change:
    serialization. Coerce Cypher counts with `Number()` before exact comparisons.
 7. Run the relevant tests and lint locally and report the results; do not claim a fix is
    verified without running them.
-8. **Zero dangling tests.** Never leave a test failing, flaky, hanging or commented out, and never
+8. **Zero dangling tests, zero flaky tests.** Never leave a test failing, flaky, hanging or commented out, and never
    add an unconditional skip (`skip`, `describe.skip`, `fixme`) or a focused test (`only`).
-   Environment-gated skips with a stated reason (e.g. no API key) are fine, as is the CI retry
-   setting, but a test that passes only on retry is flaky. Find the root cause and fix it,
+   Environment-gated skips with a stated reason (e.g. no API key) are fine. CI retries a failed
+   test only to show that it is flaky: a test that passes only on retry fails the run
+   (`failOnFlakyTests` in `playwright.config.ts`; never turn it off). Find the root cause and fix it,
    whether the bug is in the test or the code, even if it looks unrelated to your change or
    fails only in CI. Never "fix" it by deleting it, loosening its assertions, adding sleeps or
    raising retries/timeouts. A flaky test counts as failing: reproduce it (run it repeatedly,
