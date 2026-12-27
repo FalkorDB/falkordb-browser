@@ -34,6 +34,7 @@ test("@admin corrects a misspelled schema label with Quick Fix", async ({ page }
     await page.goto(`${baseUrl}/graph?graph=${encodeURIComponent(graphName)}`);
     const graph = new CypherSchemaQuickFix(page);
     await graph.selectGraphByName(graphName);
+    await expect(graph.graphInfoLabel("Person")).toBeVisible();
     await graph.insertQuery("        MATCH (n:Persn)");
     await graph.editorMaximize.click();
     await expect(graph.warning).toBeVisible();
