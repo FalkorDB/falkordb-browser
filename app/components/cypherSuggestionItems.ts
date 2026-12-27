@@ -12,6 +12,18 @@ export type SuggestionItem = Omit<monaco.languages.CompletionItem, "range"> & {
     range?: monaco.languages.CompletionItem["range"];
 };
 
+export function scopeHistorySuggestions(
+    result: SuggestionItem[] | { suggestions: SuggestionItem[]; incomplete?: boolean },
+    includeGraphMetadata: boolean,
+    isCurrent: boolean,
+): SuggestionItem[] | { suggestions: SuggestionItem[]; incomplete?: boolean } {
+    const items = Array.isArray(result) ? result : result.suggestions;
+    const suggestions = !isCurrent ? [] : includeGraphMetadata ? items : items.filter(
+        item => !["(label)", "(relationship type)", "(property key)"].includes(item.detail ?? ""),
+    );
+    return Array.isArray(result) ? suggestions : { ...result, suggestions };
+}
+
 // Monaco enum values are injected so this module never imports the editor runtime.
 export type SuggestionKinds = {
     Function: monaco.languages.CompletionItemKind;

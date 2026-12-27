@@ -622,10 +622,22 @@ test.describe('Query history Tests', () => {
 
                 const page = await browser.getPage();
                 await page.keyboard.press("Control+a");
-                await page.keyboard.type("MATCH (n) RETURN n.");
+                await page.keyboard.type("CALL db.");
+                expect(await graph.waitForSuggestWidget(5000)).toBe(true);
+                await expect(graph.monacoSuggestRows.first()).toBeVisible();
 
-                expect(await graph.waitForSuggestWidget(2000)).toBe(true);
-                await expect(graph.monacoSuggestRows.filter({ hasText: "activeOnly" })).toHaveCount(0);
+                await page.keyboard.press("Escape");
+                await page.keyboard.press("Control+a");
+                await page.keyboard.type("MATCH (n) RETURN ");
+                await page.keyboard.press("Control+Space");
+                expect(await graph.waitForSuggestWidget(5000)).toBe(true);
+                await expect(graph.monacoSuggestRows.first()).toBeVisible();
+                await expect(graph.monacoSuggestRows.filter({ hasText: "HistoryActive" })).toHaveCount(0);
+
+                await page.keyboard.press("Escape");
+                await page.keyboard.press("Control+a");
+                await page.keyboard.type("MATCH (n) RETURN n.");
+                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
             } finally {
                 try {
                     await browser.closeBrowser();
@@ -656,7 +668,7 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
-    test(`@admin history panel editor shows autocomplete suggestions`, async () => {
+    test(`@admin history editor shows autocomplete suggestions for the selected graph`, async () => {
         const graphName = getRandomString('queryhistory');
         const propertyKey = "historyAutocompleteProperty";
         await withGraphCleanup(apicalls, [graphName], async () => {

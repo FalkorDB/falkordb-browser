@@ -18,6 +18,7 @@ import HelpTip from "../components/ui/HelpTip";
 import EditorComponent from "../components/EditorComponent";
 import { LanguageConfig } from "../components/EditorComponent";
 import { CYPHER_LANGUAGE_NAME, STATIC_SUGGESTIONS } from "../components/CypherEditor";
+import { scopeHistorySuggestions } from "../components/cypherSuggestionItems";
 import { extractVariableCandidates } from "@/lib/cypherSuggestions";
 import { udfFunctionNames } from "@/lib/cypherLang";
 import useIsMobile from "@/lib/useIsMobile";
@@ -45,8 +46,7 @@ const buildCypherBatch = (queries: Query[]) => queries.map(query => {
 interface Props {
     onClose: () => void;
     graphName: string;
-    /** Optional: language config from the main Cypher editor. When provided, the
-     *  history editor shares the same suggestion logic (same schema, same sorting). */
+    /** Optional: share the main editor's suggestion logic and sorting. */
     languageConfig?: LanguageConfig;
 }
 
@@ -143,7 +143,6 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
     // Stable language config — getSuggestions reads from refs so it never needs recreation.
     // Shows graph-based suggestions (labels, relationships, property keys) only when the
     // query’s graph name matches the currently selected graph.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     const historyLanguageConfig = useMemo((): LanguageConfig => ({
         triggerCharacters: ['.'],
         getSuggestions: async (monacoInstance: Monaco, context, model, position) => {
@@ -164,7 +163,6 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
 
             // EditorComponent always overwrites `range`; use a loose type to avoid
             // the strict `range` requirement on every push.
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const items: any[] = [...STATIC_SUGGESTIONS, ...udfs];
 
             // Bound variables from the currently displayed query
@@ -205,16 +203,29 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
 
             return items;
         },
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }), []);
 
-    // Monaco tokenization is global per language id. If we pass through
-    // monarchTokensProvider from the main editor config here, mounting this
-    // history editor can clobber the main editor tokenizer registration.
+    // Monaco tokenization is global per language id; do not replace the main
+    // editor's tokenizer when mounting the history editor.
     const historyEditorLanguageConfig = useMemo((): LanguageConfig => {
-        if (!sharedLanguageConfig) return historyLanguageConfig;
-        const { monarchTokensProvider: _monarchTokensProvider, ...safeConfig } = sharedLanguageConfig;
-        return safeConfig;
+        const { monarchTokensProvider: _monarchTokensProvider, ...safeConfig } =
+            sharedLanguageConfig ?? historyLanguageConfig;
+        const getSuggestions = safeConfig.getSuggestions;
+        if (!getSuggestions) return safeConfig;
+        return {
+            ...safeConfig,
+            getSuggestions: async (monacoInstance, context, model, position) => {
+                const query = currentQueryRef.current;
+                const selectedGraph = graphNameRef.current;
+                const connectionEpoch = getConnectionEpoch();
+                const result = await getSuggestions(monacoInstance, context, model, position);
+                const isCurrent = currentQueryRef.current?.timestamp === query?.timestamp
+                    && currentQueryRef.current?.graphName === query?.graphName
+                    && graphNameRef.current === selectedGraph
+                    && getConnectionEpoch() === connectionEpoch;
+                return scopeHistorySuggestions(result, !query || query.graphName === selectedGraph, isCurrent);
+            },
+        };
     }, [sharedLanguageConfig, historyLanguageConfig]);
 
     const afterSearchCallback = useCallback((newFilteredList: Query[]) => {

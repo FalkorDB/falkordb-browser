@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
     buildCompletionItems,
     buildUdfItems,
+    scopeHistorySuggestions,
     type BuildItemsArgs,
     type SuggestionItem,
     type SuggestionKinds,
@@ -19,6 +20,41 @@ const base = (over: Partial<BuildItemsArgs> = {}): BuildItemsArgs => ({
     staticSuggestions: [],
     includeGraphMetadata: true,
     ...over,
+});
+
+describe("scopeHistorySuggestions", () => {
+    const items: SuggestionItem[] = [
+        { label: "Person", insertText: "Person", kind: kinds.Class, detail: "(label)" },
+        { label: "KNOWS", insertText: "KNOWS", kind: kinds.Interface, detail: "(relationship type)" },
+        { label: "name", insertText: "name", kind: kinds.Property, detail: "(property key)" },
+        { label: "Person", insertText: "Person()", kind: kinds.Function, detail: "(function)" },
+        { label: "lib.name()", insertText: "lib.name()", kind: kinds.Function, detail: "(udf function)" },
+        { label: "MATCH", insertText: "MATCH", kind: kinds.Variable, detail: "(keyword)" },
+        { label: "n", insertText: "n", kind: kinds.Variable },
+    ];
+
+    it("keeps all suggestions for the selected graph", () => {
+        assert.deepEqual(scopeHistorySuggestions(items, true, true), items);
+    });
+
+    it("removes graph metadata but keeps functions with the same name", () => {
+        assert.deepEqual(scopeHistorySuggestions(items, false, true), items.slice(3));
+    });
+
+    it("preserves incomplete lists while removing graph metadata", () => {
+        assert.deepEqual(
+            scopeHistorySuggestions({ suggestions: items, incomplete: true }, false, true),
+            { suggestions: items.slice(3), incomplete: true },
+        );
+    });
+
+    it("discards results after the query or graph changes", () => {
+        assert.deepEqual(scopeHistorySuggestions(items, true, false), []);
+        assert.deepEqual(
+            scopeHistorySuggestions({ suggestions: items, incomplete: false }, false, false),
+            { suggestions: [], incomplete: false },
+        );
+    });
 });
 
 describe("buildUdfItems", () => {
