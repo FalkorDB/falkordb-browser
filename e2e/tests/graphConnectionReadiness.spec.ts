@@ -5,31 +5,23 @@ import GraphPage from "../logic/POM/graphPage";
 import NavBarComponent from "../logic/POM/headerComponent";
 import urls from "../config/urls.json";
 
-test("@admin overlapping sync for the same connection preserves the graph list", async ({ page }) => {
+test("@admin an overlapping session refresh neither repeats the connection sync nor loses the graph list", async ({ page }) => {
   await page.addInitScript(initializeLocalStorage());
   const graph = new GraphPage(page);
   const navBar = new NavBarComponent(page);
-  // A fixed list, so the header count can show it survived the overlapping sync
+  // A fixed list, so the header count can show it survived the overlapping refresh
   // (the shared database's real list changes under parallel tests).
   const graphNames = ["readiness-a", "readiness-b"];
   let releaseDiscovery!: () => void;
   const discoveryReleased = new Promise<void>(resolve => { releaseDiscovery = resolve; });
-  let releaseSecondDiscovery!: () => void;
-  const firstGraphStarted = new Promise<void>(resolve => { releaseSecondDiscovery = resolve; });
-  let releaseGraphs!: () => void;
-  const secondUpdateStarted = new Promise<void>(resolve => { releaseGraphs = resolve; });
-  let releaseUpdates!: () => void;
-  const updatesReleased = new Promise<void>(resolve => { releaseUpdates = resolve; });
-  let releaseFirstUpdate!: () => void;
-  const firstUpdateReleased = new Promise<void>(resolve => { releaseFirstUpdate = resolve; });
+  let releaseUpdate!: () => void;
+  const updateReleased = new Promise<void>(resolve => { releaseUpdate = resolve; });
   let connections = 0;
   let updates = 0;
-  let graphRequests = 0;
 
   await page.route("**/api/connections", async route => {
     connections += 1;
-    if (connections === 1) await discoveryReleased;
-    if (connections === 2) await firstGraphStarted;
+    await discoveryReleased;
     await route.continue();
   });
   await page.route("**/api/graph", async route => {
@@ -37,17 +29,13 @@ test("@admin overlapping sync for the same connection preserves the graph list",
       await route.continue();
       return;
     }
-    graphRequests += 1;
-    releaseSecondDiscovery();
-    await secondUpdateStarted;
     await route.fulfill({ json: { opts: graphNames } });
   });
   await page.route("**/api/graph/stubs", route => route.fulfill({ json: { stubs: [] } }));
   await page.route("**/api/auth/session", async route => {
     if (route.request().method() === "POST") {
       updates += 1;
-      if (updates === 2) releaseGraphs();
-      await (updates === 1 ? firstUpdateReleased : updatesReleased);
+      await updateReleased;
     }
     await route.continue();
   });
@@ -67,26 +55,26 @@ test("@admin overlapping sync for the same connection preserves the graph list",
     releaseDiscovery();
     await expect.poll(() => updates).toBe(1);
     await expect(graph.memoryLoadingIndicator).toBeVisible();
+    // Another tab announcing its session makes this page read its own again, which marks
+    // the session ready although the sync has not finished.
+    const reread = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "GET");
     await page.evaluate(() => {
       const channel = new BroadcastChannel("next-auth");
       channel.postMessage({ event: "session", data: { trigger: "getSession" } });
       channel.close();
     });
-    await expect.poll(() => connections).toBe(2);
-    // The first update's loading state prevents the graph request that releases
-    // the second discovery, so let it finish before holding the second update.
-    releaseFirstUpdate();
-    await expect.poll(() => updates).toBe(2);
-    await expect.poll(() => graphRequests).toBeGreaterThan(0);
+    await reread;
+    await expect(graph.memoryValue).toBeVisible();
+    releaseUpdate();
     await expect(graph.graphPage).toHaveAttribute("data-graph-names-ready", "true");
     await navBar.waitForGraphsCountValue();
     await expect.poll(() => navBar.getGraphsCountValue()).toBe(graphNames.length);
-    expect(connections).toBeGreaterThanOrEqual(2);
+    await page.waitForLoadState("networkidle");
+    expect(connections).toBe(1);
+    expect(updates).toBe(1);
   } finally {
     releaseDiscovery();
-    releaseSecondDiscovery();
-    releaseGraphs();
-    releaseFirstUpdate();
-    releaseUpdates();
+    releaseUpdate();
   }
 });
