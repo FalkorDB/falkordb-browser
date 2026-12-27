@@ -32,7 +32,7 @@ registerHooks({
         if (url === routeUrl) {
             const source = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
                 fileName: fileURLToPath(url),
-                compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+                compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, inlineSourceMap: true, inlineSources: true },
             }).outputText;
             return { format: "module", source, shortCircuit: true };
         }
