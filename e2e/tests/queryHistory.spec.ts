@@ -596,6 +596,46 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
+    test(`@admin history editor hides schema suggestions for a query from another graph`, async () => {
+        const sourceGraph = getRandomString("queryhistory-schema-source");
+        const activeGraph = getRandomString("queryhistory-schema-active");
+        const created: string[] = [];
+        await withGraphCleanup(apicalls, created, async () => {
+            await apicalls.addGraph(sourceGraph);
+            created.push(sourceGraph);
+            await apicalls.addGraph(activeGraph);
+            created.push(activeGraph);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+
+            try {
+                const sourceQuery = "CREATE (n:HistorySource { sourceOnly: 1 }) RETURN n";
+                const activeQuery = "CREATE (n:HistoryActive { activeOnly: 1 }) RETURN n";
+                await graph.selectGraphByName(sourceGraph);
+                await graph.runQueries([sourceQuery]);
+                await graph.selectGraphByName(activeGraph);
+                await graph.runQueries([activeQuery]);
+                await graph.clickQueryHistoryButton();
+                await graph.clickHistoryGraphFilter(sourceGraph);
+                await graph.selectQueryInHistory(sourceQuery);
+                await graph.clickHistoryPanelEditor();
+
+                const page = await browser.getPage();
+                await page.keyboard.press("Control+a");
+                await page.keyboard.type("MATCH (n) RETURN n.");
+
+                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
+                await expect(graph.monacoSuggestRows.filter({ hasText: "activeOnly" })).toHaveCount(0);
+            } finally {
+                try {
+                    await browser.closeBrowser();
+                } finally {
+                    browserClosed = true;
+                }
+            }
+        });
+    });
+
     test(`@admin Ctrl+F opens the find widget in the history panel editor`, async () => {
         const graphName = getRandomString('queryhistory');
         await apicalls.addGraph(graphName);
