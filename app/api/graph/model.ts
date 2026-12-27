@@ -1105,6 +1105,7 @@ export class Graph {
         return Object.fromEntries(newRow);
       })
       .filter((row) => row !== undefined);
+    this.columns = this.columns.filter((column) => this.data.some((row) => column in row));
   }
 
   public async removeLabel(label: string, selectedElement: Node, updateData = true) {

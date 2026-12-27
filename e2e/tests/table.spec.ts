@@ -242,6 +242,24 @@ test.describe('Table View Tests', () => {
         );
     });
 
+    test('@admin the table and the exported CSV keep the RETURN order of number-like column names', async () => {
+        const graphName = getRandomString('table-order');
+        await apiCalls.addGraph(graphName);
+        cleanupGraph = graphName;
+        const tableView = await browser.createNewPage(TableView);
+        await tableView.disableSaveFilePicker();
+        await browser.navigateTo(urls.graphUrl);
+        await tableView.selectGraphByName(graphName);
+        await tableView.insertQuery("RETURN 'hello' AS greeting, 42, 'z' AS `7`");
+        await tableView.clickRunQuery(false);
+        await tableView.clickTableTab();
+        await expect(tableView.cell(0, 0)).toHaveText('greeting:"hello"');
+        await expect(tableView.cell(0, 1)).toHaveText('42:42');
+        await expect(tableView.cell(0, 2)).toHaveText('7:"z"');
+        const { content } = await tableView.exportTableAsDownload();
+        expect(content).toBe('"greeting","42","7"\n"hello","42","z"');
+    });
+
     test('@admin a new query replaces old table columns and rows', async () => {
         const graphName = getRandomString('table-replace');
         await apiCalls.addGraph(graphName);

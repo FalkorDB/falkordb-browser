@@ -17,12 +17,7 @@ export default function TableView() {
     const tableData = useMemo(() => {
         if (graph.Data.length === 0) return undefined;
 
-        const headers = [...graph.Columns];
-        graph.Data.forEach((row) => {
-            Object.keys(row).forEach((key) => {
-                if (!headers.includes(key)) headers.push(key);
-            });
-        });
+        const headers = graph.Columns;
 
         return {
             headers,
