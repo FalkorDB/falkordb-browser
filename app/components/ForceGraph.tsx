@@ -12,6 +12,7 @@ import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
+import { holdCanvasCamera, isCanvasCameraSettled } from "@/lib/canvasCamera";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
 import use3DWarning from "./use3DWarning";
 import { Graph } from "../api/graph/model";
@@ -218,7 +219,7 @@ export default function ForceGraph({
             const layout = captureCanvasLayout(canvas);
 
             if (layout) {
-                setViewport(canvas.getViewport());
+                if (isCanvasCameraSettled(canvas)) setViewport(canvas.getViewport());
                 setGraphData(layout);
             }
         };
@@ -627,6 +628,7 @@ export default function ForceGraph({
         const write = (incoming: Data, apply: () => void) => {
             void writeCanvasData(canvas, incoming, () => {
                 apply();
+                holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
                 commitCanvasSession(canvas, session);
             }, isCurrent).then(applied => {
                 if (cancelled) return;

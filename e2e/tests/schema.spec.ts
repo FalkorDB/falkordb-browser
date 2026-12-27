@@ -390,6 +390,32 @@ test.describe("Schema View Tests", () => {
         expect(viewportAfter?.centerY).toBeCloseTo(viewportBefore!.centerY, 0);
     });
 
+    test("@admin check schema view stays fitted when the relationships arrive before the first fit", async () => {
+        await apiCalls.runQuery(GRAPH_NAME, MESSY_GRAPH_QUERY);
+        const schemaView = await browser.createNewPage(SchemaView, urls.graphUrl);
+        const page = await browser.getPage();
+        await schemaView.selectGraphByName(GRAPH_NAME);
+        // Slow the canvas's fit (50 ms) and the app's camera restore (150 ms) alike,
+        // so the relationships arrive in between the drawing and the fit.
+        await page.evaluate(() => {
+            const realSetTimeout = window.setTimeout.bind(window);
+            window.setTimeout = ((callback: () => void, delay = 0) =>
+                realSetTimeout(callback, delay === 50 || delay === 150 ? delay * 20 : delay)) as typeof window.setTimeout;
+        });
+
+        await schemaView.clickSchemaTab();
+        await schemaView.waitForSchemaTripleCount(EXPECTED_TRIPLES.length);
+        // Timers fire in order, so by the time this one does the fit and the restore have run.
+        await page.evaluate(() => new Promise((resolve) => { setTimeout(resolve, 150); }));
+
+        const opened = (await schemaView.getSchemaViewport())!;
+        await schemaView.clickSchemaCenter();
+        const fitted = (await schemaView.getSchemaViewport())!;
+        expect(opened.zoom).toBeCloseTo(fitted.zoom, 1);
+        expect(opened.centerX).toBeCloseTo(fitted.centerX, 0);
+        expect(opened.centerY).toBeCloseTo(fitted.centerY, 0);
+    });
+
     test("@admin check schema view canvas controls zoom and fit the schema", async () => {
         await apiCalls.runQuery(GRAPH_NAME, MESSY_GRAPH_QUERY);
         const schemaView = await browser.createNewPage(SchemaView, urls.graphUrl);
