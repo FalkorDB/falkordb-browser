@@ -624,7 +624,7 @@ test.describe('Query history Tests', () => {
                 await page.keyboard.press("Control+a");
                 await page.keyboard.type("MATCH (n) RETURN n.");
 
-                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
+                expect(await graph.waitForSuggestWidget(2000)).toBe(true);
                 await expect(graph.monacoSuggestRows.filter({ hasText: "activeOnly" })).toHaveCount(0);
             } finally {
                 try {
