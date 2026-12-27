@@ -34,6 +34,10 @@ export function shouldApplyPasswordChangeRecovery(options: {
         && !options.signingIn;
 }
 
+export function clearSettledAutoConnectAttempt<T>(ref: { current: T | null }, attempt: T): void {
+    if (ref.current === attempt) ref.current = null;
+}
+
 export function getPasswordChangeSignOutTarget(
     responseUrl: string | null | undefined,
     callbackUrl: string,

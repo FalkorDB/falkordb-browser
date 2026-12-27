@@ -12,6 +12,7 @@ import { getTheme } from "@/lib/utils";
 import type { PreconfiguredConnectionInfo } from "@/lib/preconfiguredConnection";
 import type { AclSaveStatus } from "@/app/api/user/model";
 import {
+  clearSettledAutoConnectAttempt,
   consumePasswordChangeNotice,
   consumePasswordChangeRecovery,
   getPasswordChangePersistenceWarning,
@@ -155,15 +156,16 @@ export default function LoginPage() {
     // StrictMode replays this effect in development. Reuse the attempt already
     // in flight, so the replay still handles the response instead of leaving
     // the page on the spinner forever.
-    autoConnectAttempt.current ??= signIn("credentials", { redirect: false, preconfigured: "true" });
+    const attempt = autoConnectAttempt.current ??= signIn("credentials", { redirect: false, preconfigured: "true" });
 
     // The sign-in can outlive this effect — the user may navigate away or add
     // explicit connection params while it is in flight, and a late redirect
     // would override that.
     let active = true;
 
-    autoConnectAttempt.current
+    attempt
       .then((res) => {
+        clearSettledAutoConnectAttempt(autoConnectAttempt, attempt);
         if (!active) return;
         if (!res || res.error) {
           setAutoConnectError(AUTO_CONNECT_FAILED);
@@ -172,6 +174,7 @@ export default function LoginPage() {
         router.push("/graph");
       })
       .catch(() => {
+        clearSettledAutoConnectAttempt(autoConnectAttempt, attempt);
         if (active) setAutoConnectError(AUTO_CONNECT_FAILED);
       });
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    clearSettledAutoConnectAttempt,
     consumePasswordChangeLogoutTarget,
     consumePasswordChangeNotice,
     consumePasswordChangeRecovery,
@@ -54,6 +55,19 @@ test("does not apply a recovery over a new session, login attempt, explicit targ
     ]) {
         assert.equal(shouldApplyPasswordChangeRecovery({ ...eligible, ...change }), false);
     }
+});
+
+test("clears only the matching settled automatic sign-in attempt", () => {
+    const firstAttempt = Promise.resolve({ ok: true });
+    const secondAttempt = Promise.resolve({ ok: true });
+    const ref: { current: Promise<{ ok: boolean }> | null } = { current: firstAttempt };
+
+    clearSettledAutoConnectAttempt(ref, firstAttempt);
+    assert.equal(ref.current, null);
+
+    ref.current = secondAttempt;
+    clearSettledAutoConnectAttempt(ref, firstAttempt);
+    assert.equal(ref.current, secondAttempt);
 });
 
 test("writes each supported ACL save status to the one-time notice key", () => {
