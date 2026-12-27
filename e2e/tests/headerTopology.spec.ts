@@ -80,6 +80,18 @@ async function holdSessionRefresh(page: Page) {
     return { started: started.promise, release: released.resolve };
 }
 
+/** Opens the header's deployment details while the session refresh is held. */
+async function openDeploymentDetails(page: Page, header: HeaderComponent, refreshStarted: Promise<void>) {
+    await page.addInitScript(() => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v9999.0.0");
+    });
+    const session: Session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+    await page.goto(urls.graphUrl);
+    await refreshStarted;
+    await header.deploymentButton(`${session.user.host}:${session.user.port}`).click();
+}
+
 test("@admin deployment type comes from the first answer and survives a failed refresh", async ({ page }) => {
     const header = new HeaderComponent(page);
     const answer = Promise.withResolvers<void>();
@@ -112,10 +124,6 @@ test("@admin a session refresh picks up a promoted replica", async ({ page }) =>
     const header = new HeaderComponent(page);
     const refresh = await holdSessionRefresh(page);
     let promoted = false;
-    await page.addInitScript(() => {
-        localStorage.setItem("tutorial", "false");
-        localStorage.setItem("whatsNewSeen", "v9999.0.0");
-    });
     await page.route("**/api/info", route => route.fulfill({ json: {
         result: promoted ? "role:master\r\nconnected_slaves:1\r\n" : "role:slave\r\n",
     } }));
@@ -124,15 +132,63 @@ test("@admin a session refresh picks up a promoted replica", async ({ page }) =>
             ? { sentinelRole: "master", sentinelReplicas: 1 }
             : { sentinelRole: "replica", sentinelMasterHost: "master.example", sentinelMasterPort: 6380 },
     } }));
-    const session: Session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
-    await page.goto(urls.graphUrl);
-    await refresh.started;
-    await header.deploymentButton(`${session.user.host}:${session.user.port}`).click();
+    await openDeploymentDetails(page, header, refresh.started);
     await expect(header.deploymentDetails).toContainText("Role: Replica (master: master.example:6380)");
 
     promoted = true;
     refresh.release();
     await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
+});
+
+test("@admin a late older answer does not undo a newer replica role", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const refresh = await holdSessionRefresh(page);
+    const late = Promise.withResolvers<void>();
+    const lateAnswers: Promise<void>[] = [];
+    let promoted = false;
+    await page.route("**/api/info", route => route.fulfill({ json: {
+        result: promoted ? "role:master\r\nconnected_slaves:1\r\n" : "role:slave\r\n",
+    } }));
+    await page.route("**/api/connection-info", route => {
+        if (promoted) return route.fulfill({ json: { result: { sentinelRole: "master", sentinelReplicas: 1 } } });
+        const answer = late.promise.then(() => route.fulfill({ json: {
+            result: { sentinelRole: "replica", sentinelMasterHost: "master.example", sentinelMasterPort: 6380 },
+        } }));
+        lateAnswers.push(answer);
+        return answer;
+    });
+    await openDeploymentDetails(page, header, refresh.started);
+
+    promoted = true;
+    refresh.release();
+    await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
+    expect(lateAnswers.length).toBeGreaterThan(0);
+    late.resolve();
+    await Promise.all(lateAnswers);
+    await page.waitForLoadState("networkidle");
+    await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
+});
+
+test("@admin a refresh without cluster nodes keeps the ones shown", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const refresh = await holdSessionRefresh(page);
+    let failing = false;
+    let failures = 0;
+    await page.route("**/api/info", route => route.fulfill({ json: { result: "cluster_enabled:1\r\n" } }));
+    await page.route("**/api/connection-info", route => {
+        if (failing) failures += 1;
+        return route.fulfill({ json: {
+            result: failing ? {} : { clusterNodes: [{ host: "node-a.example", port: 7000, role: "master", slots: "0-16383" }] },
+        } });
+    });
+    await openDeploymentDetails(page, header, refresh.started);
+    await expect(header.deploymentDetails).toContainText("node-a.example:7000");
+
+    failing = true;
+    refresh.release();
+    await expect.poll(() => failures).toBeGreaterThan(0);
+    await page.waitForLoadState("networkidle");
+    await expect(header.deploymentDetails).toContainText("node-a.example:7000");
 });
 
 test("@admin deployment type is unknown when the server cannot tell", async ({ page }) => {

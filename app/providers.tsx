@@ -2182,20 +2182,27 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
   const deploymentConnectionRef = useRef<string | null>(null);
   const deploymentRequestRef = useRef(0);
+  // The newest request shown per URL, so that a late older answer cannot replace it.
+  const deploymentShownRef = useRef<Record<string, number>>({});
   useEffect(() => {
     if (status === "loading") return;
 
     const connectionId = status === "authenticated" ? activeConnectionId ?? sessionData?.activeConnectionId ?? null : null;
     if (connectionId === null || deploymentConnectionRef.current !== connectionId) {
       deploymentConnectionRef.current = connectionId;
-      deploymentRequestRef.current += 1;
       setConnectionType("Detecting");
       setConnectionInfo({});
     }
     if (status !== "authenticated") return;
 
+    deploymentRequestRef.current += 1;
     const request = deploymentRequestRef.current;
-    const isCurrent = () => deploymentRequestRef.current === request;
+    const isCurrent = () => deploymentConnectionRef.current === connectionId;
+    const show = (url: string, update: () => void) => {
+      if (!isCurrent() || request < (deploymentShownRef.current[url] ?? 0)) return;
+      deploymentShownRef.current[url] = request;
+      update();
+    };
     // Not pinned to `connectionId`: the session can still name a removed connection
     // here, and the server answers a request for that one by ending the session.
     const load = async <T,>(url: string): Promise<T> => {
@@ -2208,13 +2215,15 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     load<string>("/api/info").then((info) => {
       const type = parseConnectionType(info);
-      if (isCurrent()) setConnectionType(type);
+      show("/api/info", () => setConnectionType(type));
     }).catch((err) => {
       if (isCurrent()) setConnectionType((previous) => previous === "Detecting" ? "Unknown" : previous);
       console.error("Failed to fetch connection type:", err);
     });
     load<ConnectionInfo>("/api/connection-info").then((info) => {
-      if (isCurrent()) setConnectionInfo(info);
+      // The server leaves the nodes out when it could not list them.
+      show("/api/connection-info", () => setConnectionInfo((previous) =>
+        ({ ...info, clusterNodes: info.clusterNodes ?? previous.clusterNodes })));
     }).catch((err) => {
       console.error("Failed to fetch connection info:", err);
     });
