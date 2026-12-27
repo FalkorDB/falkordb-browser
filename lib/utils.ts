@@ -388,7 +388,7 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number; missingGraphExpected?: boolean }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
@@ -581,6 +581,12 @@ export async function getSSEGraphResult(
       if (status === 401 && code === "SESSION_INVALID") {
         triggerSessionInvalidationSignOut();
         setIndicator("offline");
+        finishReject(new Error(message));
+        return;
+      }
+
+      // A graph that was deleted while its row was still listed is not worth a toast.
+      if (options?.missingGraphExpected && /empty key/i.test(message)) {
         finishReject(new Error(message));
         return;
       }
@@ -2216,6 +2222,17 @@ export async function fetchOptions(
   // Return the data so callers can apply it under their own ownership guard
   // (a stale refresh must not overwrite the list/selection after a switch).
   return { opts, autoSelect: opts.length === 1 ? formatName(opts[0]) : null };
+}
+
+const DEFAULT_CAPTION_KEYS: [string, boolean][] = [["name", false], ["title", false]];
+
+/** Reads stored caption keys: accepts the old string[] format and drops entries that are neither. */
+export function normalizeCaptionKeys(raw: unknown): [string, boolean][] {
+  if (!Array.isArray(raw)) return DEFAULT_CAPTION_KEYS;
+  return raw.flatMap((item: unknown): [string, boolean][] => {
+    if (typeof item === "string") return [[item, false]];
+    return Array.isArray(item) && typeof item[0] === "string" ? [[item[0], item[1] === true]] : [];
+  });
 }
 
 export const areCaptionKeysEqual = (left: [string, boolean][], right: [string, boolean][]) =>

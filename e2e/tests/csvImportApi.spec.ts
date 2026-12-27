@@ -70,6 +70,22 @@ test.describe("CSV temp storage and load-csv API", () => {
     expect(await apiCall.deleteCsvTemp(key)).toBe(204);
   });
 
+  test("@admin Validate that a CSV larger than 10 MB is uploaded and imported in full", async () => {
+    const graph = newGraphName();
+    const rows = 11 * 1024;
+    const key = await upload(`name\n${`${"a".repeat(1023)}\n`.repeat(rows)}`);
+
+    const { status, body } = await apiCall.loadCsv(graph, {
+      key,
+      withHeaders: true,
+      body: "WITH count(row) AS rows CREATE (:Import {rows: rows})",
+    });
+    expect(status, JSON.stringify(body)).toBe(200);
+
+    const result = await apiCall.runQuery(graph, "MATCH (n:Import) RETURN n.rows AS c");
+    expect(Number(result.data[0].c)).toBe(rows);
+  });
+
   test("@admin Validate that load-csv imports every CSV row and then consumes the temp file", async () => {
     const graph = newGraphName();
     const key = await upload(PEOPLE_CSV);

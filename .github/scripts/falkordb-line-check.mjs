@@ -34,7 +34,8 @@ export function validateServerLine(expected, modules) {
 
 async function main() {
   const [expected, url = 'redis://localhost:6379'] = process.argv.slice(2);
-  const client = createClient({ url });
+  // A one-shot check: fail on an unreachable server instead of reconnecting forever.
+  const client = createClient({ url, socket: { reconnectStrategy: false, connectTimeout: 10_000 } });
   client.on('error', (error) => console.error(error));
   await client.connect();
   try {

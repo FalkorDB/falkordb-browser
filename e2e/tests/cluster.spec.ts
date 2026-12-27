@@ -3,7 +3,7 @@ import urls from "../config/urls.json";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import LoginPage from "../logic/POM/loginPage";
 import GraphPage from "../logic/POM/graphPage";
-import { getRandomString, urlPath } from "../infra/utils";
+import { getRandomString, softCleanup, urlPath } from "../infra/utils";
 
 // The three masters of the real cluster CI creates (see playwright.yml).
 const CLUSTER_NODES = [
@@ -183,7 +183,7 @@ test.describe("Cluster Functionality Tests", () => {
         deleted = true;
       } finally {
         // Soft after a failure: the original error stays reported and a leaked graph is listed too.
-        if (!deleted) expect.soft((await deleteGraph()).ok(), `remove graph ${graphName}`).toBe(true);
+        if (!deleted) await softCleanup(`remove graph ${graphName}`, async () => (await deleteGraph()).ok());
       }
     });
 
@@ -234,10 +234,9 @@ test.describe("Cluster Functionality Tests", () => {
         expect(listed.ok()).toBe(true);
         expect((await listed.json() as { opts: string[] }).opts).toEqual(expect.arrayContaining(graphNames));
       } finally {
-        const deleted = await Promise.all([...created].map((graphName) =>
-          page.request.delete(graphUrl(graphName), { headers: ORIGIN })));
         // Soft, so a failed cleanup is listed without replacing the body's error.
-        expect.soft(deleted.map((response) => response.ok())).toEqual([...created].map(() => true));
+        await Promise.all([...created].map((graphName) => softCleanup(`remove graph ${graphName}`,
+          async () => (await page.request.delete(graphUrl(graphName), { headers: ORIGIN })).ok())));
       }
 
       const remaining = (await (await page.request.get(urls.api.graphUrl)).json() as { opts: string[] }).opts;

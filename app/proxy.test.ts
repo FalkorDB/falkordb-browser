@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { registerHooks } from "node:module";
+import { unstable_doesMiddlewareMatch as runsFor } from "next/experimental/testing/server.js";
 import { NextRequest } from "next/server.js";
+import nextConfig from "../next.config.js";
+import { DEFAULT_BODY_LIMIT, QUERY_BODY_LIMIT } from "../lib/requestBodyLimit.ts";
+import replaceEnv, { tokenStorageEnv } from "./api/test-env.ts";
 
 const PROXY_URL = new URL("../proxy.ts", import.meta.url).href;
 const RATE_LIMIT_KEY_URL = new URL("../lib/rateLimitKey.ts", import.meta.url).href;
@@ -35,6 +39,18 @@ const hooks = registerHooks({
             if (specifier === "@/lib/rateLimitKey") {
                 return { url: RATE_LIMIT_KEY_URL, shortCircuit: true };
             }
+            if (specifier === "@/lib/rateLimiter") {
+                return nextResolve(new URL("../lib/rateLimiter.ts", import.meta.url).href, context);
+            }
+            if (specifier === "@/lib/tokenStorageGraph") {
+                return nextResolve(new URL("../lib/tokenStorageGraph.ts", import.meta.url).href, context);
+            }
+            if (specifier === "@/lib/requestBodyLimit") {
+                return nextResolve(new URL("../lib/requestBodyLimit.ts", import.meta.url).href, context);
+            }
+            if (specifier === "@/app/api/utils") {
+                return nextResolve(new URL("./api/utils.ts", import.meta.url).href, context);
+            }
             if (specifier === "next/server") {
                 return nextResolve("next/server.js", context);
             }
@@ -44,8 +60,9 @@ const hooks = registerHooks({
 });
 
 let proxy: typeof import("../proxy.ts")["proxy"];
+let config: typeof import("../proxy.ts")["config"];
 try {
-    proxy = (await import("../proxy.ts")).proxy;
+    ({ proxy, config } = await import("../proxy.ts"));
 } finally {
     console.warn = originalWarn;
 }
@@ -206,4 +223,75 @@ test("production CSP omits development eval permission and retains security dire
     assert.match(csp, /object-src 'none'/);
     assert.match(csp, /frame-ancestors 'none'/);
     assert.match(csp, /form-action 'self'/);
+});
+
+test("proxy answers every route of the token graph with 404 while tokens are stored in FalkorDB", async (t) => {
+    setRateLimits("0", "0");
+
+    replaceEnv(t, tokenStorageEnv(false));
+    assert.equal((await proxy(request("/api/graph/token_management"))).status, 200);
+
+    process.env.PAT_FALKORDB_HOST = "tokens";
+    for (const [path, method] of [
+        ["/api/graph/token_management", "GET"],
+        ["/api/graph/token_management", "DELETE"],
+        ["/api/graph/token%5Fmanagement", "POST"],
+        ["/api/graph/token_management/export", "GET"],
+        ["/api/graph/token_management/duplicate", "PATCH"],
+    ]) {
+        const response = await proxy(request(path, { method }));
+        assert.equal(response.status, 404, `${method} ${path}`);
+        assert.deepEqual(await response.json(), { message: "Graph not found" });
+    }
+    assert.equal((await proxy(request("/api/graph/people"))).status, 200);
+    assert.equal((await proxy(request("/api/graph"))).status, 200);
+});
+
+test("the token graph's 404 carries CORS headers, and its preflight reaches the route", async (t) => {
+    setRateLimits("0", "0");
+    replaceEnv(t, { ...tokenStorageEnv(true), ALLOWED_ORIGINS: "https://trusted.example" });
+    const headers = { origin: "https://trusted.example" };
+
+    const rejected = await proxy(request("/api/graph/token_management", { method: "DELETE", headers }));
+    assert.equal(rejected.status, 404);
+    assert.equal(rejected.headers.get("Access-Control-Allow-Origin"), "https://trusted.example");
+
+    const preflight = await proxy(request("/api/graph/token_management", { method: "OPTIONS", headers }));
+    assert.equal(preflight.status, 200);
+    assert.equal(preflight.headers.get("x-middleware-next"), "1");
+});
+
+test("proxy refuses an API body over its route's limit, with or without Content-Length", async () => {
+    setRateLimits("0", "0");
+    const overDefault = "a".repeat(DEFAULT_BODY_LIMIT + 1);
+    const post = (pathname: string, headers: Record<string, string> = {}) =>
+        proxy(request(pathname, { method: "POST", headers, body: overDefault }));
+
+    const lengths: Record<string, string>[] = [{}, { "content-length": String(overDefault.length) }];
+    for (const headers of lengths) {
+        const refused = await post("/api/auth/tokens/credentials", headers);
+        assert.equal(refused.status, 413);
+        const message = "The request is too large. The limit is 1 MB.";
+        assert.deepEqual(await refused.json(), { message, error: message });
+        assert.equal((await post("/api/graph/social", headers)).status, 200);
+        assert.equal((await post("/api/csv-temp", headers)).status, 200);
+    }
+    const query = await post("/api/graph/social", { "content-length": String(QUERY_BODY_LIMIT + 1) });
+    assert.equal(query.status, 413);
+});
+
+test("Next.js keeps enough of a body for the proxy to see that it is too large", () => {
+    const size = /^(\d+)mb$/.exec(String(nextConfig.experimental?.proxyClientMaxBodySize));
+    assert.ok(size && Number(size[1]) * 1024 * 1024 > QUERY_BODY_LIMIT);
+});
+
+test("the proxy runs for every route but the CSV upload, whose body it would cut", () => {
+    for (const url of ["/api/csv-temp", "/api/csv-temp/"]) {
+        assert.equal(runsFor({ config, url }), false, url);
+    }
+    for (const url of ["/", "/graph", "/api/graph/social", "/api/upload", "/api/csv-temp/direct", "/api/csv-temp/cleanup", "/api/csv-temporary", "/api/csv-temp/a/csv-temp"]) {
+        assert.equal(runsFor({ config, url }), true, url);
+    }
+    // Prefetches skip the page rule, but not the API one.
+    assert.equal(runsFor({ config, url: "/api/graph", headers: { purpose: "prefetch" } }), true);
 });

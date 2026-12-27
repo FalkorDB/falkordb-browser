@@ -1,4 +1,5 @@
 import { FalkorDB, type FalkorDBOptions } from "falkordb";
+import { tokenGraphName } from "../tokenStorageGraph.ts";
 
 /**
  * Dedicated FalkorDB instance for Personal Access Token (PAT) management
@@ -122,7 +123,7 @@ export async function getPATFalkorDBClient(): Promise<FalkorDB> {
  * Gets the graph name for token management
  */
 export function getPATGraphName(): string {
-  return process.env.PAT_FALKORDB_GRAPH_NAME || "token_management";
+  return tokenGraphName();
 }
 
 /**

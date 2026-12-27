@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { test } from "../infra/coverage";
 import ApiCalls from "../logic/api/apiCalls";
-import { getRandomString } from "../infra/utils";
+import { getRandomString, softCleanup } from "../infra/utils";
 import urls from "../config/urls.json";
 
 test("@admin graph information uses the info field for each category", async ({ request }) => {
@@ -25,9 +25,8 @@ test("@admin graph information uses the info field for each category", async ({ 
       expect.soft(body.result.data.map(row => row.info), type).toContain(expected);
     }
   } finally {
-    const result = await api.removeGraph(graphName, "admin");
     // Soft, so a failed removal is listed without replacing the body's error.
-    expect.soft(result.status, `remove graph ${graphName}`).toBeLessThan(400);
+    await softCleanup(`remove graph ${graphName}`, async () => (await api.removeGraph(graphName, "admin")).status < 400);
   }
 });
 

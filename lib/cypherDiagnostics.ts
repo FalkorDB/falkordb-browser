@@ -127,11 +127,15 @@ export function locateFunctionToken(query: string, token: string): LocatedToken 
  *  scope the last occurrence may refer to a valid inner-scope binding rather than the
  *  actual out-of-scope reference. Full scope analysis would require building an AST. */
 export function locateVariableToken(query: string, token: string, useLastOccurrence = false): LocatedToken | undefined {
-  const masked = maskCommentsAndStrings(query);
+  // Backtick identifiers stay visible, so a quoted variable such as `my var` is found.
+  const visible = maskCommentsAndStrings(query, true);
+  const outsideIdentifiers = maskCommentsAndStrings(query);
   const re = new RegExp(`\\b${escapeRegExp(token)}\\b`, "g");
-  return collectMatches(masked, re, token.length, index => {
-    const before = index > 0 ? masked[index - 1] : "";
-    return before !== "." && before !== ":";
+  return collectMatches(visible, re, token.length, index => {
+    const before = index > 0 ? visible[index - 1] : "";
+    if (before === "." || before === ":") return false;
+    // Inside a backtick identifier only the whole identifier is a reference, not a word in it.
+    return outsideIdentifiers[index] !== " " || (before === "`" && visible[index + token.length] === "`");
   }, useLastOccurrence);
 }
 
