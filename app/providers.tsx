@@ -2177,32 +2177,31 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     refreshOffloadedGraphs();
   }, [status, activeConnectionId, supportsOffload, refreshOffloadedGraphs, invalidateStubProbes]);
-  // Refreshing the session makes `status` "loading" for a moment, and the first load
-  // pins the session's own connection. Neither changes the deployment, so each
-  // connection is asked once and its answer is kept until the connection changes.
-  const deploymentRequestRef = useRef<{ connectionId: string | null; failed: boolean } | null>(null);
+  // Asked again on every session refresh, because a failover changes the replica role.
+  // The previous answers stay until newer ones arrive, unless the connection changed.
+  // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
+  const deploymentConnectionRef = useRef<string | null>(null);
+  const deploymentRequestRef = useRef(0);
   useEffect(() => {
-    if (status === "unauthenticated") {
-      deploymentRequestRef.current = null;
+    if (status === "loading") return;
+
+    const connectionId = status === "authenticated" ? activeConnectionId ?? sessionData?.activeConnectionId ?? null : null;
+    if (connectionId === null || deploymentConnectionRef.current !== connectionId) {
+      deploymentConnectionRef.current = connectionId;
+      deploymentRequestRef.current += 1;
       setConnectionType("Detecting");
       setConnectionInfo({});
     }
     if (status !== "authenticated") return;
 
-    const connectionId = activeConnectionId ?? sessionConnectionIdRef.current ?? null;
-    const previous = deploymentRequestRef.current;
-    if (previous && !previous.failed && previous.connectionId === connectionId) return;
-
-    const request = { connectionId, failed: false };
-    deploymentRequestRef.current = request;
-    setConnectionType("Detecting");
-    setConnectionInfo({});
-
+    const request = deploymentRequestRef.current;
     const isCurrent = () => deploymentRequestRef.current === request;
+    // Not pinned to `connectionId`: the session can still name a removed connection
+    // here, and the server answers a request for that one by ending the session.
     const load = async <T,>(url: string): Promise<T> => {
       const response = await securedFetch(url, { method: "GET" }, toast, (value) => {
         if (isCurrent()) setIndicator(value);
-      }, connectionId);
+      });
       if (!response.ok) throw new Error(`${url} answered ${response.status}`);
       return (await response.json()).result;
     };
@@ -2211,17 +2210,15 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const type = parseConnectionType(info);
       if (isCurrent()) setConnectionType(type);
     }).catch((err) => {
-      request.failed = true;
-      if (isCurrent()) setConnectionType("Unknown");
+      if (isCurrent()) setConnectionType((previous) => previous === "Detecting" ? "Unknown" : previous);
       console.error("Failed to fetch connection type:", err);
     });
     load<ConnectionInfo>("/api/connection-info").then((info) => {
       if (isCurrent()) setConnectionInfo(info);
     }).catch((err) => {
-      request.failed = true;
       console.error("Failed to fetch connection info:", err);
     });
-  }, [status, toast, activeConnectionId]);
+  }, [status, sessionData, toast, activeConnectionId]);
 
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {

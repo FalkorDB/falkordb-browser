@@ -1,4 +1,5 @@
 import { expect, test } from "../infra/coverage";
+import type { Page } from "@playwright/test";
 import type { Session } from "next-auth";
 import urls from "../config/urls.json";
 import HeaderComponent from "../logic/POM/headerComponent";
@@ -65,38 +66,73 @@ for (const scenario of cases) {
     });
 }
 
-test("@admin deployment type comes from the first answer and is not asked for again", async ({ page }) => {
-    const header = new HeaderComponent(page);
-    const answer = Promise.withResolvers<void>();
-    const refresh = Promise.withResolvers<void>();
-    const refreshing = Promise.withResolvers<void>();
-    let requests = 0;
-    await page.route("**/api/info", async route => {
-        requests += 1;
-        await answer.promise;
-        await route.fulfill({ json: { result: "cluster_enabled:1\r\n" } });
-    });
-    // The page refreshes its session while loading. Hold that, as a busy server would.
+/** The page refreshes its session while loading. Hold that refresh, as a busy server would. */
+async function holdSessionRefresh(page: Page) {
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
     await page.route("**/api/auth/session", async route => {
         if (route.request().method() === "POST") {
-            refreshing.resolve();
-            await refresh.promise;
+            started.resolve();
+            await released.promise;
         }
         await route.continue();
     });
+    return { started: started.promise, release: released.resolve };
+}
+
+test("@admin deployment type comes from the first answer and survives a failed refresh", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const answer = Promise.withResolvers<void>();
+    const refresh = await holdSessionRefresh(page);
+    let refreshed = false;
+    let failures = 0;
+    await page.route("**/api/info", async route => {
+        if (refreshed) {
+            failures += 1;
+            await route.fulfill({ status: 400, json: { message: "INFO failed" } });
+            return;
+        }
+        await answer.promise;
+        await route.fulfill({ json: { result: "cluster_enabled:1\r\n" } });
+    });
     await page.goto(urls.graphUrl);
     await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Detecting,/);
-    await refreshing.promise;
+    await refresh.started;
     answer.resolve();
     await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Cluster,/);
 
-    const refreshed = page.waitForResponse(response =>
-        new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "POST");
-    refresh.resolve();
-    await refreshed;
+    refreshed = true;
+    refresh.release();
+    await expect.poll(() => failures).toBeGreaterThan(0);
     await page.waitForLoadState("networkidle");
     await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Cluster,/);
-    expect(requests).toBe(1);
+});
+
+test("@admin a session refresh picks up a promoted replica", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const refresh = await holdSessionRefresh(page);
+    let promoted = false;
+    await page.addInitScript(() => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v9999.0.0");
+    });
+    await page.route("**/api/info", route => route.fulfill({ json: {
+        result: promoted ? "role:master\r\nconnected_slaves:1\r\n" : "role:slave\r\n",
+    } }));
+    await page.route("**/api/connection-info", route => route.fulfill({ json: {
+        result: promoted
+            ? { sentinelRole: "master", sentinelReplicas: 1 }
+            : { sentinelRole: "replica", sentinelMasterHost: "master.example", sentinelMasterPort: 6380 },
+    } }));
+    const session: Session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+    await page.goto(urls.graphUrl);
+    await refresh.started;
+    await header.deploymentButton(`${session.user.host}:${session.user.port}`).click();
+    await expect(header.deploymentDetails).toContainText("Role: Replica (master: master.example:6380)");
+
+    promoted = true;
+    refresh.release();
+    await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
 });
 
 test("@admin deployment type is unknown when the server cannot tell", async ({ page }) => {
