@@ -64,3 +64,44 @@ for (const scenario of cases) {
         await expect.poll(() => page.evaluate(() => localStorage.getItem("header-test-clipboard"))).toBe(address + scenario.copied);
     });
 }
+
+test("@admin deployment type comes from the first answer and is not asked for again", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const answer = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
+    const refreshing = Promise.withResolvers<void>();
+    let requests = 0;
+    await page.route("**/api/info", async route => {
+        requests += 1;
+        await answer.promise;
+        await route.fulfill({ json: { result: "cluster_enabled:1\r\n" } });
+    });
+    // The page refreshes its session while loading. Hold that, as a busy server would.
+    await page.route("**/api/auth/session", async route => {
+        if (route.request().method() === "POST") {
+            refreshing.resolve();
+            await refresh.promise;
+        }
+        await route.continue();
+    });
+    await page.goto(urls.graphUrl);
+    await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Detecting,/);
+    await refreshing.promise;
+    answer.resolve();
+    await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Cluster,/);
+
+    const refreshed = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "POST");
+    refresh.resolve();
+    await refreshed;
+    await page.waitForLoadState("networkidle");
+    await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Cluster,/);
+    expect(requests).toBe(1);
+});
+
+test("@admin deployment type is unknown when the server cannot tell", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    await page.route("**/api/info", route => route.fulfill({ status: 400, json: { message: "INFO failed" } }));
+    await page.goto(urls.graphUrl);
+    await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Unknown,/);
+});

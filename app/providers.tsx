@@ -9,6 +9,7 @@ import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSel
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
 import { classifyConnectionPin } from "@/lib/active-connection";
+import { parseConnectionType } from "@/lib/connectionInfo";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -632,7 +633,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // "unknown" rather than as this server's offloaded graphs.
   const [offloadStubs, setOffloadStubs] = useState<{ connectionId: string | null; names: string[] } | null>(null);
   const [ldapProbe, setLdapProbe] = useState<{ connectionId: string | null; usesLdap: boolean } | null>(null);
-  const [connectionType, setConnectionType] = useState<ConnectionType>("Standalone");
+  const [connectionType, setConnectionType] = useState<ConnectionType>("Detecting");
   const [connectionInfo, setConnectionInfo] = useState<ConnectionInfo>({});
   const [additionalConnections, setAdditionalConnections] = useState<SessionConnection[]>([]);
   const tutorialRecoveryUser = sessionData?.user;
@@ -2176,63 +2177,50 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     refreshOffloadedGraphs();
   }, [status, activeConnectionId, supportsOffload, refreshOffloadedGraphs, invalidateStubProbes]);
+  // Refreshing the session makes `status` "loading" for a moment, and the first load
+  // pins the session's own connection. Neither changes the deployment, so each
+  // connection is asked once and its answer is kept until the connection changes.
+  const deploymentRequestRef = useRef<{ connectionId: string | null; failed: boolean } | null>(null);
   useEffect(() => {
-    if (status !== "authenticated") {
-      setConnectionType("Standalone");
-      return;
-    }
-
-    let stale = false;
-    (async () => {
-      try {
-        const result = await securedFetch("/api/info", {
-          method: "GET",
-        }, toast, setIndicator);
-
-        if (!result.ok || stale) return;
-
-        const json = await result.json();
-
-        if (stale) return;
-        setConnectionType((() => {
-          switch (true) {
-            case json.result.includes("cluster_enabled:1"): return "Cluster";
-            case /role:(slave|replica)/.test(json.result): return "Sentinel";
-            case /connected_slaves:[1-9]/.test(json.result): return "Sentinel";
-            default: return "Standalone";
-          }
-        })());
-      } catch (err) {
-        console.error("Failed to fetch connection type:", err);
-      }
-    })();
-    return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
-
-  useEffect(() => {
-    if (status !== "authenticated") {
+    if (status === "unauthenticated") {
+      deploymentRequestRef.current = null;
+      setConnectionType("Detecting");
       setConnectionInfo({});
-      return;
     }
+    if (status !== "authenticated") return;
 
-    let stale = false;
-    (async () => {
-      try {
-        const result = await securedFetch("/api/connection-info", {
-          method: "GET",
-        }, toast, setIndicator);
+    const connectionId = activeConnectionId ?? sessionConnectionIdRef.current ?? null;
+    const previous = deploymentRequestRef.current;
+    if (previous && !previous.failed && previous.connectionId === connectionId) return;
 
-        if (!result.ok || stale) return;
+    const request = { connectionId, failed: false };
+    deploymentRequestRef.current = request;
+    setConnectionType("Detecting");
+    setConnectionInfo({});
 
-        const json = await result.json();
-        if (!stale && json?.result) {
-          setConnectionInfo(json.result);
-        }
-      } catch (err) {
-        console.error("Failed to fetch connection info:", err);
-      }
-    })();
-    return () => { stale = true; };
+    const isCurrent = () => deploymentRequestRef.current === request;
+    const load = async <T,>(url: string): Promise<T> => {
+      const response = await securedFetch(url, { method: "GET" }, toast, (value) => {
+        if (isCurrent()) setIndicator(value);
+      }, connectionId);
+      if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+      return (await response.json()).result;
+    };
+
+    load<string>("/api/info").then((info) => {
+      const type = parseConnectionType(info);
+      if (isCurrent()) setConnectionType(type);
+    }).catch((err) => {
+      request.failed = true;
+      if (isCurrent()) setConnectionType("Unknown");
+      console.error("Failed to fetch connection type:", err);
+    });
+    load<ConnectionInfo>("/api/connection-info").then((info) => {
+      if (isCurrent()) setConnectionInfo(info);
+    }).catch((err) => {
+      request.failed = true;
+      console.error("Failed to fetch connection info:", err);
+    });
   }, [status, toast, activeConnectionId]);
 
   // Fetch connections for this session and auto-select the active one
