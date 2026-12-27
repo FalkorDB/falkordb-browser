@@ -199,6 +199,17 @@ test('judges a coverage job by the steps that make its coverage', () => {
   assert.deepEqual(unsuccessful(['Mobile app'], runs, new Map()), ['Mobile app: android']);
 });
 
+test('accepts the jobs a partial re-run carried over, which GitHub lists without steps', () => {
+  const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'success' }];
+  const judge = (job) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', ...job }]]]));
+  assert.deepEqual(judge({ conclusion: 'success', steps: [] }), []);
+  for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
+    assert.deepEqual(judge({ conclusion, steps: [] }), ['Mobile app: android']);
+  }
+  // No step list at all is not that case: fail closed.
+  assert.deepEqual(judge({ conclusion: 'success' }), ['Mobile app: android']);
+});
+
 test("finds a coverage job's upload missing though its flag was uploaded", () => {
   const uploads = Object.values(COVERAGE_WORKFLOWS['Playwright Tests'].jobs)
     .filter(({ upload }) => upload !== 'e2e-shard-3')

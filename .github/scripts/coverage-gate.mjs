@@ -281,7 +281,9 @@ export function notStarted(expected, runs) {
  * coverage is missing or partial, and Codecov would fill the gap with an
  * earlier commit's). `jobs` maps a run's id to its jobs, as GitHub lists them
  * (each job's latest attempt). A failure anywhere else in a workflow (an
- * installer, an APK, a security scan) leaves its coverage complete.
+ * installer, an APK, a security scan) leaves its coverage complete. After
+ * "Re-run failed jobs" GitHub lists the jobs it did not run again without their
+ * steps, so such a job is judged by its own conclusion.
  */
 export function unsuccessful(expected, runs, jobs, workflows = COVERAGE_WORKFLOWS) {
   const latest = latestRuns(runs);
@@ -291,7 +293,9 @@ export function unsuccessful(expected, runs, jobs, workflows = COVERAGE_WORKFLOW
     const ran = (run && jobs.get(run.id)) ?? [];
     for (const [jobName, { steps }] of Object.entries(workflows[name].jobs)) {
       const job = ran.find((j) => j.name === jobName);
-      const produced = job && steps.every((step) => job.steps?.some((s) => s.name === step && s.conclusion === 'success'));
+      const produced = job && (job.steps?.length === 0
+        ? job.conclusion === 'success'
+        : steps.every((step) => job.steps?.some((s) => s.name === step && s.conclusion === 'success')));
       if (!produced) failed.push(`${name}: ${jobName}`);
     }
   }
