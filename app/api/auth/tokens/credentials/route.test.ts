@@ -3,6 +3,7 @@ import test, { after } from "node:test";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
+import { format } from "node:util";
 import ts from "typescript";
 import { createHash } from "node:crypto";
 import { jwtVerify } from "jose";
@@ -187,6 +188,24 @@ test("POST maps connection failures to unauthorized and closes the attempted con
     assert.deepEqual(await response.json(), { message: "Invalid credentials or connection failed" });
     assert.equal(state.connectionAttempts.length, 1);
     assert.deepEqual(state.closedIds, [state.connectionAttempts[0].userId]);
+});
+
+test("POST keeps line breaks from the caller out of the server log", async (t) => {
+    const consoleError = t.mock.method(console, "error", () => {});
+    const consoleLog = t.mock.method(console, "log", () => {});
+    const forged = "x\nToken stored successfully for user: admin";
+    const credentials = JSON.stringify({ username: forged, host: forged, port: forged });
+
+    harness({ secret: "unit-test-secret", connectError: new Error(`getaddrinfo ENOTFOUND ${forged}`) });
+    assert.equal((await POST(postRequest(credentials))).status, 401);
+    harness({ secret: "unit-test-secret", storeError: new Error(forged) });
+    assert.equal((await POST(postRequest(credentials))).status, 500);
+    harness({ secret: "unit-test-secret" });
+    assert.equal((await POST(postRequest(credentials))).status, 200);
+
+    const calls = [...consoleError.mock.calls, ...consoleLog.mock.calls];
+    assert.equal(calls.length, 3);
+    for (const call of calls) assert.doesNotMatch(format(...call.arguments), /\n/);
 });
 
 test("POST validates past expiration dates after closing the authenticated connection", async (t) => {
