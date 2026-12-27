@@ -256,6 +256,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
         void fetch(`/api/upload/${encodeURIComponent(pending.id)}`, {
             method: "DELETE",
             credentials: "same-origin",
+            headers: connectionHeaders(pending.connectionId),
             keepalive: true,
         }).then((response) => {
             if (!response.ok && response.status !== 404) {
