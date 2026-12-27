@@ -12,6 +12,7 @@ import {
 } from "../../../lib/connection-storage.ts";
 import type {
     Data,
+    DataCell,
     InfoLabel,
     InfoRelationship,
     LinkCell,
@@ -644,6 +645,31 @@ test("removing an edge referenced only inside a path clears that result cell", a
     assert.deepEqual(graph.Data, [{ path: undefined, scalar: "kept" }]);
     assert.deepEqual(graph.Elements.links, []);
     assert.equal(graph.RelationshipsMap.has("KNOWS"), false);
+});
+
+test("removing an element keeps the result cells of the other kind that share its id", async () => {
+    const first = node(1);
+    const second = node(2);
+    const link = edge(1);
+    const map = { id: 1 } as unknown as DataCell;
+    const rows = (): Data => [
+        { node: first, nodes: [first, second], edge: link, map },
+        { path: { nodes: [first], edges: [] }, edges: [link] },
+    ];
+
+    const withoutLink = await graphWith(rows());
+    withoutLink.removeElements([withoutLink.LinksMap.get(1)!]);
+    assert.deepEqual(withoutLink.Data, [
+        { node: first, nodes: [first, second], edge: undefined, map },
+        { path: { nodes: [first], edges: [] }, edges: undefined },
+    ]);
+
+    const withoutNode = await graphWith(rows());
+    withoutNode.removeElements([withoutNode.NodesMap.get(1)!]);
+    assert.deepEqual(withoutNode.Data, [
+        { node: undefined, nodes: undefined, edge: link, map },
+        { path: undefined, edges: [link] },
+    ]);
 });
 
 test("empty graph initializes safe defaults and empty accessors", () => {
