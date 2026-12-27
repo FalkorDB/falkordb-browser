@@ -20,6 +20,33 @@ export default class HeaderComponent extends BasePage {
         return this.page.getByRole("button", { name: "Copy deployment info" });
     }
 
+    public get connectionDetailsButton(): Locator {
+        return this.page.getByTestId("headerDetails");
+    }
+
+    public deploymentAddress(address: string, mobile = false): Locator {
+        return (mobile ? this.deploymentDetails : this.page.getByRole("banner")).getByText(address, { exact: true });
+    }
+
+    public async deploymentLayout(address: string, mobile = false) {
+        const container = mobile ? this.deploymentDetails : this.page.getByRole("banner");
+        return container.evaluate((container, addressText) => {
+            const element = Array.from(container.querySelectorAll("p, span"))
+                .find((candidate) => candidate.textContent === addressText && candidate.children.length === 0);
+            const copy = container.querySelector('button[aria-label="Copy deployment info"]');
+            if (!element || !copy) return null;
+            const bounds = element.getBoundingClientRect();
+            const containerBounds = container.getBoundingClientRect();
+            const copyBounds = copy.getBoundingClientRect();
+            return {
+                addressHasWidth: bounds.width > 0,
+                addressTruncated: element.scrollWidth > element.clientWidth,
+                addressUsesEllipsis: getComputedStyle(element).textOverflow === "ellipsis",
+                copyInsideContainer: copyBounds.left >= containerBounds.left && copyBounds.right <= containerBounds.right,
+            };
+        }, address);
+    }
+
     private get falkorDBLogo(): Locator {
         return this.page.getByLabel("FalkorDB");
     }
