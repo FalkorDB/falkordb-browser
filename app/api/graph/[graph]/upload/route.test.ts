@@ -12,7 +12,7 @@ import { getUploadsDirectory } from "../../../upload/file-validation.ts";
 
 type Fixture = {
   session: NextResponse | {
-    user: { id: string; role: string };
+    user: { username: string; host: string; port: number; role: string };
     client: { selectGraph: (name: string) => { query: (query: string) => Promise<unknown> } };
   };
 };
@@ -26,6 +26,7 @@ const authModule = "data:text/javascript,export async function getClient() { ret
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === routeUrl) {
+      if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../../../lib/storageQuota.ts", import.meta.url).href, context);
       if (specifier.includes("auth/[...nextauth]/options")) return { url: authModule, shortCircuit: true };
       if (specifier === "@/app/api/upload/file-validation") return nextResolve(new URL("../../../upload/file-validation.ts", import.meta.url).href, context);
       if (specifier === "next/server") return nextResolve("next/server.js", context);
@@ -47,7 +48,7 @@ registerHooks({
 
 const { POST } = await import("./route.ts");
 const owner = "cypher-upload-route-test-owner";
-const directory = getUploadsDirectory(owner);
+const directory = getUploadsDirectory(`${owner}@db.example:6379`);
 const params = { params: Promise.resolve({ graph: "example" }) };
 const request = (body: string, query = "") => new NextRequest(`http://localhost/api/graph/example/upload${query}`, {
   method: "POST", body, headers: { origin: "http://localhost", "content-type": "application/json" },
@@ -57,7 +58,7 @@ function configure(t: TestContext) {
   const queries: string[] = [];
   const fixture: Fixture = {
     session: {
-      user: { id: owner, role: "Admin" },
+      user: { username: owner, host: "db.example", port: 6379, role: "Admin" },
       client: { selectGraph: name => {
         assert.equal(name, "example");
         return { query: async query => { queries.push(query); } };

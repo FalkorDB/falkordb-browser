@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { withQuery } from "@/lib/editorEchoes";
+import { flushSync } from "react-dom";
 import * as monaco from "monaco-editor";
 import { Monaco } from "@monaco-editor/react";
 import { useTheme } from "next-themes";
@@ -85,6 +86,8 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
     const [activeFilters, setActiveFilters] = useState<string[]>([]);
     const [favFilter, setFavFilter] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
+    // Any synchronous update also renders the edits still queued behind it.
+    const [, renderPendingEdits] = useReducer((count: number) => count + 1, 0);
     const [tab, setTab] = useState<Tab>("text");
     // Timestamps, not query text: the same text can be run many times, and text-keyed
     // selection makes delete/export/un-fav hit every repeat. `timestamp` is already the
@@ -352,13 +355,19 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
         const lintDisposable = attachGrammarLinting(monaco, e, engineRef.current, setIsQueryValid);
         e.onDidDispose(() => lintDisposable.dispose());
 
+        const submitFromKeyboard = () => {
+            // The last edit may not have rendered yet, and Run would then send the text before it.
+            flushSync(renderPendingEdits);
+            submitQuery.current?.click();
+        };
+
         const actions: monaco.IDisposable[] = [];
 
         actions.push(e.addAction({
             id: 'run-history-shortcut',
             label: 'Run query',
             keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
-            run: () => { submitQuery.current?.click(); },
+            run: submitFromKeyboard,
         }));
 
         actions.push(e.addAction({
@@ -383,9 +392,7 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
             label: 'Submit Query',
             keybindings: [monaco.KeyCode.Enter],
             contextMenuOrder: 1.5,
-            run: async () => {
-                submitQuery.current?.click();
-            },
+            run: submitFromKeyboard,
             precondition: '!suggestWidgetVisible',
         }));
 

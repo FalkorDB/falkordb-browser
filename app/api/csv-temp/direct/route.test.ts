@@ -10,7 +10,7 @@ import { hashOwner, isValidCsvKey } from "../../../lib/csv-key.ts";
 import replaceEnv from "../../test-env.ts";
 
 type Fixture = {
-    session: NextResponse | { user: { id: string; role: string } };
+    session: NextResponse | { user: { username: string; host: string; port: number; role: string } };
     mode: CsvStorageMode;
     provider: { createDirectUploadTarget?: (owner: string, key: string, input: CsvDirectUploadRequest) => Promise<CsvDirectUploadTarget | null> };
 };
@@ -27,6 +27,7 @@ const graphUploadModule = "data:text/javascript,export let CSV_UPLOAD_ENABLED = 
 registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../../lib/storageQuota.ts", import.meta.url).href, context);
             if (specifier.includes("auth/[...nextauth]/options")) return { url: authModule, shortCircuit: true };
             if (specifier === "@/app/lib/csv-storage") return { url: storageModule, shortCircuit: true };
             if (specifier === "@/app/lib/csv-key") return nextResolve(new URL("../../../lib/csv-key.ts", import.meta.url).href, context);
@@ -58,7 +59,7 @@ const json = (body: unknown) => JSON.stringify(body);
 
 function configure(t: TestContext): Fixture {
     replaceEnv(t, { NODE_ENV: "test", CSV_TEMP_SIGNING_SECRET: "test-signing-secret", CSV_MAX_FILE_SIZE_MB: "1" });
-    const fixture: Fixture = { session: { user: { id: "owner-1", role: "Admin" } }, mode: "s3", provider: {} };
+    const fixture: Fixture = { session: { user: { username: "owner-1", host: "db.example", port: 6379, role: "Admin" } }, mode: "s3", provider: {} };
     globalThis.__directCsvFixture = fixture;
     return fixture;
 }
@@ -83,11 +84,11 @@ test("passes through authentication failures and rejects read-only uploads", asy
     fixture.session = denied;
     assert.strictEqual(await POST(request("{}")), denied);
 
-    fixture.session = { user: { id: "owner-1", role: "Read-Only" } };
+    fixture.session = { user: { username: "owner-1", host: "db.example", port: 6379, role: "Read-Only" } };
     let response = await POST(request("{}"));
     assert.equal(response.status, 403);
     assert.deepEqual(await response.json(), { message: "You do not have permission to upload files." });
-    fixture.session = { user: { id: "owner-1", role: "Admin" } };
+    fixture.session = { user: { username: "owner-1", host: "db.example", port: 6379, role: "Admin" } };
     response = await POST(request("{}", "?readOnly=true"));
     assert.equal(response.status, 403);
 });
@@ -137,7 +138,7 @@ test("creates owner-scoped direct upload targets with normalized metadata", asyn
         assert.equal(result.mode, "s3");
         assert.deepEqual(result.upload, target);
         assert.equal(isValidCsvKey(result.key), true);
-        assert.deepEqual(calls.at(-1), { owner: hashOwner("owner-1"), key: result.key, input });
+        assert.deepEqual(calls.at(-1), { owner: hashOwner("owner-1@db.example:6379"), key: result.key, input });
     }
     assert.equal(new Set(calls.map(({ key }) => key)).size, 3);
 });
