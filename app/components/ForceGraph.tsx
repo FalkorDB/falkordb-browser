@@ -106,9 +106,8 @@ export default function ForceGraph({
     // skipped only when data still matches — if React batches a real data refresh
     // into the same render, the references differ and the canvas gets updated.
     const pendingRestoreDataRef = useRef<typeof data | null>(null);
-    // Re-applies a restored viewport after the canvas's own deferred zoomToFit.
-    // Held in a ref so it survives the effect re-run that consuming a restore
-    // triggers; cancelled as soon as real data lands, and on unmount.
+    // Defers restored viewports until after auto-fit; reconciliation cleanup
+    // cancels the timer when its inputs change, and on unmount.
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const pendingViewportRestoreRef = useRef(Boolean(viewport));
 
@@ -605,6 +604,7 @@ export default function ForceGraph({
         canvasRef.current.setConfig({
             captionsKeys,
             showPropertyKeyPrefix,
+            twoD: { nodeStyle: { captionPosition: "inside", textFillRatio: 0 } },
             isNodeSelected: checkIsNodeSelected,
             isLinkSelected: checkIsLinkSelected,
             isNodeDimmed: checkIsNodeDimmed,
@@ -669,8 +669,8 @@ export default function ForceGraph({
                 applyCanvasLayout(canvas, { ...graphData, data: restoredData });
                 setGraphData(undefined);
 
-                // Re-apply after setData's scheduled zoomToFit. Consuming the
-                // restore re-runs this effect, so its cleanup must not cancel it.
+                // A new layout restore invalidates any viewport restore queued
+                // for the previous canvas state.
                 clearTimeout(viewportRestoreTimerRef.current);
                 viewportRestoreTimerRef.current = undefined;
             });
@@ -714,7 +714,7 @@ export default function ForceGraph({
         });
 
         return cleanup;
-    }, [canvasRef, graph, activeTabId, data, graphData, setGraphData, canvasLoaded, viewport, nodeShape, toast]);
+    }, [canvasRef, graph, activeTabId, data, graphData, setGraphData, canvasLoaded, nodeShape, toast]);
 
     // Run after data/restore effects: the live counts must be checked, including
     // a consumed restore whose data prop may still describe an earlier result.
@@ -726,10 +726,27 @@ export default function ForceGraph({
         const reconcile = async () => {
             const currentData = canvas.getGraphData();
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
+            // prepareData may mount 2D before the explicit dimension switch below.
+            const previousDimension = canvas.getDimension();
             if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
             await canvas.setDimension(ctxDimension);
             if (superseded || getRequestedDimension() !== ctxDimension
-                || ctxDimension !== "2d" || !viewport || !pendingViewportRestoreRef.current) return;
+                || canvas.getDimension() !== ctxDimension) return;
+
+            if (previousDimension === "2d" && ctxDimension === "3d" && ctxLayout === "force") {
+                pendingViewportRestoreRef.current = false;
+                setViewport?.(undefined);
+                return;
+            }
+
+            if (previousDimension === "3d" && ctxDimension === "2d" && ctxLayout === "force") {
+                pendingViewportRestoreRef.current = false;
+                setViewport?.(undefined);
+                canvas.zoomToFit();
+                return;
+            }
+
+            if (ctxDimension !== "2d" || !viewport || !pendingViewportRestoreRef.current) return;
 
             const restoreViewport = () => {
                 if (superseded || getRequestedDimension() !== "2d"
@@ -757,7 +774,7 @@ export default function ForceGraph({
             clearTimeout(viewportRestoreTimerRef.current);
             viewportRestoreTimerRef.current = undefined;
         };
-    }, [canvasRef, canvasLoaded, ctxDimension, setCtxDimension, toast, check3D, prepareData, getRequestedDimension, approval, data, graphData, dataRevision, viewport]);
+    }, [canvasRef, canvasLoaded, ctxLayout, ctxDimension, setCtxDimension, setViewport, toast, check3D, prepareData, getRequestedDimension, approval, data, graphData, dataRevision, viewport]);
 
     return (
         <div

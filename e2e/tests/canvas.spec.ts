@@ -55,6 +55,8 @@ test.describe('Canvas Tests', () => {
             await graph.insertQuery("UNWIND range(1, 1001) AS i CREATE (n:ResourceTest {id: i}) RETURN n");
             await graph.clickRunQuery();
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(1001);
+            const unchangedViewport = { zoom: 1.7, centerX: 250, centerY: -180 };
+            await canvas.evaluate((element, viewport) => (element as FalkorDBCanvas).twoD.setViewport(viewport), unchangedViewport);
             const dimensions = page.getByTestId("dimensionControl");
             const warning = page.getByTestId("graph3DWarning");
 
@@ -62,6 +64,7 @@ test.describe('Canvas Tests', () => {
             await expect(warning).toBeVisible();
             await expect(warning).toContainText("1,001 nodes");
             await expect.poll(() => graph.getCanvasDimension()).toBe("2d");
+            await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).twoD.getViewport()?.zoom ?? null)).toBe(unchangedViewport.zoom);
             await warning.getByRole("button", { name: "Use 2D (recommended)" }).click();
             await expect(warning).toBeHidden();
             await expect(dimensions.getByRole("radio", { name: "2D", exact: true })).toHaveAttribute("aria-checked", "true");
@@ -73,11 +76,12 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
 
             await graph.insertQuery("CREATE (:ResourceTest {id: 1002}) WITH 1 AS added MATCH (n:ResourceTest) RETURN n");
-            await graph.clickRunQuery();
-            await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(1002);
+            await graph.clickRunQuery(false);
             await expect(warning).toBeVisible();
+            await expect(warning).toContainText("1,002 nodes");
             await expect.poll(() => graph.getCanvasDimension()).toBe("2d");
             await warning.getByRole("button", { name: "Use 2D (recommended)" }).click();
+            await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(1002);
 
             await graph.insertQuery("MATCH (n:ResourceTest) RETURN n LIMIT 3");
             await graph.clickRunQuery();
@@ -1350,12 +1354,29 @@ test.describe('Canvas Tests', () => {
             const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
             await browser.setPageToFullScreen();
             await graph.addGraph(graphName);
-            await graph.insertQuery(CREATE_QUERY);
+            await graph.insertQuery("UNWIND range(1, 30) AS i CREATE (n:Person {name: 'Person ' + i, id: i}) RETURN n");
             await graph.clickRunQuery();
+            await graph.insertQuery("MATCH (a:Person), (b:Person) WHERE b.id = a.id + 1 CREATE (a)-[:LINK]->(b) RETURN a, b");
+            await graph.clickRunQuery();
+            await expect.poll(() => graph.getNodesCount()).toBe("30");
 
             // 2D is the default.
             expect(await graph.isDimensionSelected("2d")).toBe(true);
             expect(await graph.getCanvasDimension()).toBe("2d");
+            const captionStyle = await graph.evaluate(() => {
+                const element = document.querySelector("falkordb-canvas");
+                if (!element) return null;
+                const config = Reflect.get(element, "config") as {
+                    nodeStyle: { captionPosition: string; textFillRatio: number };
+                };
+                return {
+                    captionPosition: config.nodeStyle.captionPosition,
+                    textFillRatio: config.nodeStyle.textFillRatio,
+                };
+            });
+            expect(captionStyle).toEqual({ captionPosition: "inside", textFillRatio: 0 });
+
+            await graph.searchElementInCanvas("Person 15");
 
             await graph.clickDimensionControl("3d");
             expect(await graph.isDimensionSelected("3d")).toBe(true);
@@ -1364,6 +1385,10 @@ test.describe('Canvas Tests', () => {
             await graph.clickDimensionControl("2d");
             expect(await graph.isDimensionSelected("2d")).toBe(true);
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(async () =>
+                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
+                { timeout: 15000 },
+            ).toBe(30);
         } finally {
             await apicalls.removeGraph(graphName);
         }
