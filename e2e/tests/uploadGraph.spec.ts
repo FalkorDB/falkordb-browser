@@ -247,6 +247,77 @@ test.describe("Upload Graph – Cypher batch", () => {
     await expect(graph.uploadDialog).toContainText(CYPHER_FILE_NAME);
   });
 
+  test(`@admin An unreadable 404 keeps the staged batch for another retry`, async () => {
+    graphName = getRandomString("uploadUnreadable404");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    const processingPayloads: Array<{ fileId: string }> = [];
+    let stagingCalls = 0;
+    await page.route("**/api/upload", route => {
+      stagingCalls += 1;
+      return route.fulfill({ json: { id: `staged-${stagingCalls}` } });
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, route => {
+      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
+      if (processingPayloads.length === 1) return route.abort("connectionreset");
+      if (processingPayloads.length === 2) {
+        return route.fulfill({ status: 404, contentType: "application/json", body: "{" });
+      }
+      return route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." } });
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await graph.submitUpload();
+    await expect.poll(() => processingPayloads.length).toBe(2);
+    await expect(graph.uploadConfirm).toBeEnabled();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Check the graph before uploading again.");
+    await expect(graph.uploadConfirm).toBeDisabled();
+    expect(stagingCalls).toBe(1);
+    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
+  test(`@admin A cached page keeps an uncertain staged batch for retry`, async () => {
+    graphName = getRandomString("uploadCachedPage");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    const processingPayloads: Array<{ fileId: string }> = [];
+    let stagingCalls = 0;
+    let cleanupCalls = 0;
+    await page.route("**/api/upload", route => {
+      stagingCalls += 1;
+      return route.fulfill({ json: { id: `staged-${stagingCalls}` } });
+    });
+    await page.route("**/api/upload/staged-*", route => {
+      cleanupCalls += 1;
+      return route.fulfill({ status: 204 });
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, route => {
+      processingPayloads.push(route.request().postDataJSON() as { fileId: string });
+      return processingPayloads.length === 1
+        ? route.abort("connectionreset")
+        : route.fulfill({ json: { message: "Retry accepted" } });
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await graph.clickUploadConfirm();
+    await expect(graph.toast).toContainText("Retry accepted");
+    expect(stagingCalls).toBe(1);
+    expect(cleanupCalls).toBe(0);
+    expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
   test(`@admin A lost processing reply cannot silently restage a completed batch`, async () => {
     graphName = getRandomString("uploadLostReply");
     await apiCall.addGraph(graphName);
