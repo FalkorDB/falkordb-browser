@@ -2,7 +2,7 @@
   "name": "falkordb-browser-mobile",
   "author": "FalkorDB",
   "description": "FalkorDB Browser iOS and Android app",
-  "version": "2.9.5",
+  "version": "2.9.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -23,7 +23,7 @@
     "@capacitor/ios": "^8.5.2"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.6.0",
+    "@capacitor/cli": "^8.7.2",
     "@eslint/js": "^9.39.5",
     "@types/node": "^24.9.0",
     "eslint": "^9.39.5",

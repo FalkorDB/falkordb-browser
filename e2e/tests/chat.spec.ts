@@ -1461,6 +1461,13 @@ test.describe("Chat API validation", () => {
     });
   }
 
+  test("@admin an API request over 1 MB is refused before anything else", async () => {
+    const response = await apiCall.postChatModels({ key: "a".repeat(1024 * 1024) }, false);
+
+    expect(response.status).toBe(413);
+    expect(response.body.message).toBe("The request is too large. The limit is 1 MB.");
+  });
+
   test("@admin POST /api/chat/models rejects an unauthenticated request", async () => {
     const response = await apiCall.postChatModels({ key: apiKey }, false);
 

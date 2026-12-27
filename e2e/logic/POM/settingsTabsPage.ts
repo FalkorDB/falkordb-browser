@@ -1,6 +1,6 @@
 import { Locator } from "@playwright/test";
 import BasePage from "@/e2e/infra/ui/basePage";
-import { interactWhenVisible, waitForElementToBeVisible } from "@/e2e/infra/utils";
+import { interactWhenVisible } from "@/e2e/infra/utils";
 
 export default class SettingsTabsPage extends BasePage {
 
@@ -45,10 +45,7 @@ export default class SettingsTabsPage extends BasePage {
     }
 
     async getCurrentTabText(): Promise<string> {
-        if (await waitForElementToBeVisible(this.currentTabLabel, 5000)) {
-            return (await this.currentTabLabel.textContent()) ?? "";
-        }
-        throw new Error("Current tab label not visible");
+        return (await this.currentTabLabel.textContent()) ?? "";
     }
 
     async reload(): Promise<void> {

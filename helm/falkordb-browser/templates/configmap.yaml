@@ -22,6 +22,21 @@ data:
   {{- with .Values.env.allowedHosts }}
   FALKORDB_ALLOWED_HOSTS: {{ . | quote }}
   {{- end }}
+  {{- with .Values.env.csvMaxUserMb }}
+  CSV_MAX_USER_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.csvMaxTotalMb }}
+  CSV_MAX_TOTAL_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.uploadMaxUserMb }}
+  UPLOAD_MAX_USER_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.uploadMaxTotalMb }}
+  UPLOAD_MAX_TOTAL_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.uploadTempTtlSeconds }}
+  UPLOAD_TEMP_TTL_SECONDS: {{ . | quote }}
+  {{- end }}
 {{- if .Values.connection.enabled }}
   {{- include "falkordb-browser.validateConnection" . }}
   {{- /* Only non-empty fields are emitted: an empty value would override the url. */}}
