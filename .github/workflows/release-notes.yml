@@ -1,9 +1,15 @@
 name: Polish release notes
 
-# Runs FalkorDB's shared release-notes workflow; its header explains what it
-# does and what it needs (the AZURE_OPENAI_API_KEY secret and the
-# AZURE_OPENAI_ENDPOINT variable, set on the organization). It follows main,
-# so changes merged there apply here on the next release.
+# Runs FalkorDB's shared release-notes workflow. Following main keeps updates
+# automatic, but shared changes can run with release-write permission without a
+# separate review here. Organization maintainers must review shared changes
+# with their callers in mind; the unpinned-ref alert is an accepted trade-off.
+#
+# Until the shared workflow migrates to Copilot, it needs the organization's
+# AZURE_OPENAI_API_KEY secret and AZURE_OPENAI_ENDPOINT variable, and
+# optionally AZURE_OPENAI_DEPLOYMENT. After migration, the organization's
+# Copilot policy must allow Copilot CLI billed to the organization. Remove
+# the unused Azure references in a follow-up after the migration.
 
 permissions:
   contents: read
