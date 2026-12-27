@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useRouter from "@/lib/useAppRouter";
 import { useSettingsParams } from "@/lib/useUrlParams";
 import { RotateCcw, MonitorPlay, ChevronRight, PlusCircle, Trash2, Info, Eye, EyeOff, Pencil, KeyRound, CheckCircle2, Loader2, Cloud, Laptop, Server, Minus, Plus } from "lucide-react";
 import { getQuerySettingsNavigationToast } from "@/components/ui/toaster";
-import { areCaptionKeysEqual, cn, getActiveConnectionIdGlobal, getConnectionEpoch, getDefaultQuery } from "@/lib/utils";
+import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, getDefaultQuery } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
@@ -83,7 +83,6 @@ export default function BrowserSettings() {
             graphInfo: { maxItemsForSearch },
         },
         hasChanges,
-        setHasChanges,
         resetSettings,
         saveSettings,
         replayTutorial,
@@ -388,30 +387,6 @@ export default function BrowserSettings() {
         setNewModel(model);
     }, [model, setNewModel]);
 
-    useEffect(() => {
-        setHasChanges(
-            newTimeout !== timeoutValue ||
-            newLimit !== limit ||
-            newDefaultQuery !== defaultQuery ||
-            newRunDefaultQuery !== runDefaultQuery ||
-            refreshInterval !== newRefreshInterval ||
-            newMaxTabs !== maxTabs ||
-            newGraphsSortOrder !== graphsSortOrder ||
-            newMaxSavedMessages !== maxSavedMessages ||
-            !areCaptionKeysEqual(newCaptionsKeys, captionsKeys) ||
-            newShowPropertyKeyPrefix !== showPropertyKeyPrefix ||
-            newCypherOnly !== cypherOnly ||
-            newColumnWidth !== columnWidth ||
-            newRowHeight !== rowHeight ||
-            newRowHeightExpandMultiple !== rowHeightExpandMultiple ||
-            newMaxItemsForSearch !== maxItemsForSearch ||
-            newChatModelSource !== chatModelSource ||
-            newLocalLlmProvider !== localLlmProvider ||
-            newLocalLlmEndpoint !== localLlmEndpoint ||
-            newModel !== model
-        );
-    }, [defaultQuery, limit, newDefaultQuery, newLimit, newRunDefaultQuery, newTimeout, runDefaultQuery, setHasChanges, timeoutValue, refreshInterval, newRefreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, newChatModelSource, chatModelSource, newLocalLlmProvider, localLlmProvider, newLocalLlmEndpoint, localLlmEndpoint, newModel, model]);
-
     const handleSubmit = useCallback((e?: React.FormEvent<HTMLFormElement>) => {
         e?.preventDefault();
         return saveSettings();
@@ -434,13 +409,14 @@ export default function BrowserSettings() {
         }
     }, [hasChanges, toast, handleSubmit, router, handleDiscardSettings]);
 
-    useEffect(() => {
+    // A layout effect, so an Escape pressed right after a change already sees it.
+    useLayoutEffect(() => {
         window.addEventListener("keydown", navigateBack);
 
         return () => {
             window.removeEventListener("keydown", navigateBack);
         };
-    }, [hasChanges, navigateBack]);
+    }, [navigateBack]);
 
     const handleScrollTo = (elementId?: string) => {
         if (elementId) {

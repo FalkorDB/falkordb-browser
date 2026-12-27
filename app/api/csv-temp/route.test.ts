@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import { hashOwner, isValidCsvKey } from "../../lib/csv-key.ts";
 import replaceEnv from "../test-env.ts";
 
-type Session = NextResponse | { user: { id: string; role: string } };
+type Session = NextResponse | { user: { username: string; host: string; port: number; role: string } };
 type CsvUploadFixture = {
     session: Session;
     mode: string;
@@ -36,6 +36,7 @@ const csvKeyUrl = new URL("../../lib/csv-key.ts", import.meta.url).href;
 const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
         if (context.parentURL === routeUrl) {
+            if (specifier === "@/app/lib/storageQuota") return nextResolve(new URL("../../lib/storageQuota.ts", import.meta.url).href, context);
             if (specifier === "../auth/[...nextauth]/options") {
                 return { url: authModule, shortCircuit: true };
             }
@@ -47,6 +48,9 @@ const hooks = registerHooks({
             }
             if (specifier === "@/app/lib/csv-key") {
                 return nextResolve(csvKeyUrl, context);
+            }
+            if (specifier === "@/lib/rateLimiter") {
+                return nextResolve(new URL("../../../lib/rateLimiter.ts", import.meta.url).href, context);
             }
             if (specifier === "@/lib/graphUpload") {
                 return { url: graphUploadModule, shortCircuit: true };
@@ -75,7 +79,7 @@ const hooks = registerHooks({
     },
 });
 
-const { POST } = await import("./route.ts");
+const { OPTIONS, POST } = await import("./route.ts");
 const { setCsvUploadEnabled } = await import(graphUploadModule);
 
 after(() => {
@@ -90,7 +94,7 @@ function configure(t: TestContext): CsvUploadFixture {
         CSV_TEMP_SIGNING_SECRET: "csv-temp-upload-route-test-secret",
     });
     const fixture: CsvUploadFixture = {
-        session: { user: { id: "user-456", role: "Admin" } },
+        session: { user: { username: "user-456", host: "db.example", port: 6379, role: "Admin" } },
         mode: "local",
         sessionCalls: 0,
         storeCalls: [],
@@ -143,7 +147,7 @@ test("POST streams a BOM-prefixed CSV into owner-scoped storage and returns its 
     const result = await response.json() as { key: string };
     assert.equal(isValidCsvKey(result.key), true);
     assert.deepEqual(fixture.storeCalls, [{
-        owner: hashOwner("user-456"),
+        owner: hashOwner("user-456@db.example:6379"),
         key: result.key,
         csv: "name\nAda\n",
     }]);
@@ -164,7 +168,7 @@ test("POST passes authentication failures through unchanged", async (t) => {
 
 test("POST rejects read-only uploads before storage access", async (t) => {
     const fixture = configure(t);
-    fixture.session = { user: { id: "user-456", role: "Read-Only" } };
+    fixture.session = { user: { username: "user-456", host: "db.example", port: 6379, role: "Read-Only" } };
 
     const response = await POST(multipartRequest());
 
@@ -198,7 +202,7 @@ test("POST cleans up the generated key when the multipart body has no file", asy
     const result = await response.json() as { message: string };
     assert.deepEqual(result, { message: "No file provided." });
     assert.equal(fixture.deleteCalls.length, 1);
-    assert.equal(fixture.deleteCalls[0].owner, hashOwner("user-456"));
+    assert.equal(fixture.deleteCalls[0].owner, hashOwner("user-456@db.example:6379"));
     assert.equal(isValidCsvKey(fixture.deleteCalls[0].key), true);
     assert.deepEqual(fixture.storeCalls, []);
 });
@@ -213,4 +217,23 @@ test("POST denies uploads when the CSV feature is disabled", async (t) => {
     assert.deepEqual(await response.json(), { message: "CSV upload is temporarily disabled." });
     assert.equal(fixture.sessionCalls, 0);
     assert.deepEqual(fixture.storeCalls, []);
+});
+
+test("POST is rate-limited in the route, because the proxy does not run for it", async (t) => {
+    const fixture = configure(t);
+    process.env.RATE_LIMIT_MAX_REQUESTS = "1";
+    t.after(() => { delete process.env.RATE_LIMIT_MAX_REQUESTS; });
+    const upload = () => {
+        const request = multipartRequest([{ name: "file", value: new File(["a\n"], "a.csv", { type: "text/csv" }) }]);
+        request.headers.set("x-forwarded-for", "203.0.113.7");
+        return POST(request);
+    };
+
+    assert.equal((await upload()).status, 201);
+    const limited = await upload();
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get("Retry-After"), "60");
+    const preflight = new NextRequest("http://localhost/api/csv-temp", { method: "OPTIONS", headers: { "x-forwarded-for": "203.0.113.7" } });
+    assert.equal((await OPTIONS(preflight)).status, 429);
+    assert.equal(fixture.storeCalls.length, 1);
 });

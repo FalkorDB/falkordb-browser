@@ -138,7 +138,7 @@ FalkorDB is not in nixpkgs; run it with Docker or Podman.
 ### CI (`.github/workflows/nix.yml`)
 
 One job, on every PR and on pushes to `staging`/`main`, with no path filters (a lockfile-only
-Dependabot PR is exactly what can break it), and a FalkorDB `6.2.1` service:
+Dependabot PR is exactly what can break it), and a FalkorDB `6.4.0` service:
 
 1. `nix flake check --no-build --all-systems`: every output evaluates on every system.
 2. `nix build .#falkordb-browser`.

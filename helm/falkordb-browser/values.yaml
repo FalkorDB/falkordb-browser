@@ -251,6 +251,24 @@ env:
   # Set to "true" only when the ingress/proxy overwrites X-Forwarded-Host and
   # X-Forwarded-Proto; used to derive the request origin when nextauthUrl is "auto".
   trustProxyHeaders: ""
+  # Comma-separated allowlist of database destinations (host or host:port) the
+  # server may connect to. The unauthenticated credentials/token route takes the
+  # host from the request, so on an exposed deployment set this to the databases
+  # users should reach; every other destination is refused. Empty = unrestricted
+  # (the server may connect anywhere it can reach). Include connection.host here
+  # when connection.enabled is true.
+  allowedHosts: ""
+  # How much uploaded files that wait for an import may use. Empty = the default.
+  # Local storage: MB that all waiting CSV files of one user may use (default 1024)
+  csvMaxUserMb: ""
+  # Local storage: MB that all waiting CSV files of all users may use (default 10240)
+  csvMaxTotalMb: ""
+  # MB that all waiting Cypher files of one user may use (default 100)
+  uploadMaxUserMb: ""
+  # MB that all waiting Cypher files of all users may use (default 1024)
+  uploadMaxTotalMb: ""
+  # Seconds until a Cypher file that is not imported is deleted (default 3600)
+  uploadTempTtlSeconds: ""
 
 # Persistent volume for API tokens and other data
 persistence:

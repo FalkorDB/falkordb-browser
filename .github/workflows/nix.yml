@@ -26,7 +26,7 @@ jobs:
     services:
       # Same tag as the 6.x line in playwright.yml: bump every copy together.
       falkordb:
-        image: falkordb/falkordb:6.2.1
+        image: falkordb/falkordb:6.4.0
         ports:
           - 6379:6379
         options: >-

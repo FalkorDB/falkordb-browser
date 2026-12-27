@@ -624,7 +624,8 @@ test.describe("Tutorial", () => {
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
         await expect.poll(() => [...createdTtls.values()], { timeout: 30000 }).toEqual([1800, 1800]);
         // Two renewal rounds for both graphs, so it is periodic and not a one-off after setup.
-        await expect.poll(() => renewed.length, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
+        await expect.poll(() => Math.min(...[...createdTtls.keys()].map(name =>
+            renewed.filter(renewal => renewal.name === name).length)), { timeout: 30000 }).toBeGreaterThanOrEqual(2);
         expect(new Set(renewed.map(({ name }) => name))).toEqual(new Set(createdTtls.keys()));
         for (const { body } of renewed) expect(body).toEqual({ ttl: 1800 });
     });
@@ -2383,6 +2384,27 @@ test.describe("Tutorial", () => {
         await tutorial.selectTrack(0);
         await tutorial.waitForStep("Select a Graph");
         await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.skip();
+    });
+
+    test("@admin a pointer resting on Tree advances once its directions open", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        // The step panel covers the layout control at the default viewport.
+        await browser.setPageToFullScreen();
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(3);
+        await tutorial.waitForStep("Graph View");
+        await tutorial.clickTutorialTarget('[data-testid="graphTab"]');
+        await tutorial.waitForStep("Open Layout Dropdown");
+        await tutorial.clickTutorialTarget('[data-testid="layoutControl"]');
+        await tutorial.waitForStep("Hover Tree");
+        // Radix opens the sub-menu on a timer after the move, so no later move
+        // arrives once its directions are on screen.
+        await tutorial.restPointerOnTutorialTarget('[data-testid="layoutTreeSub"]');
+        await tutorial.waitForStep("Select Tree Direction");
         await tutorial.skip();
     });
 

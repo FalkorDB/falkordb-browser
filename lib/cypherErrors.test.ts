@@ -54,7 +54,7 @@ const RECOGNIZED_SAMPLES: Array<{ message: string; id: string; needle: string }>
     { message: "Failed reading CSV header row", id: "csv-header-read-failed", needle: "FIELDTERMINATOR" },
   ];
 
-// Frozen live 6.2.1 messages for every drift case with a 6.x-specific expectation
+// Frozen live 6.2.1 messages (identical on 6.4.0) for every drift case with a 6.x-specific expectation
 // (produced by the drift-case query, or by `query6` when set).
 const SIX_X_SAMPLES: Array<{ message: string; id: string; query?: string }> = [
   { message: "Unknown function 'db.nope'", id: "procedure-not-registered", query: "CALL db.nope()" },

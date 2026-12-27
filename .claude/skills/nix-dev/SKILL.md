@@ -43,7 +43,7 @@ installed (the dev shell deliberately does not install them).
 FalkorDB is not in nixpkgs. Use Docker or Podman, with the tags CI pins:
 
 ```bash
-docker run -d --rm --name falkordb-dev -p 127.0.0.1:6379:6379 falkordb/falkordb:6.2.1   # 6.x
+docker run -d --rm --name falkordb-dev -p 127.0.0.1:6379:6379 falkordb/falkordb:6.4.0   # 6.x
 # 4.x: falkordb/falkordb:v4.22.5
 until docker exec falkordb-dev redis-cli ping 2>/dev/null | grep -q PONG; do sleep 1; done
 $S env FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke

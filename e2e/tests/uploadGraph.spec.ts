@@ -213,7 +213,7 @@ test.describe("Upload Graph – Cypher batch", () => {
         await route.fulfill({ status: 200, contentType: "application/json", body: "{" });
         return;
       }
-      await route.fulfill({ status: 404, json: { message: "Uploaded file not found." } });
+      await route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." } });
     });
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);
@@ -224,8 +224,66 @@ test.describe("Upload Graph – Cypher batch", () => {
       && new URL(response.url()).pathname === `/api/graph/${graphName}/upload`);
     await graph.submitUpload();
     expect((await retry).status()).toBe(404);
+    await expect(graph.errorToast).toContainText("Check the graph before uploading again.");
+    await expect(graph.uploadConfirm).toBeDisabled();
+    await expect(graph.uploadDialog).not.toContainText(CYPHER_FILE_NAME);
     expect(uploadCalls).toBe(1);
     expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
+  });
+
+  test(`@admin An unrelated processing 404 retains the selected file`, async () => {
+    graphName = getRandomString("uploadOtherNotFound");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    await page.route("**/api/upload", route => route.fulfill({ json: { id: "staged-1" } }));
+    await page.route(`**/api/graph/${graphName}/upload`, route =>
+      route.fulfill({ status: 404, json: { message: "Graph not found." } }));
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Graph not found.");
+    await expect(graph.uploadConfirm).toBeEnabled();
+    await expect(graph.uploadDialog).toContainText(CYPHER_FILE_NAME);
+  });
+
+  test(`@admin A lost processing reply cannot silently restage a completed batch`, async () => {
+    graphName = getRandomString("uploadLostReply");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    let stagingCalls = 0;
+    let processingCalls = 0;
+    await page.route("**/api/upload", async route => {
+      stagingCalls += 1;
+      await route.continue();
+    });
+    await page.route(`**/api/graph/${graphName}/upload`, async route => {
+      processingCalls += 1;
+      if (processingCalls === 1) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        await route.abort("connectionreset");
+        return;
+      }
+      await route.continue();
+    });
+    await graph.openUploadDialog(graphName);
+    await graph.setUploadFile(CYPHER_FIXTURE);
+    await graph.submitUpload();
+    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    const retry = page.waitForResponse(response =>
+      response.request().method() === "POST"
+      && new URL(response.url()).pathname === `/api/graph/${graphName}/upload`);
+    await graph.submitUpload();
+    expect((await retry).status()).toBe(404);
+    await expect(graph.errorToast).toContainText("Check the graph before uploading again.");
+    await expect(graph.uploadConfirm).toBeDisabled();
+    await expect(graph.uploadDialog).not.toContainText(CYPHER_FILE_NAME);
+    const result = await apiCall.runQuery(graphName, "MATCH (n:City) RETURN count(n) AS cnt");
+    expect(Number(result.data[0]?.cnt)).toBe(3);
+    expect(stagingCalls).toBe(1);
+    expect(processingCalls).toBe(2);
   });
 
   test(`@admin Canceling an uncertain Cypher batch deletes its staged file`, async () => {
@@ -625,6 +683,33 @@ test.describe("Upload Graph – Load CSV", () => {
     expect(uploadedNames).toEqual([CSV_FILE_NAME, CSV_FILE_NAME, CSV_FILE_NAME]);
   });
 
+  test(`@admin A CSV over the size limit is refused before it is uploaded`, async () => {
+    graphName = getRandomString("csvTooLarge");
+    await apiCall.addGraph(graphName);
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    const page = await browser.getPage();
+    let uploads = 0;
+    await page.route("**/api/csv-temp", (route) => {
+      uploads += 1;
+      return route.continue();
+    });
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "csv-too-large-"));
+    try {
+      const file = path.join(directory, "large.csv");
+      fs.writeFileSync(file, "name\nalice\n");
+      fs.truncateSync(file, 101 * 1024 * 1024);
+      await graph.openUploadDialog(graphName);
+      await graph.selectUploadTab("csv");
+      await graph.setUploadFile(file);
+      await graph.csvUploadTempConfirm.click();
+      await expect(graph.errorToast).toContainText("File exceeds the 100 MB limit.");
+      await expect(graph.csvUploadTempConfirm).toBeEnabled();
+      expect(uploads).toBe(0);
+    } finally {
+      fs.rmSync(directory, { recursive: true });
+    }
+  });
+
   test(`@admin A malformed direct upload target keeps the CSV available for a successful retry`, async () => {
     graphName = getRandomString("csvDirectRetry");
     await apiCall.addGraph(graphName);
@@ -635,6 +720,7 @@ test.describe("Upload Graph – Load CSV", () => {
     const uploaded: Array<{ body: Buffer; method: string | undefined; marker: string | string[] | undefined }> = [];
     const imports: unknown[] = [];
     const preflights: Array<{ origin: string | undefined; method: string | undefined; headers: string | undefined }> = [];
+    const connections: Array<string | undefined> = [];
     const storage = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -683,6 +769,10 @@ test.describe("Upload Graph – Load CSV", () => {
           }
           preparations += 1;
           sessionStorage.setItem("upload-test-preparations", String(preparations));
+          const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+          const connectionIds = JSON.parse(sessionStorage.getItem("upload-test-connections") ?? "[]") as Array<string | null>;
+          connectionIds.push(headers.get("X-Connection-Id"));
+          sessionStorage.setItem("upload-test-connections", JSON.stringify(connectionIds));
           const upload = preparations === 1
             ? { type: "s3-presigned-put", method: "POST" }
             : { type: "s3-presigned-put", method: "PUT", url: `${storageOrigin}/mock-direct-csv`,
@@ -714,6 +804,7 @@ test.describe("Upload Graph – Load CSV", () => {
       await expect(graph.loadCsvRunConfirm).toBeVisible();
       expect(uploaded).toEqual([{ body: csvBody, method: "PUT", marker: "fixture" }]);
       await page.route(`**/api/graph/${graphName}/load-csv`, async (route) => {
+        connections.push(route.request().headers()["x-connection-id"]);
         imports.push(route.request().postDataJSON());
         await route.fulfill({ json: { message: "Direct import accepted" } });
       });
@@ -722,6 +813,13 @@ test.describe("Upload Graph – Load CSV", () => {
       await graph.clickLoadCsvRun();
       await expect(graph.toast).toContainText("Direct import accepted");
       expect(imports).toEqual([{ key: "direct-key", withHeaders: true, body: CSV_LOAD_BODY }]);
+      // The file belongs to the connection's user, so upload and import must name the same one.
+      const connectionId = await graph.getActiveConnectionId();
+      expect(connectionId).toBeTruthy();
+      const preparationConnections = await page.evaluate(() =>
+        JSON.parse(sessionStorage.getItem("upload-test-connections") ?? "[]") as Array<string | null>);
+      expect(preparationConnections).toEqual([connectionId, connectionId]);
+      expect(connections).toEqual([connectionId]);
     } finally {
       await new Promise<void>((resolve, reject) => storage.close((error) => error ? reject(error) : resolve()));
     }
@@ -754,7 +852,11 @@ test.describe("Upload Graph – Load CSV", () => {
     await graph.csvUploadTempConfirm.click();
     await expect(graph.loadCsvRunConfirm).toBeVisible();
     expect(uploads).toBe(2);
+    const deletion = page.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith("/api/csv-temp/direct-key"));
     await graph.clickUploadCancel();
+    const connectionId = await graph.getActiveConnectionId();
+    expect(connectionId).toBeTruthy();
+    expect((await deletion).headers()["x-connection-id"]).toBe(connectionId);
   });
 
   test(`@admin Upload CSV button is disabled until a CSV file is selected`, async () => {

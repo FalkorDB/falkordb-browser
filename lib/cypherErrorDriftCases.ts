@@ -29,6 +29,7 @@ export type DriftCase = {
 // Every query below was verified against a live FalkorDB (GRAPH.QUERY) — the comment
 // beside each shows the exact message produced at verification time (v4.22.5 and 6.2.1,
 // labeled per server line where they differ; 6.x may append ", errCtx: <query>, pos <n>").
+// 6.4.0 gives the same messages as 6.2.1.
 export const DRIFT_CASES: DriftCase[] = [
   // --- existing catalog entries that are query-triggerable -------------------
   {

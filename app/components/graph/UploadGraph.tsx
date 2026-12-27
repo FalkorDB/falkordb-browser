@@ -99,6 +99,13 @@ function isBlobDirectUploadTarget(value: unknown): value is BlobDirectUploadTarg
         && typeof value.contentType === "string";
 }
 
+/**
+ * Pins a CSV request to this tab's connection. The file belongs to the connection's database
+ * user, and without the header the server uses the connection that was selected last.
+ */
+const connectionHeaders = (connectionId: string | null): Record<string, string> =>
+    connectionId ? { "X-Connection-Id": connectionId } : {};
+
 async function uploadCsvToS3PresignedUrl(
     file: File,
     target: S3DirectUploadTarget,
@@ -280,8 +287,9 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
         void fetch(`/api/csv-temp/${encodeURIComponent(key)}`, {
             method: "DELETE",
             credentials: "same-origin",
+            headers: connectionHeaders(activeConnectionId),
         }).catch(() => undefined);
-    }, []);
+    }, [activeConnectionId]);
 
     const openFilePreview = useCallback(async (
         file: File,
@@ -531,6 +539,15 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             if (!processResult.ok) {
                 processingRequestPending = false;
                 pendingCypherUploadRef.current = null;
+                if (processResult.status === 404) {
+                    const errorBody: unknown = await processResult.json().catch((error: unknown) => {
+                        console.error("Could not read upload error response:", error);
+                        return null;
+                    });
+                    if (isRecord(errorBody) && errorBody.code === "STAGED_UPLOAD_MISSING") {
+                        setCypherFiles([]);
+                    }
+                }
                 return;
             }
             const data = await processResult.json() as { message?: string } | null;
@@ -646,7 +663,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             const directInit = await fetch("/api/csv-temp/direct", {
                 method: "POST",
                 credentials: "same-origin",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...connectionHeaders(activeConnectionId) },
                 body: JSON.stringify({
                     filename: file.name,
                     contentType: file.type || "text/csv",
@@ -692,6 +709,12 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                     }
                 } catch {
                     // keep default message
+                }
+
+                // The proxied upload would refuse the file too, but only after sending most of it.
+                if (directInit.status === 413) {
+                    toast({ title: "Upload failed", description: directInitMessage, variant: "destructive" });
+                    return;
                 }
 
                 // Fallback to proxied upload. This keeps local mode resilient when
@@ -899,10 +922,14 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             },
         });
 
-        // Ctrl/Cmd+Enter inserts a raw newline in the Upload editor.
-        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
-            editor.trigger("keyboard", "type", { text: "\n" });
+        // An action, not a command: a command would also replace the shortcut in the main query editor.
+        const newlineShortcut = editor.addAction({
+            id: "upload-load-csv-newline",
+            label: "Insert newline",
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+            run: () => { editor.trigger("keyboard", "type", { text: "\n" }); },
         });
+        editor.onDidDispose(() => newlineShortcut.dispose());
 
         editor.addAction({
             id: "upload-load-csv-escape",
