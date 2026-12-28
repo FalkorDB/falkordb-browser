@@ -42,7 +42,7 @@ const legacyWorkflow = (file) => file.endsWith('/playwright.yml')
   ? LEGACY_PLAYWRIGHT : readFileSync(`${ROOT}${file}`, 'utf8');
 
 // A job as GitHub lists it, it and its steps each ending in `conclusion`.
-const job = (name, steps, conclusion = 'success') => ({ name, conclusion, steps: steps.map((step) => ({ name: step, conclusion })) });
+const job = (name, steps, conclusion = 'success') => ({ name, conclusion, run_attempt: 1, steps: steps.map((step) => ({ name: step, conclusion })) });
 // A coverage workflow's coverage jobs, as `jobs` names them.
 const coverageJobs = (workflow, conclusion = 'success') => Object.entries(COVERAGE_WORKFLOWS[workflow].jobs)
   .map(([name, { steps }]) => job(name, ['Checkout', ...steps], conclusion));
@@ -719,6 +719,18 @@ test('choosesLines recognizes matrices that take the decide job\'s lines', () =>
   assert.equal(choosesLines(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8')), true);
   assert.equal(choosesLines(MATRIX_WORKFLOW), false);
   assert.deepEqual(Object.keys(MATRIX_PLAYWRIGHT_6X), Object.keys(MATRIX_PLAYWRIGHT).filter((n) => n.includes('(FalkorDB 6.x')));
+});
+
+test('gate: a full re-run that tests 6.x only does not need the 4.x jobs of an earlier attempt', async () => {
+  const failed4x = MATRIX_JOBS.filter((j) => j.name.includes('(FalkorDB 4.x')).map((j) => ({ ...j, conclusion: 'failure', steps: [] }));
+  const again = JOBS_6X.map((j) => ({ ...j, run_attempt: 2 }));
+  const rerun = linesWorld({ jobsOf: playwrightOnly([...failed4x, ...JOBS_6X, ...again]) });
+  assert.equal(await gate(rerun.args), true, rerun.posted.join());
+  // A partial re-run lists the 4.x jobs again, so they still count.
+  const carried4x = failed4x.map((j) => ({ ...j, run_attempt: 2 }));
+  const partial = linesWorld({ jobsOf: playwrightOnly([...failed4x, ...JOBS_6X, ...again, ...carried4x]) });
+  assert.equal(await gate(partial.args), false);
+  assert.match(partial.posted[0], /failure:.*FalkorDB 4\.x/);
 });
 
 test('gate: a pull request the line policy allows to test 6.x only passes on its own uploads', async () => {

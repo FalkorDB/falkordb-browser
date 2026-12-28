@@ -709,7 +709,12 @@ export async function gate({
     jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?filter=all&per_page=100&page=${page}`), (page) => page.jobs));
   }
   const playwrightRun = latest.get('Playwright Tests');
-  matrix ||= Boolean(playwrightRun && jobs.get(playwrightRun.id).some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name)));
+  // Which jobs the workflow chose: its latest attempt lists them all, carried over
+  // or not. An earlier attempt may have chosen other FalkorDB lines.
+  const played = playwrightRun ? jobs.get(playwrightRun.id) : [];
+  const lastAttempt = Math.max(...played.map((job) => job.run_attempt));
+  const ran = played.filter((job) => job.run_attempt === lastAttempt);
+  matrix ||= ran.some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name));
   // Only the trusted base can authorize carrying smoke forward when its
   // path-filtered Playwright workflow did not run. Before that migration,
   // retain the legacy Build smoke requirement even if the head uses a matrix.
@@ -719,7 +724,6 @@ export async function gate({
   // branch's, not the pull request's) allows 6.x only for every file it changes,
   // renames' old paths included, and no 4.x job ran. Its 6.x jobs are still
   // required: a broken build fails them too.
-  const ran = playwrightRun ? jobs.get(playwrightRun.id) : [];
   const changedPaths = changes.flatMap((change) => [change.filename, change.previous_filename].filter(Boolean));
   const skips4x = Boolean(pr) && matrixRequirements && baseChoosesLines
     && expected.includes('Playwright Tests')
