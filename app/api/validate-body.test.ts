@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { updateGraphElementAttribute, login, addConnection, authCredentials, optimizeRequest, updateUser, expireTutorialGraph } from "./validate-body.ts";
+import { updateGraphElementAttribute, login, addConnection, authCredentials, optimizeRequest, updateUser, expireTutorialGraph, createToken } from "./validate-body.ts";
 import { CALENDAR_DATE_ERROR } from "../../lib/graphValues.ts";
 
 const parse = (body: unknown) => updateGraphElementAttribute.safeParse(body);
@@ -216,5 +216,30 @@ describe("expireTutorialGraph (#2387)", () => {
     for (const body of [{}, { ttl: "1800" }, { ttl: 59 }, { ttl: 86_401 }, { ttl: 90.5 }]) {
       assert.equal(expireTutorialGraph.safeParse(body).success, false);
     }
+  });
+});
+
+describe("createToken", () => {
+  it("rejects an unparsable expiration date", () => {
+    const result = createToken.safeParse({ name: "x", expiresAt: "not-a-date" });
+    assert.equal(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.issues[0].message, /invalid expiration date/i);
+    }
+  });
+
+  it("rejects an expiration date more than 1 year in the future", () => {
+    const result = createToken.safeParse({ name: "x", expiresAt: "9999-01-01T00:00:00Z" });
+    assert.equal(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.issues[0].message, /1 year/i);
+    }
+  });
+
+  it("accepts a valid future expiration date within 1 year and a null expiration", () => {
+    const soon = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: soon }).success, true);
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: null }).success, true);
+    assert.equal(createToken.safeParse({ name: "x", ttlSeconds: 60 }).success, true);
   });
 });

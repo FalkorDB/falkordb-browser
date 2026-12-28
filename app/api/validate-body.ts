@@ -557,6 +557,9 @@ export const addConnection = z.object({
 }).superRefine(requireMtlsPair);
 
 // Token creation schema
+// Longest token lifetime allowed, shared by ttlSeconds and expiresAt: 366 days.
+export const MAX_TOKEN_TTL_SECONDS = 31622400;
+
 export const createToken = z.object({
   name: z
     .string({ error: "Invalid token name" })
@@ -564,12 +567,17 @@ export const createToken = z.object({
     .default("API Token"),
   expiresAt: z
     .string({ error: "Invalid expiration date" })
+    .refine((value) => !Number.isNaN(Date.parse(value)), "Invalid expiration date")
+    .refine(
+      (value) => Date.parse(value) <= Date.now() + MAX_TOKEN_TTL_SECONDS * 1000,
+      "Expiration date cannot be more than 1 year in the future"
+    )
     .nullable()
     .optional()
     .default(null),
   ttlSeconds: z
     .number({ error: "Invalid TTL value" })
     .min(1, "TTL must be at least 1 second")
-    .max(31622400, "TTL cannot exceed 1 year")
+    .max(MAX_TOKEN_TTL_SECONDS, "TTL cannot exceed 1 year")
     .optional(),
 });
