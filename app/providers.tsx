@@ -669,6 +669,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [chatOpen, setChatOpen] = useState(false);
   const [customizingLabel, setCustomizingLabel] = useState<CustomizingRef | null>(null);
   const sessionSyncedRef = useRef(false);
+  const sessionSyncRef = useRef<Promise<void> | null>(null);
   const prevActiveConnectionIdRef = useRef<string | null>(null);
   const sameConnectionBootstrapRef = useRef<{ id: string; epoch: number } | null>(null);
 
@@ -2242,6 +2243,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         setActiveConnectionId(null);
         setActiveConnectionIdGlobal(null);
         sessionSyncedRef.current = false;
+        sessionSyncRef.current = null;
       }
       return;
     }
@@ -2290,6 +2292,11 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     (async () => {
       try {
+        // An overlapping session refresh can make `status` "authenticated" again while
+        // the sync below still runs. A second sync would reset what the first one set up.
+        await sessionSyncRef.current?.catch(() => { });
+        if (cancelled || sessionSyncedRef.current) return;
+
         const result = await securedFetch("/api/connections", {
           method: "GET",
         }, toast, setIndicator);
@@ -2316,7 +2323,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
             // the correct connection's role/host/port. The JWT callback looks
             // up the full connection details from Token DB.
             if (!cancelled) {
-              await pinAndSync(target);
+              // A sync from before a sign-out must not count for the session after it.
+              const sync: Promise<void> = pinAndSync(target).then(() => {
+                if (sessionSyncRef.current === sync) sessionSyncedRef.current = true;
+              });
+              sessionSyncRef.current = sync;
+              await sync;
+              return;
             }
 
           } else {
