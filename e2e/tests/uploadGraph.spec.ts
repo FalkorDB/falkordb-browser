@@ -309,11 +309,13 @@ test.describe("Upload Graph – Load CSV", () => {
     await graph.uploadCsvToTemp(graphName, CSV_FIXTURE);
     await graph.loadCsvWithHeadersCheckbox.uncheck();
     await expect(graph.uploadDialog).toContainText("Without headers, columns are available as");
-    await graph.setLoadCsvBody("WITH row RETURN count(*) AS rows_loaded");
+    await graph.setLoadCsvBody("WITH row RETURN count(*) AS rows_loaded, 1 AS `7`");
     await graph.clickLoadCsvRun();
     await expect(graph.toast).toContainText("LOAD CSV completed");
     await expect(graph.tableViewTab).toHaveAttribute("data-state", "active");
+    // The columns keep the RETURN order, although JavaScript puts number-like keys first.
     await expect(graph.cell(0, 0)).toHaveText("rows_loaded:4");
+    await expect(graph.cell(0, 1)).toHaveText("7:1");
     await expect.poll(() => graph.getEditorInput()).toContain("LOAD CSV FROM $csvUrl AS row");
   });
 
