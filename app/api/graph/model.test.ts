@@ -214,6 +214,32 @@ test("property edits target the matching kind in single, array, and path results
     assert.deepEqual(graph.Data[0].edge, link);
 });
 
+test("property edits in a path leave an element of the other kind with the same id alone", async () => {
+    const first = node(1);
+    const link = edge(1);
+    const path = { nodes: [first, node(2)], edges: [link] };
+    const rows = async () => graphWith([{ path, paths: [path], mixed: [first, link] as never }]);
+
+    const edgeEdited = await rows();
+    edgeEdited.setProperty("since", 2024, 1, false);
+    const newLink = { ...link, properties: { since: 2024 } };
+    assert.deepEqual(edgeEdited.Data[0], {
+        path: { ...path, edges: [newLink] }, paths: [{ ...path, edges: [newLink] }], mixed: [first, newLink],
+    });
+    edgeEdited.removeProperty("since", 1, false);
+    const bareLink = { ...link, properties: {} };
+    assert.deepEqual(edgeEdited.Data[0], {
+        path: { ...path, edges: [bareLink] }, paths: [{ ...path, edges: [bareLink] }], mixed: [first, bareLink],
+    });
+
+    const nodeEdited = await rows();
+    nodeEdited.removeProperty("age", 1, true);
+    const newNode = { ...first, properties: { name: first.properties.name } };
+    assert.deepEqual(nodeEdited.Data[0], {
+        path: { ...path, nodes: [newNode, path.nodes[1]] }, paths: [{ ...path, nodes: [newNode, path.nodes[1]] }], mixed: [newNode, link],
+    });
+});
+
 test("edge property edits update edge results and preserve node results", async () => {
     const first = node(1);
     const link = edge(10);
