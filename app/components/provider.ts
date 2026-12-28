@@ -150,6 +150,9 @@ type BrowserSettingsContextType = {
     };
   };
   hasChanges: boolean;
+  /** True once the settings page has copied the saved settings into its draft values. */
+  draftsReady: boolean;
+  setDraftsReady: Dispatch<SetStateAction<boolean>>;
   /** Saves the pending browser settings; returns false (after a toast) when they are invalid and nothing was saved. */
   saveSettings: () => boolean;
   resetSettings: () => void;
@@ -525,6 +528,8 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
       },
     },
     hasChanges: false,
+    draftsReady: false,
+    setDraftsReady: () => { },
     saveSettings: () => false,
     resetSettings: () => { },
     replayTutorial: () => { },

@@ -154,3 +154,34 @@ test.describe("@admin Add user form validation", () => {
         await expect(page.getByRole("button", { name: "Remove movies" })).toHaveCount(0);
     });
 });
+
+test("@admin a tab clicked while the settings load opens without an unsaved changes prompt", async ({ page }) => {
+    // Without a saved timeout the settings wait for the server's configuration, here until the Users tab shows.
+    const config = Promise.withResolvers<void>();
+    await page.route("**/api/graph/config", async route => {
+        await config.promise;
+        await route.continue();
+    });
+    await page.addInitScript(() => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v9999.0.0");
+        localStorage.removeItem("timeout");
+        // The buttons show whenever the page believes there are unsaved changes.
+        // Click in that very moment, which is too short to hit from outside the page.
+        new MutationObserver(() => {
+            if (!document.querySelector('[data-testid="saveSettingsButton"]')) return;
+            document.documentElement.dataset.sawUnsavedChanges = "true";
+            document.querySelector<HTMLElement>('[data-testid="settingsTabUsers"]')?.click();
+        }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(urls.settingsUrl);
+    await expect(page.getByTestId("settingsTabUsers")).toBeVisible();
+    await expect(page.getByTestId("browserSettingsPage")).toHaveAttribute("aria-busy", "true");
+    config.resolve();
+    await expect(page.getByTestId("browserSettingsPage")).toHaveAttribute("aria-busy", "false");
+    await expect(page.getByText("Are you sure you want to leave this page?")).toHaveCount(0);
+    await expect(page.locator("html")).not.toHaveAttribute("data-saw-unsaved-changes");
+
+    await page.getByTestId("settingsTabUsers").click();
+    await expect(page.getByTestId("settingsCurrentTab")).toHaveText("> Users");
+});

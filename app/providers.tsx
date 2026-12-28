@@ -743,8 +743,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   const dataHash = useMemo(() => JSON.stringify(graph.Data), [graph.Data]);
 
+  const [draftsReady, setDraftsReady] = useState(false);
   // Derived while rendering, not in an effect, so it is never a render behind the drafts.
-  const hasChanges =
+  // Drafts not copied from the saved settings yet are not the user's changes.
+  const hasChanges = draftsReady && (
     newTimeout !== timeout ||
     newLimit !== limit ||
     newDefaultQuery !== defaultQuery ||
@@ -763,7 +765,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     newChatModelSource !== chatModelSource ||
     newLocalLlmProvider !== localLlmProvider ||
     newLocalLlmEndpoint !== localLlmEndpoint ||
-    newModel !== model;
+    newModel !== model
+  );
 
   const browserSettingsContext = useMemo(() => ({
     newSettings: {
@@ -821,6 +824,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       graphInfo: { showMemoryUsage, refreshInterval, setRefreshInterval, maxItemsForSearch, setMaxItemsForSearch },
     },
     hasChanges,
+    draftsReady,
+    setDraftsReady,
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
@@ -912,7 +917,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewModel(model);
     }
 
-  }), [defaultQuery, hasChanges, lastLimit, limit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
+  }), [defaultQuery, hasChanges, draftsReady, lastLimit, limit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
 
   const historyQueryContext = useMemo(() => ({
     historyQuery,
