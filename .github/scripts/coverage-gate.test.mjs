@@ -184,7 +184,7 @@ test('counts a coverage job that did not produce its coverage as incomplete cove
 
 test('judges a coverage job by the steps that make its coverage', () => {
   const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'failure' }];
-  const judge = (steps) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', conclusion: 'failure', steps }]]]));
+  const judge = (steps) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', run_attempt: 1, conclusion: 'failure', steps }]]]));
   const step = (name, conclusion = 'success') => ({ name, conclusion });
   // The APK failed to build (a Gradle download, say): the coverage is complete.
   assert.deepEqual(judge([step('Run tests'), step('Build debug APK', 'failure'), step('Build the mobile coverage report')]), []);
@@ -217,6 +217,8 @@ test('judges a job a partial re-run carried over by the attempt that ran it', ()
   for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
     assert.deepEqual(judge(ran, carried(2, conclusion)), ['Mobile app: android']);
   }
+  // A full re-run that failed before it made the job has other jobs only.
+  assert.deepEqual(judge(ran, { ...job('setup', ['Checkout'], 'failure'), run_attempt: 2 }), ['Mobile app: android']);
   // A job that ran again counts by its latest attempt only.
   const failing = { ...coverageJobs('Mobile app', 'failure')[0], run_attempt: 1 };
   assert.deepEqual(judge(failing, { ...ran, run_attempt: 2 }), []);
