@@ -669,7 +669,7 @@ export const TableViewContext = createContext<TableViewContextType>({
 });
 
 export const ConnectionContext = createContext<ConnectionContextType>({
-  connectionType: "Standalone",
+  connectionType: "Detecting",
   setConnectionType: () => { },
   connectionInfo: {},
   setConnectionInfo: () => { },

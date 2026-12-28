@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseClusterNodes, parseInfoField, parseServerMode } from "./connectionInfo.ts";
+import { parseClusterNodes, parseConnectionType, parseInfoField, parseServerMode } from "./connectionInfo.ts";
 
 describe("parseInfoField", () => {
     it("reads a field's trimmed value from an INFO reply", () => {
@@ -16,6 +16,19 @@ describe("parseInfoField", () => {
     it("returns undefined for a missing field", () => {
         assert.equal(parseInfoField("role:master\r\n", "master_host"), undefined);
     });
+});
+
+describe("parseConnectionType", () => {
+    for (const [name, info, expected] of [
+        ["cluster", "role:master\r\nconnected_slaves:1\r\ncluster_enabled:1\r\n", "Cluster"],
+        ["master with replicas", "role:master\r\nconnected_slaves:12\r\ncluster_enabled:0\r\n", "Sentinel"],
+        ["replica (Redis)", "role:slave\r\nconnected_slaves:0\r\n", "Sentinel"],
+        ["replica (Valkey)", "role:replica\r\n", "Sentinel"],
+        ["master without replicas", "role:master\r\nconnected_slaves:0\r\ncluster_enabled:0\r\n", "Standalone"],
+        ["no replication fields", "redis_version:8.10.2\r\n", "Standalone"],
+    ] as const) {
+        it(name, () => assert.equal(parseConnectionType(info), expected));
+    }
 });
 
 describe("parseServerMode", () => {
