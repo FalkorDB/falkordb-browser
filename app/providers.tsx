@@ -2246,6 +2246,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         setActiveConnectionId(null);
         setActiveConnectionIdGlobal(null);
         sessionSyncedRef.current = false;
+        sessionSyncRef.current = null;
       }
       return;
     }
@@ -2325,8 +2326,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
             // the correct connection's role/host/port. The JWT callback looks
             // up the full connection details from Token DB.
             if (!cancelled) {
-              sessionSyncRef.current = pinAndSync(target).then(() => { sessionSyncedRef.current = true; });
-              await sessionSyncRef.current;
+              // A sync from before a sign-out must not count for the session after it.
+              const sync: Promise<void> = pinAndSync(target).then(() => {
+                if (sessionSyncRef.current === sync) sessionSyncedRef.current = true;
+              });
+              sessionSyncRef.current = sync;
+              await sync;
+              return;
             }
 
           } else {
