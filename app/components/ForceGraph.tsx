@@ -111,6 +111,7 @@ export default function ForceGraph({
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const pendingViewportRestoreRef = useRef(Boolean(viewport));
     const activeDimensionRef = useRef<CanvasDimension>("2d");
+    const threeDSessionRef = useRef<{ graph: Graph; data: GraphData; tabId: string } | undefined>(undefined);
     const pendingForceFitRef = useRef<(() => void) | undefined>(undefined);
     const forceFitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -138,6 +139,11 @@ export default function ForceGraph({
             clearTimeout(forceFitTimerRef.current);
             forceFitTimerRef.current = undefined;
             if (previousDimension === "2d") {
+                threeDSessionRef.current = {
+                    graph: sessionRef.current.graph,
+                    data: sessionRef.current.data,
+                    tabId: sessionRef.current.tabId,
+                };
                 pendingViewportRestoreRef.current = false;
                 setViewport?.(undefined);
             }
@@ -145,8 +151,19 @@ export default function ForceGraph({
         }
         if (previousDimension !== "3d") return;
 
-        pendingViewportRestoreRef.current = false;
-        setViewport?.(undefined);
+        const threeDSession = threeDSessionRef.current;
+        const currentSession = sessionRef.current;
+        const sameSession = threeDSession?.graph === currentSession.graph
+            && threeDSession.data === currentSession.data
+            && threeDSession.tabId === currentSession.tabId;
+        threeDSessionRef.current = undefined;
+        if (sameSession) {
+            pendingViewportRestoreRef.current = false;
+            setViewport?.(undefined);
+        } else if (pendingViewportRestoreRef.current) {
+            return;
+        }
+
         const canvas = canvasRef.current;
         if (!canvas) return;
 

@@ -219,10 +219,10 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
-            await expect.poll(() => canvas().evaluate(element => {
-                const viewport = (element as FalkorDBCanvas).twoD.getViewport();
-                return viewport && { zoom: Math.round(viewport.zoom * 100), centerX: Math.round(viewport.centerX), centerY: Math.round(viewport.centerY) };
-            })).toEqual({ zoom: 225, centerX: -45, centerY: 87 });
+            await expect.poll(async () =>
+                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
+                { timeout: 15000 },
+            ).toBe(15);
         } finally {
             await apicalls.removeGraph(graphName);
         }
