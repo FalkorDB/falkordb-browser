@@ -524,7 +524,7 @@ export class Graph {
 
   public static async create(
     id: string,
-    results: { data: Data },
+    results: { data: Data; headers?: string[] },
     showPropertyKeyPrefix: boolean,
     currentLimit: number,
     graphInfo?: GraphInfo,
@@ -793,16 +793,24 @@ export class Graph {
   }
 
   public async extend(
-    results: { data: Data },
+    results: { data: Data; headers?: string[] },
     collapsed = false,
     isMerge = false
   ): Promise<(Node | Link)[]> {
     const newElements: (Node | Link)[] = [];
-    const { data } = results;
+    const { data, headers } = results;
 
     if (data?.length) {
       if (data[0] instanceof Object) {
-        this.columns = Object.keys(data[0]);
+        const ordered = [...new Set(headers ?? [])];
+        data.forEach((row) => {
+          Object.keys(row).forEach((key) => {
+            if (!ordered.includes(key)) ordered.push(key);
+          });
+        });
+        this.columns = isMerge
+          ? [...new Set([...this.columns, ...ordered])]
+          : ordered;
       }
 
       if (isMerge) {
@@ -1095,6 +1103,7 @@ export class Graph {
         return Object.fromEntries(newRow);
       })
       .filter((row) => row !== undefined);
+    this.columns = this.columns.filter((column) => this.data.some((row) => column in row));
   }
 
   public async removeLabel(label: string, selectedElement: Node, updateData = true) {
