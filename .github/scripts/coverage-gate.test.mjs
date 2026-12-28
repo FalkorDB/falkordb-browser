@@ -331,7 +331,8 @@ test('names only coverage jobs, steps and uploads the workflow files have', () =
   }
   // The matrices the job names count on.
   assertMatrixDimensions(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8'));
-  assert.match(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'), /os: \[ubuntu-latest,/);
+  // Both of the desktop matrices (a pull request's and every other event's) hold build (ubuntu-latest).
+  assert.match(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'), /os: \$\{\{ fromJSON\(github\.event_name == 'pull_request' && '\["ubuntu-latest"\]' \|\| '\["ubuntu-latest", /);
 });
 
 test('checks every coverage upload the workflow files make', () => {
