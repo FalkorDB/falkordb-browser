@@ -166,6 +166,8 @@ test("@admin a tab clicked while the settings load opens without an unsaved chan
         localStorage.setItem("tutorial", "false");
         localStorage.setItem("whatsNewSeen", "v9999.0.0");
         localStorage.removeItem("timeout");
+        // The app gives up on the configuration after a while. Here only the test decides when it arrives.
+        AbortSignal.timeout = () => new AbortController().signal;
         // The buttons show whenever the page believes there are unsaved changes.
         // Click in that very moment, which is too short to hit from outside the page.
         new MutationObserver(() => {
