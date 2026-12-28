@@ -5,7 +5,7 @@
 
 import { Dispatch, SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
-import type { Data, GraphLink, GraphNode, TwoDViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
+import type { CanvasDimension, Data, GraphLink, GraphNode, TwoDViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
 import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import useLongPress from "@/lib/useLongPress";
@@ -110,8 +110,71 @@ export default function ForceGraph({
     // cancels the timer when its inputs change, and on unmount.
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const pendingViewportRestoreRef = useRef(Boolean(viewport));
+    const activeDimensionRef = useRef<CanvasDimension>("2d");
+    const pendingForceFitRef = useRef<(() => void) | undefined>(undefined);
+    const forceFitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-    useEffect(() => () => clearTimeout(viewportRestoreTimerRef.current), []);
+    useEffect(() => () => {
+        clearTimeout(viewportRestoreTimerRef.current);
+        clearTimeout(forceFitTimerRef.current);
+        pendingForceFitRef.current = undefined;
+    }, []);
+
+    const handleCanvasEngineStop = useCallback(() => {
+        const canvas = canvasRef.current;
+        const fit = pendingForceFitRef.current;
+        const engine = canvas?.shadowRoot?.querySelector<HTMLCanvasElement>("canvas");
+        if (!canvas || !fit || activeDimensionRef.current !== "2d"
+            || engine?.getAttribute("data-engine-status") !== "stopped") return;
+        clearTimeout(forceFitTimerRef.current);
+        forceFitTimerRef.current = setTimeout(fit, CANVAS_AUTO_ZOOM_DELAY);
+    }, [canvasRef]);
+
+    const handleCanvasDimensionChange = useCallback((dimension: CanvasDimension) => {
+        const previousDimension = activeDimensionRef.current;
+        activeDimensionRef.current = dimension;
+        if (dimension !== "2d") {
+            pendingForceFitRef.current = undefined;
+            clearTimeout(forceFitTimerRef.current);
+            forceFitTimerRef.current = undefined;
+            if (previousDimension === "2d") {
+                pendingViewportRestoreRef.current = false;
+                setViewport?.(undefined);
+            }
+            return;
+        }
+        if (previousDimension !== "3d") return;
+
+        pendingViewportRestoreRef.current = false;
+        setViewport?.(undefined);
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+
+        const fit = () => {
+            if (pendingForceFitRef.current !== fit) return;
+            pendingForceFitRef.current = undefined;
+            forceFitTimerRef.current = undefined;
+            if (canvasRef.current !== canvas || activeDimensionRef.current !== "2d"
+                || !ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) return;
+            holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
+            canvas.zoomToFit();
+        };
+        const scheduleFit = () => {
+            if (pendingForceFitRef.current !== fit) return;
+            clearTimeout(forceFitTimerRef.current);
+            forceFitTimerRef.current = setTimeout(fit, CANVAS_AUTO_ZOOM_DELAY);
+        };
+
+        pendingForceFitRef.current = fit;
+        holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
+        if (ctxLayout !== "force") {
+            scheduleFit();
+            return;
+        }
+
+        const engine = canvas.shadowRoot?.querySelector<HTMLCanvasElement>("canvas");
+        if (engine?.getAttribute("data-engine-status") === "stopped") scheduleFit();
+    }, [canvasRef, ctxLayout, setViewport]);
     // Data commits schedule a fresh fit, so restore the saved viewport after each one.
     useEffect(() => {
         pendingViewportRestoreRef.current = Boolean(viewport);
@@ -604,7 +667,7 @@ export default function ForceGraph({
         canvasRef.current.setConfig({
             captionsKeys,
             showPropertyKeyPrefix,
-            twoD: { nodeStyle: { captionPosition: "inside", textFillRatio: 0 } },
+            twoD: { nodeStyle: { captionPosition: "inside" } },
             isNodeSelected: checkIsNodeSelected,
             isLinkSelected: checkIsLinkSelected,
             isNodeDimmed: checkIsNodeDimmed,
@@ -615,9 +678,11 @@ export default function ForceGraph({
                 onNodeHover: handleHover,
                 onLinkHover: handleHover,
                 onBackgroundClick: handleUnselected,
+                onEngineStop: handleCanvasEngineStop,
+                onDimensionChange: handleCanvasDimensionChange,
             },
         });
-    }, [handleNodeClick, handleLinkClick, handleHover, handleUnselected, checkIsNodeSelected, checkIsLinkSelected, checkIsNodeDimmed, checkIsLinkDimmed, canvasRef, canvasLoaded, captionsKeys, showPropertyKeyPrefix]);
+    }, [handleNodeClick, handleLinkClick, handleHover, handleUnselected, handleCanvasEngineStop, handleCanvasDimensionChange, checkIsNodeSelected, checkIsLinkSelected, checkIsNodeDimmed, checkIsLinkDimmed, canvasRef, canvasLoaded, captionsKeys, showPropertyKeyPrefix]);
 
     // Initialize canvas dimmed state when component mounts or dimmed prop changes
     useEffect(() => {
@@ -727,24 +792,10 @@ export default function ForceGraph({
             const currentData = canvas.getGraphData();
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
             // prepareData may mount 2D before the explicit dimension switch below.
-            const previousDimension = canvas.getDimension();
             if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
             await canvas.setDimension(ctxDimension);
             if (superseded || getRequestedDimension() !== ctxDimension
-                || canvas.getDimension() !== ctxDimension) return;
-
-            if (previousDimension === "2d" && ctxDimension === "3d" && ctxLayout === "force") {
-                pendingViewportRestoreRef.current = false;
-                setViewport?.(undefined);
-                return;
-            }
-
-            if (previousDimension === "3d" && ctxDimension === "2d" && ctxLayout === "force") {
-                pendingViewportRestoreRef.current = false;
-                setViewport?.(undefined);
-                canvas.zoomToFit();
-                return;
-            }
+                || activeDimensionRef.current !== ctxDimension) return;
 
             if (ctxDimension !== "2d" || !viewport || !pendingViewportRestoreRef.current) return;
 
