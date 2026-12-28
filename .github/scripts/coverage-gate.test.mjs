@@ -199,15 +199,28 @@ test('judges a coverage job by the steps that make its coverage', () => {
   assert.deepEqual(unsuccessful(['Mobile app'], runs, new Map()), ['Mobile app: android']);
 });
 
-test('accepts the jobs a partial re-run carried over, which GitHub lists without steps', () => {
+test('judges a job a partial re-run carried over by the attempt that ran it', () => {
   const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'success' }];
-  const judge = (job) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', ...job }]]]));
-  assert.deepEqual(judge({ conclusion: 'success', steps: [] }), []);
+  const judge = (...jobs) => unsuccessful(['Mobile app'], runs, new Map([[1, jobs]]));
+  const android = coverageJobs('Mobile app')[0];
+  const ran = { ...android, run_attempt: 1 };
+  // GitHub lists a carried-over job without steps, in any order.
+  const carried = (attempt, conclusion = 'success') => ({ ...android, run_attempt: attempt, conclusion, steps: [] });
+  assert.deepEqual(judge(ran, carried(2)), []);
+  assert.deepEqual(judge(carried(3), carried(2), ran), []);
+  // The job succeeded, but a coverage step was skipped.
+  const skipped = { ...ran, steps: ran.steps.map((s, i) => i === 1 ? { ...s, conclusion: 'skipped' } : s) };
+  assert.deepEqual(judge(skipped, carried(2)), ['Mobile app: android']);
+  // Nothing shows the steps ran.
+  assert.deepEqual(judge(carried(1)), ['Mobile app: android']);
+  // A later attempt that did not succeed is not carried over.
   for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
-    assert.deepEqual(judge({ conclusion, steps: [] }), ['Mobile app: android']);
+    assert.deepEqual(judge(ran, carried(2, conclusion)), ['Mobile app: android']);
   }
-  // No step list at all is not that case: fail closed.
-  assert.deepEqual(judge({ conclusion: 'success' }), ['Mobile app: android']);
+  // A job that ran again counts by its latest attempt only.
+  const failing = { ...coverageJobs('Mobile app', 'failure')[0], run_attempt: 1 };
+  assert.deepEqual(judge(failing, { ...ran, run_attempt: 2 }), []);
+  assert.deepEqual(judge(ran, { ...failing, run_attempt: 2 }), ['Mobile app: android']);
 });
 
 test("finds a coverage job's upload missing though its flag was uploaded", () => {
@@ -662,6 +675,17 @@ const matrixWorld = (options = {}) => world({
   jobsOf: (r) => r.name === 'Build' ? coverageJobs('Build').filter((j) => j.name === 'build')
     : r.name === 'Playwright Tests' ? MATRIX_JOBS : coverageJobs(r.name),
   ...options,
+});
+
+test('gate: passes after a partial re-run, reading the steps from the earlier attempt', async () => {
+  const jobsOf = (r) => coverageJobs(r.name).flatMap((j) => [{ ...j, run_attempt: 2, steps: [] }, { ...j, run_attempt: 1 }]);
+  const { args, posted } = world({ runs: ALL_DONE, jobsOf });
+  const paths = [];
+  assert.equal(await gate({ ...args, gh: (path) => { paths.push(path); return args.gh(path); } }), true, posted.join());
+  const jobCalls = paths.filter((path) => path.includes('/jobs?'));
+  assert.ok(jobCalls.length > 0);
+  // GitHub returns only the latest attempt unless asked for all.
+  assert.ok(jobCalls.every((path) => path.includes('filter=all')));
 });
 
 test('matrix fixture check rejects missing matrix dimensions', () => {

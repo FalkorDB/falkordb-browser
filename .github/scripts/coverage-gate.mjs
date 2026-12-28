@@ -279,11 +279,11 @@ export function notStarted(expected, runs) {
  * coverage, as `Workflow: job`: a job missing from its workflow's latest run,
  * or one whose tests or report step is missing or did not succeed (their
  * coverage is missing or partial, and Codecov would fill the gap with an
- * earlier commit's). `jobs` maps a run's id to its jobs, as GitHub lists them
- * (each job's latest attempt). A failure anywhere else in a workflow (an
+ * earlier commit's). `jobs` maps a run's id to its jobs, in every attempt of
+ * the run; a job's latest attempt counts. A failure anywhere else in a workflow (an
  * installer, an APK, a security scan) leaves its coverage complete. After
  * "Re-run failed jobs" GitHub lists the jobs it did not run again without their
- * steps, so such a job is judged by its own conclusion.
+ * steps, so a successful one is judged by the attempt that ran it.
  */
 export function unsuccessful(expected, runs, jobs, workflows = COVERAGE_WORKFLOWS) {
   const latest = latestRuns(runs);
@@ -292,11 +292,10 @@ export function unsuccessful(expected, runs, jobs, workflows = COVERAGE_WORKFLOW
     const run = latest.get(name);
     const ran = (run && jobs.get(run.id)) ?? [];
     for (const [jobName, { steps }] of Object.entries(workflows[name].jobs)) {
-      const job = ran.find((j) => j.name === jobName);
-      const produced = job && (job.steps?.length === 0
-        ? job.conclusion === 'success'
-        : steps.every((step) => job.steps?.some((s) => s.name === step && s.conclusion === 'success')));
-      if (!produced) failed.push(`${name}: ${jobName}`);
+      const attempts = ran.filter((j) => j.name === jobName).sort((a, b) => b.run_attempt - a.run_attempt);
+      const carried = attempts[0]?.conclusion === 'success' && attempts[0].steps?.length === 0;
+      const job = carried ? attempts.find((j) => j.steps?.length) : attempts[0];
+      if (!steps.every((step) => job?.steps?.some((s) => s.name === step && s.conclusion === 'success'))) failed.push(`${name}: ${jobName}`);
     }
   }
   return failed;
@@ -707,7 +706,7 @@ export async function gate({
   const jobs = new Map();
   for (const name of expected) {
     const { id } = latest.get(name);
-    jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
+    jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?filter=all&per_page=100&page=${page}`), (page) => page.jobs));
   }
   const playwrightRun = latest.get('Playwright Tests');
   matrix ||= Boolean(playwrightRun && jobs.get(playwrightRun.id).some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name)));
