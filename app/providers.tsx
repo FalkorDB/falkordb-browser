@@ -2199,7 +2199,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // here, and the server answers a request for that one by ending the session.
     const load = async <T,>(url: string): Promise<T> => {
       const response = await securedFetch(url, { method: "GET" }, toast, (value) => {
-        if (request.isCurrent()) setIndicator(value);
+        if (request.accept("indicator")) setIndicator(value);
       });
       if (!response.ok) throw new Error(`${url} answered ${response.status}`);
       return (await response.json()).result;
