@@ -218,6 +218,7 @@ test("property edits in a path leave an element of the other kind with the same 
     const first = node(1);
     const link = edge(1);
     const path = { nodes: [first, node(2)], edges: [link] };
+    const original = structuredClone({ first, link, path });
     const rows = async () => graphWith([{ path, paths: [path], mixed: [first, link] as never }]);
 
     const edgeEdited = await rows();
@@ -238,6 +239,17 @@ test("property edits in a path leave an element of the other kind with the same 
     assert.deepEqual(nodeEdited.Data[0], {
         path: { ...path, nodes: [newNode, path.nodes[1]] }, paths: [{ ...path, nodes: [newNode, path.nodes[1]] }], mixed: [newNode, link],
     });
+    // Nothing was changed in place, which the shared objects above would hide.
+    assert.deepEqual({ first, link, path }, original);
+});
+
+test("property edits treat a map with a nodes key that is not a list as a node", async () => {
+    const map = { ...node(1), nodes: null };
+    const graph = await graphWith([{ map: map as never }]);
+    graph.setProperty("name", "updated", 1, true);
+    assert.deepEqual(graph.Data[0], { map: { ...map, properties: { ...map.properties, name: "updated" } } });
+    graph.removeProperty("name", 1, true);
+    assert.deepEqual(graph.Data[0], { map: { ...map, properties: { age: map.properties.age } } });
 });
 
 test("edge property edits update edge results and preserve node results", async () => {

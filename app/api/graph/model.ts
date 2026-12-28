@@ -322,6 +322,11 @@ export class GraphInfo {
   }
 }
 
+/** A query can also return a map with a `nodes` key, which is a path only when it holds a list. */
+function isPathCell(cell: DataCell): cell is PathCell {
+  return !!cell && typeof cell === "object" && "nodes" in cell && Array.isArray(cell.nodes);
+}
+
 /** Returns true when a DataCell contains the node (`isNode`) or relationship with the given id.
  *  The server numbers nodes and relationships separately, so an id alone can match both.
  *  Handles NodeCell, LinkCell, PathCell, and homogeneous arrays of each.
@@ -329,9 +334,8 @@ export class GraphInfo {
 function cellContainsElement(cell: DataCell, elementId: number, isNode: boolean): boolean {
   if (!cell || typeof cell !== "object") return false;
   if (Array.isArray(cell)) return cell.some((c) => cellContainsElement(c as DataCell, elementId, isNode));
-  if ("nodes" in cell && Array.isArray((cell as PathCell).nodes)) {
-    const path = cell as PathCell;
-    return (isNode ? path.nodes : path.edges ?? []).some((e) => e.id === elementId);
+  if (isPathCell(cell)) {
+    return (isNode ? cell.nodes : cell.edges ?? []).some((e) => e.id === elementId);
   }
   return (isNode ? "labels" : "relationshipType") in cell && (cell as NodeCell | LinkCell).id === elementId;
 }
@@ -344,9 +348,8 @@ function updateCellProperties(cell: DataCell, elementId: number, isNode: boolean
   if (Array.isArray(cell)) return cell.map((c) => updateCellProperties(c, elementId, isNode, update)) as DataCell;
   const updateMatch = <T extends NodeCell | LinkCell>(element: T): T =>
     element.id === elementId ? { ...element, properties: update(element.properties) } : element;
-  if ("nodes" in (cell as object)) {
-    const path = cell as PathCell;
-    return isNode ? { ...path, nodes: path.nodes.map(updateMatch) } : { ...path, edges: path.edges?.map(updateMatch) };
+  if (isPathCell(cell)) {
+    return isNode ? { ...cell, nodes: cell.nodes.map(updateMatch) } : { ...cell, edges: cell.edges?.map(updateMatch) };
   }
   return updateMatch(cell as NodeCell | LinkCell);
 }
