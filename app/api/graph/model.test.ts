@@ -683,3 +683,54 @@ test("empty graph initializes safe defaults and empty accessors", () => {
     assert.deepEqual(graph.getElements(), []);
     assert.equal(graph.GraphInfo.PropertyKeys, undefined);
 });
+
+test("graph columns keep query header order for integer-like column names", async () => {
+    const graph = await Graph.create(
+        "test-graph",
+        {
+            headers: ["greeting", "42", "7"],
+            data: [{ greeting: "hello", 42: 42, 7: "z" }],
+        },
+        false,
+        100,
+    );
+
+    assert.deepEqual(graph.Columns, ["greeting", "42", "7"]);
+});
+
+test("merging graph results appends new columns after the existing header order", async () => {
+    const graph = await Graph.create(
+        "test-graph",
+        {
+            headers: ["greeting", "7"],
+            data: [{ greeting: "hello", 7: "z" }],
+        },
+        false,
+        100,
+    );
+
+    await graph.extend(
+        {
+            headers: ["42", "greeting"],
+            data: [{ greeting: "hi", 42: 42 }],
+        },
+        false,
+        true,
+    );
+
+    assert.deepEqual(graph.Columns, ["greeting", "7", "42"]);
+});
+
+test("removing elements drops the columns that only their rows used", async () => {
+    const graph = await graphWith([{ n: node(1) }]);
+    const added = await graph.extend(
+        { headers: ["e", "m"], data: [{ e: edge(10), m: node(2) }] },
+        true,
+        true,
+    );
+    assert.deepEqual(graph.Columns, ["n", "e", "m"]);
+
+    graph.removeElements(added);
+
+    assert.deepEqual(graph.Columns, ["n"]);
+});
