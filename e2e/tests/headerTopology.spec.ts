@@ -348,7 +348,7 @@ for (const scenario of [
 
         const header = new HeaderComponent(page);
         await expect(header.deploymentStatus).toHaveAttribute("aria-label", new RegExp(`Deployment type: ${scenario.type},`));
-        if (scenario.mobile) await header.connectionDetailsButton.click();
+        if (scenario.mobile) await header.openConnectionDetails();
         await expect(header.deploymentAddress(address, scenario.mobile)).toBeVisible();
         await expect.poll(() => header.deploymentLayout(address, scenario.mobile)).toEqual({
             addressHasWidth: true,
@@ -356,7 +356,7 @@ for (const scenario of [
             addressUsesEllipsis: true,
             copyInsideContainer: true,
         });
-        await header.copyDeploymentButton.click();
+        await header.copyDeploymentInfo();
         await expect.poll(() => page.evaluate(() => localStorage.getItem("header-test-clipboard")))
             .toBe(scenario.type === "Cluster" ? `${address}\nNodes: 0\n` : address);
     });

@@ -24,6 +24,14 @@ export default class HeaderComponent extends BasePage {
         return this.page.getByTestId("headerDetails");
     }
 
+    public async openConnectionDetails(): Promise<void> {
+        await this.connectionDetailsButton.click();
+    }
+
+    public async copyDeploymentInfo(): Promise<void> {
+        await this.copyDeploymentButton.click();
+    }
+
     public deploymentAddress(address: string, mobile = false): Locator {
         return (mobile ? this.deploymentDetails : this.page.getByRole("banner")).getByText(address, { exact: true });
     }
