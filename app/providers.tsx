@@ -2182,6 +2182,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
   const deploymentConnectionRef = useRef<string | null>(null);
   const deploymentRequestRef = useRef(0);
+  // The first request since the connection changed: older answers are for an earlier visit.
+  const deploymentFirstRequestRef = useRef(0);
   // The newest request shown per URL, so that a late older answer cannot replace it.
   const deploymentShownRef = useRef<Record<string, number>>({});
   useEffect(() => {
@@ -2190,6 +2192,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const connectionId = status === "authenticated" ? activeConnectionId ?? sessionData?.activeConnectionId ?? null : null;
     if (connectionId === null || deploymentConnectionRef.current !== connectionId) {
       deploymentConnectionRef.current = connectionId;
+      deploymentFirstRequestRef.current = deploymentRequestRef.current + 1;
       setConnectionType("Detecting");
       setConnectionInfo({});
     }
@@ -2197,7 +2200,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     deploymentRequestRef.current += 1;
     const request = deploymentRequestRef.current;
-    const isCurrent = () => deploymentConnectionRef.current === connectionId;
+    const isCurrent = () => request >= deploymentFirstRequestRef.current;
     const show = (url: string, update: () => void) => {
       if (!isCurrent() || request < (deploymentShownRef.current[url] ?? 0)) return;
       deploymentShownRef.current[url] = request;
