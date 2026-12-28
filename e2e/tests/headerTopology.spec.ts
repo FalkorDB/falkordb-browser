@@ -170,9 +170,11 @@ test("@admin a late older answer does not undo a newer replica role", async ({ p
     await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
 });
 
-test("@admin an answer from before a connection switch does not show after switching back", async ({ page }) => {
-    const header = new HeaderComponent(page);
-    const manager = new ConnectionManagerComponent(page);
+/**
+ * Adds a second connection that exists only in this page.
+ * With `refuseSwitch`, a switch to it waits for that promise and is then refused.
+ */
+async function mockSecondConnection(page: Page, refuseSwitch?: Promise<void>) {
     const session: Session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
     const { connections }: { connections: SessionConnection[] } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
     const first = connections[0];
@@ -187,11 +189,25 @@ test("@admin an answer from before a connection switch does not show after switc
     await page.route("**/api/connections", route => route.fulfill({ json: { connections: [first, second] } }));
     await page.route("**/api/auth/session", async route => {
         if (route.request().method() === "POST") {
-            active = route.request().postDataJSON().data?.activeConnectionId === second.id ? second : first;
+            const next = route.request().postDataJSON().data?.activeConnectionId === second.id ? second : first;
             updates += 1;
+            if (next === second && refuseSwitch) await refuseSwitch;
+            else active = next;
         }
         await route.fulfill({ json: { ...session, activeConnectionId: active.id, user: { ...session.user, host: active.host, port: active.port } } });
     });
+    await page.addInitScript(id => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v9999.0.0");
+        localStorage.setItem("lastActiveConnectionId", id);
+    }, first.id);
+    return { first, second, updates: () => updates };
+}
+
+test("@admin an answer from before a connection switch does not show after switching back", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const manager = new ConnectionManagerComponent(page);
+    const { first, second, updates } = await mockSecondConnection(page);
     await page.route("**/api/info", route => route.fulfill({ json: { result: "role:slave\r\n" } }));
     const late = Promise.withResolvers<void>();
     const lateAnswers: Promise<void>[] = [];
@@ -204,13 +220,8 @@ test("@admin an answer from before a connection switch does not show after switc
         lateAnswers.push(answer);
         return answer;
     });
-    await page.addInitScript(id => {
-        localStorage.setItem("tutorial", "false");
-        localStorage.setItem("whatsNewSeen", "v9999.0.0");
-        localStorage.setItem("lastActiveConnectionId", id);
-    }, first.id);
     await page.goto(urls.graphUrl);
-    await expect.poll(() => updates).toBe(1);
+    await expect.poll(updates).toBe(1);
     await expect(header.deploymentButton(`${first.host}:${first.port}`)).toBeVisible();
     await expect.poll(() => lateAnswers.length).toBeGreaterThan(0);
 
@@ -227,6 +238,55 @@ test("@admin an answer from before a connection switch does not show after switc
     await page.waitForLoadState("networkidle");
     await expect(header.deploymentDetails).toBeVisible();
     await expect(header.deploymentDetails).not.toContainText("Role:");
+});
+
+test("@admin a refused connection switch does not leave the other connection's role", async ({ page }) => {
+    const header = new HeaderComponent(page);
+    const manager = new ConnectionManagerComponent(page);
+    const refusal = Promise.withResolvers<void>();
+    const { first, second, updates } = await mockSecondConnection(page, refusal.promise);
+    await page.route("**/api/info", route => route.fulfill({ json: { result: "role:slave\r\n" } }));
+    let switching = false;
+    let askedAgain = 0;
+    await page.route("**/api/connection-info", route => {
+        if (route.request().headers()["x-connection-id"] === second.id) return route.fulfill({ json: {
+            result: { sentinelRole: "replica", sentinelMasterHost: "master.example", sentinelMasterPort: 6380 },
+        } });
+        // Fails from the switch on, so that a new answer cannot hide a wrong one.
+        if (switching) {
+            askedAgain += 1;
+            return route.fulfill({ status: 400, json: { message: "INFO failed" } });
+        }
+        return route.fulfill({ json: { result: { sentinelRole: "master", sentinelReplicas: 1 } } });
+    });
+    await page.goto(urls.graphUrl);
+    await expect.poll(updates).toBe(1);
+    await header.deploymentButton(`${first.host}:${first.port}`).click();
+    await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
+    await page.waitForLoadState("networkidle");
+    await page.keyboard.press("Escape");
+
+    switching = true;
+    await manager.selectConnectionById(second.id);
+    await expect.poll(updates).toBe(2);
+    // Another tab announcing its session makes this page read its own, during the switch.
+    const reread = page.waitForResponse(response =>
+        new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "GET");
+    await page.evaluate(() => {
+        const channel = new BroadcastChannel("next-auth");
+        channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+        channel.close();
+    });
+    await reread;
+    await page.waitForLoadState("networkidle");
+
+    expect(askedAgain).toBe(0);
+    refusal.resolve();
+    await expect.poll(() => askedAgain).toBeGreaterThan(0);
+    await manager.closeDropdown();
+    await header.deploymentButton(`${first.host}:${first.port}`).click();
+    await page.waitForLoadState("networkidle");
+    await expect(header.deploymentDetails).toContainText("Role: Master (1 replicas)");
 });
 
 test("@admin a refresh without cluster nodes keeps the ones shown", async ({ page }) => {

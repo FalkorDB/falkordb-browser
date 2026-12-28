@@ -8,6 +8,7 @@ import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, 
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
+import { createConnectionAnswers } from "@/lib/connectionAnswers";
 import { classifyConnectionPin } from "@/lib/active-connection";
 import { parseConnectionType } from "@/lib/connectionInfo";
 import { usePathname } from "next/navigation";
@@ -2181,37 +2182,24 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // Asked again on every session refresh, because a failover changes the replica role.
   // The previous answers stay until newer ones arrive, unless the connection changed.
   // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
-  const deploymentConnectionRef = useRef<string | null>(null);
-  const deploymentRequestRef = useRef(0);
-  // The first request since the connection changed: older answers are for an earlier visit.
-  const deploymentFirstRequestRef = useRef(0);
-  // The newest request shown per URL, so that a late older answer cannot replace it.
-  const deploymentShownRef = useRef<Record<string, number>>({});
+  const [deploymentAnswers] = useState(createConnectionAnswers);
   useEffect(() => {
     if (status === "loading") return;
 
     const connectionId = status === "authenticated" ? activeConnectionId ?? sessionData?.activeConnectionId ?? null : null;
-    if (connectionId === null || deploymentConnectionRef.current !== connectionId) {
-      deploymentConnectionRef.current = connectionId;
-      deploymentFirstRequestRef.current = deploymentRequestRef.current + 1;
+    if (deploymentAnswers.connect(connectionId)) {
       setConnectionType("Detecting");
       setConnectionInfo({});
     }
     if (status !== "authenticated") return;
 
-    deploymentRequestRef.current += 1;
-    const request = deploymentRequestRef.current;
-    const isCurrent = () => request >= deploymentFirstRequestRef.current;
-    const show = (url: string, update: () => void) => {
-      if (!isCurrent() || request < (deploymentShownRef.current[url] ?? 0)) return;
-      deploymentShownRef.current[url] = request;
-      update();
-    };
+    const request = deploymentAnswers.start(getActiveConnectionIdGlobal());
+    if (!request) return;
     // Not pinned to `connectionId`: the session can still name a removed connection
     // here, and the server answers a request for that one by ending the session.
     const load = async <T,>(url: string): Promise<T> => {
       const response = await securedFetch(url, { method: "GET" }, toast, (value) => {
-        if (isCurrent()) setIndicator(value);
+        if (request.isCurrent()) setIndicator(value);
       });
       if (!response.ok) throw new Error(`${url} answered ${response.status}`);
       return (await response.json()).result;
@@ -2219,19 +2207,19 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     load<string>("/api/info").then((info) => {
       const type = parseConnectionType(info);
-      show("/api/info", () => setConnectionType(type));
+      if (request.accept("type")) setConnectionType(type);
     }).catch((err) => {
-      if (isCurrent()) setConnectionType((previous) => previous === "Detecting" ? "Unknown" : previous);
+      if (request.isCurrent()) setConnectionType((previous) => previous === "Detecting" ? "Unknown" : previous);
       console.error("Failed to fetch connection type:", err);
     });
     load<ConnectionInfo>("/api/connection-info").then((info) => {
+      if (!request.accept("info")) return;
       // The server leaves the nodes out when it could not list them.
-      show("/api/connection-info", () => setConnectionInfo((previous) =>
-        ({ ...info, clusterNodes: info.clusterNodes ?? previous.clusterNodes })));
+      setConnectionInfo((previous) => ({ ...info, clusterNodes: info.clusterNodes ?? previous.clusterNodes }));
     }).catch((err) => {
       console.error("Failed to fetch connection info:", err);
     });
-  }, [status, sessionData, toast, activeConnectionId]);
+  }, [status, sessionData, toast, activeConnectionId, deploymentAnswers]);
 
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {
