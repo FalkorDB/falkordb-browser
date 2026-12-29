@@ -12,6 +12,7 @@ import {
 } from "../../../lib/connection-storage.ts";
 import type {
     Data,
+    DataCell,
     InfoLabel,
     InfoRelationship,
     LinkCell,
@@ -211,6 +212,44 @@ test("property edits target the matching kind in single, array, and path results
     assert.deepEqual(graph.Data[0].single, { ...first, properties: { name: "updated" } });
     assert.deepEqual(graph.Data[0].nodes, [{ ...first, properties: { name: "updated" } }, second]);
     assert.deepEqual(graph.Data[0].edge, link);
+});
+
+test("property edits in a path leave an element of the other kind with the same id alone", async () => {
+    const first = node(1);
+    const link = edge(1);
+    const path = { nodes: [first, node(2)], edges: [link] };
+    const original = structuredClone({ first, link, path });
+    const rows = async () => graphWith([{ path, paths: [path], mixed: [first, link] as never }]);
+
+    const edgeEdited = await rows();
+    edgeEdited.setProperty("since", 2024, 1, false);
+    const newLink = { ...link, properties: { since: 2024 } };
+    assert.deepEqual(edgeEdited.Data[0], {
+        path: { ...path, edges: [newLink] }, paths: [{ ...path, edges: [newLink] }], mixed: [first, newLink],
+    });
+    edgeEdited.removeProperty("since", 1, false);
+    const bareLink = { ...link, properties: {} };
+    assert.deepEqual(edgeEdited.Data[0], {
+        path: { ...path, edges: [bareLink] }, paths: [{ ...path, edges: [bareLink] }], mixed: [first, bareLink],
+    });
+
+    const nodeEdited = await rows();
+    nodeEdited.removeProperty("age", 1, true);
+    const newNode = { ...first, properties: { name: first.properties.name } };
+    assert.deepEqual(nodeEdited.Data[0], {
+        path: { ...path, nodes: [newNode, path.nodes[1]] }, paths: [{ ...path, nodes: [newNode, path.nodes[1]] }], mixed: [newNode, link],
+    });
+    // Nothing was changed in place, which the shared objects above would hide.
+    assert.deepEqual({ first, link, path }, original);
+});
+
+test("property edits treat a map with a nodes key that is not a list as a node", async () => {
+    const map = { ...node(1), nodes: null };
+    const graph = await graphWith([{ map: map as never }]);
+    graph.setProperty("name", "updated", 1, true);
+    assert.deepEqual(graph.Data[0], { map: { ...map, properties: { ...map.properties, name: "updated" } } });
+    graph.removeProperty("name", 1, true);
+    assert.deepEqual(graph.Data[0], { map: { ...map, properties: { age: map.properties.age } } });
 });
 
 test("edge property edits update edge results and preserve node results", async () => {
@@ -646,6 +685,31 @@ test("removing an edge referenced only inside a path clears that result cell", a
     assert.equal(graph.RelationshipsMap.has("KNOWS"), false);
 });
 
+test("removing an element keeps the result cells of the other kind that share its id", async () => {
+    const first = node(1);
+    const second = node(2);
+    const link = edge(1);
+    const map = { id: 1 } as unknown as DataCell;
+    const rows = (): Data => [
+        { node: first, nodes: [first, second], edge: link, map },
+        { path: { nodes: [first], edges: [] }, edges: [link] },
+    ];
+
+    const withoutLink = await graphWith(rows());
+    withoutLink.removeElements([withoutLink.LinksMap.get(1)!]);
+    assert.deepEqual(withoutLink.Data, [
+        { node: first, nodes: [first, second], edge: undefined, map },
+        { path: { nodes: [first], edges: [] }, edges: undefined },
+    ]);
+
+    const withoutNode = await graphWith(rows());
+    withoutNode.removeElements([withoutNode.NodesMap.get(1)!]);
+    assert.deepEqual(withoutNode.Data, [
+        { node: undefined, nodes: undefined, edge: link, map },
+        { path: undefined, edges: [link] },
+    ]);
+});
+
 test("empty graph initializes safe defaults and empty accessors", () => {
     const graph = Graph.empty();
 
@@ -656,4 +720,55 @@ test("empty graph initializes safe defaults and empty accessors", () => {
     assert.deepEqual(graph.Data, []);
     assert.deepEqual(graph.getElements(), []);
     assert.equal(graph.GraphInfo.PropertyKeys, undefined);
+});
+
+test("graph columns keep query header order for integer-like column names", async () => {
+    const graph = await Graph.create(
+        "test-graph",
+        {
+            headers: ["greeting", "42", "7"],
+            data: [{ greeting: "hello", 42: 42, 7: "z" }],
+        },
+        false,
+        100,
+    );
+
+    assert.deepEqual(graph.Columns, ["greeting", "42", "7"]);
+});
+
+test("merging graph results appends new columns after the existing header order", async () => {
+    const graph = await Graph.create(
+        "test-graph",
+        {
+            headers: ["greeting", "7"],
+            data: [{ greeting: "hello", 7: "z" }],
+        },
+        false,
+        100,
+    );
+
+    await graph.extend(
+        {
+            headers: ["42", "greeting"],
+            data: [{ greeting: "hi", 42: 42 }],
+        },
+        false,
+        true,
+    );
+
+    assert.deepEqual(graph.Columns, ["greeting", "7", "42"]);
+});
+
+test("removing elements drops the columns that only their rows used", async () => {
+    const graph = await graphWith([{ n: node(1) }]);
+    const added = await graph.extend(
+        { headers: ["e", "m"], data: [{ e: edge(10), m: node(2) }] },
+        true,
+        true,
+    );
+    assert.deepEqual(graph.Columns, ["n", "e", "m"]);
+
+    graph.removeElements(added);
+
+    assert.deepEqual(graph.Columns, ["n"]);
 });

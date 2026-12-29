@@ -181,6 +181,25 @@ test.describe('Table View Tests', () => {
         }
     });
 
+    test('@admin deleting a relationship keeps the node with the same id in the table', async () => {
+        const graphName = getRandomString('table-same-id');
+        await apiCalls.addGraph(graphName);
+        cleanupGraph = graphName;
+        // The first node and the first relationship of a graph both get id 0.
+        await apiCalls.runQuery(graphName, "CREATE (:Person {name: 'Alice'})-[:KNOWS {name: 'knows'}]->(:Person {name: 'Bob'})");
+        const tableView = await browser.createNewPage(TableView, urls.graphUrl);
+        await tableView.selectGraphByName(graphName);
+        await tableView.insertQuery("MATCH (a)-[e]->(b) RETURN a, e, b, id(a) AS nodeId, id(e) AS edgeId");
+        await tableView.clickRunQuery(true);
+        await tableView.deleteElementByName("knows");
+        await tableView.clickTableTab();
+        await expect(tableView.cell(0, 3)).toHaveText("nodeId:0");
+        await expect(tableView.cell(0, 4)).toHaveText("edgeId:0");
+        await expect(tableView.cell(0, 0)).toContainText("a:{}");
+        await expect(tableView.cell(0, 1)).toHaveText("e:null");
+        await expect(tableView.cell(0, 2)).toContainText("b:{}");
+    });
+
     test('@admin column expansion controls are independent and survive switching tabs', async () => {
         const graphName = getRandomString('table-expand');
         await apiCalls.addGraph(graphName);
@@ -240,6 +259,24 @@ test.describe('Table View Tests', () => {
         expect(content).toBe(
             '"missing","quoted","object","enabled"\n"","Alice, ""Bob""","{""nested"":[1,2]}","true"'
         );
+    });
+
+    test('@admin the table and the exported CSV keep the RETURN order of number-like column names', async () => {
+        const graphName = getRandomString('table-order');
+        await apiCalls.addGraph(graphName);
+        cleanupGraph = graphName;
+        const tableView = await browser.createNewPage(TableView);
+        await tableView.disableSaveFilePicker();
+        await browser.navigateTo(urls.graphUrl);
+        await tableView.selectGraphByName(graphName);
+        await tableView.insertQuery("RETURN 'hello' AS greeting, 42, 'z' AS `7`");
+        await tableView.clickRunQuery(false);
+        await tableView.clickTableTab();
+        await expect(tableView.cell(0, 0)).toHaveText('greeting:"hello"');
+        await expect(tableView.cell(0, 1)).toHaveText('42:42');
+        await expect(tableView.cell(0, 2)).toHaveText('7:"z"');
+        const { content } = await tableView.exportTableAsDownload();
+        expect(content).toBe('"greeting","42","7"\n"hello","42","z"');
     });
 
     test('@admin a new query replaces old table columns and rows', async () => {

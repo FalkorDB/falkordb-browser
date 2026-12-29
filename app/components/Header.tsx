@@ -208,8 +208,8 @@ export default function Header({ mobileLeading = null }: Props) {
                             "h-2 w-2 rounded-full",
                         )} />
                         {connectionType === "Standalone" && "Single"}
-                        {connectionType === "Sentinel" && "Sentinel"}
-                        {connectionType === "Cluster" && "Cluster"}
+                        {connectionType === "Detecting" && "Detecting…"}
+                        {!["Standalone", "Detecting"].includes(connectionType) && connectionType}
                     </div>
                 </TooltipTrigger>
                 <TooltipContent>
@@ -233,7 +233,7 @@ export default function Header({ mobileLeading = null }: Props) {
 
     const deploymentInfo = mounted && session?.user ? (
         <div className="flex gap-1 items-center">
-            {connectionType !== "Standalone" ? (
+            {connectionType === "Sentinel" || connectionType === "Cluster" ? (
                 <Popover>
                     <PopoverTrigger asChild>
                         <Button
