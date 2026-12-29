@@ -4,6 +4,7 @@ import {
     buildCompletionItems,
     buildUdfItems,
     getHistorySuggestions,
+    isGraphMetadata,
     type BuildItemsArgs,
     type HistorySuggestionScope,
     type SuggestionItem,
@@ -21,6 +22,16 @@ const base = (over: Partial<BuildItemsArgs> = {}): BuildItemsArgs => ({
     staticSuggestions: [],
     includeGraphMetadata: true,
     ...over,
+});
+
+describe("isGraphMetadata", () => {
+    it("matches only the selected graph's schema items", () => {
+        const details = ["(label)", "(relationship type)", "(property key)", "(function)", "(variable)", undefined];
+        assert.deepEqual(
+            details.map(detail => isGraphMetadata({ label: "x", insertText: "x", kind: kinds.Class, detail })),
+            [true, true, true, false, false, false],
+        );
+    });
 });
 
 describe("getHistorySuggestions", () => {
