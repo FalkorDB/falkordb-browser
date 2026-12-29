@@ -79,3 +79,24 @@ test("falls back to defaults when the saved size is malformed", () => {
         assert.deepEqual(renderSize().size, { width: 480, height: 400 });
     });
 });
+
+test("uses the default for a missing saved dimension", () => {
+    withBrowserStorage('{"width":600}', () => {
+        assert.deepEqual(renderSize().size, { width: 600, height: 400 });
+    });
+});
+
+test("uses defaults when storage cannot be read", () => {
+    withBrowserStorage(null, (storage) => {
+        storage.getItem = () => { throw new Error("storage unavailable"); };
+        assert.deepEqual(renderSize().size, { width: 480, height: 400 });
+    });
+});
+
+test("resizing does not propagate storage write failures", () => {
+    withBrowserStorage(null, (storage) => {
+        storage.setItem = () => { throw new Error("storage quota exceeded"); };
+        const { onResize } = renderSize();
+        assert.doesNotThrow(() => onResize(600, 500));
+    });
+});
