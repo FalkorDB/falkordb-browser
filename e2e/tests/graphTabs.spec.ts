@@ -494,6 +494,67 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
+    test("an offloaded graph probe sent before Replay is discarded after it", async () => {
+        test.setTimeout(60_000);
+        await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+        let releaseProbe!: () => void;
+        const probeGate = new Promise<void>(resolve => { releaseProbe = resolve; });
+        let releaseTutorialLists!: () => void;
+        const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
+        let holdProbes = false;
+        let heldProbes = 0;
+        let releasedProbes = 0;
+        let replayStarted = false;
+        let heldTutorialLists = 0;
+        await page.route("**/api/DBVersion", route => route.fulfill({
+            json: { result: ["graph", 999999], enterprise: true },
+        }));
+        await page.route("**/api/graph/stubs", async route => {
+            if (!holdProbes || replayStarted) return route.fulfill({ json: { stubs: [] } });
+            heldProbes += 1;
+            await probeGate;
+            await route.fulfill({ json: { stubs: ["stale-offload-before-replay"] } });
+            releasedProbes += 1;
+        });
+        await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
+            if (replayStarted && route.request().method() === "GET") {
+                heldTutorialLists += 1;
+                await tutorialListGate;
+            }
+            await route.continue();
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            const offloadedCount = page.getByTestId("graphsOffLoadCountValue");
+            await expect(offloadedCount).toHaveText("0", { timeout: 15000 });
+            await page.waitForLoadState("networkidle");
+
+            // Opening the selector refreshes the list, which sends a new probe.
+            holdProbes = true;
+            await page.getByTestId("selectGraph").click();
+            await expect.poll(() => heldProbes, { timeout: 15000 }).toBeGreaterThan(0);
+            await page.keyboard.press("Escape");
+            await page.getByTestId("settings").click();
+            await page.getByTestId("settingsTabBrowser").click();
+            replayStarted = true;
+            await page.getByTestId("replayTutorial").click();
+            // Holding the tutorial's own list keeps any newer probe from replacing the stale one.
+            await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
+
+            releaseProbe();
+            await expect.poll(() => releasedProbes, { timeout: 15000 }).toBe(heldProbes);
+            await page.evaluate(() => new Promise<void>(resolve => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }));
+            await expect(offloadedCount).toHaveText("0");
+        } finally {
+            releaseProbe();
+            releaseTutorialLists();
+        }
+    });
+
     test("Signing out during bootstrap does not fetch another graph list", async () => {
         test.setTimeout(60_000);
         await browser.createNewPage(GraphPage);
