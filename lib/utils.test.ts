@@ -233,6 +233,11 @@ it("preserves predefined login messages through the toast error sanitizer", () =
   }
 });
 
+it("preserves the missing staged upload warning", () => {
+  const message = "The staged upload was already processed or expired. Check the graph before uploading again.";
+  assert.equal(toUserFriendlyMessage(message, 404).description, message);
+});
+
 describe("prepareArg (#2209)", () => {
   it("keeps leading and trailing whitespace so 'trail ' is not sent as 'trail'", () => {
     assert.equal(prepareArg("trail "), "trail%20");

@@ -38,7 +38,7 @@ interface Props {
 
 /** Mobile overflow rows pair the existing label:value block with an icon. */
 const detailRow = (icon: ReactNode, content: ReactNode) => (
-    <div className="flex items-center gap-2">
+    <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 text-muted-foreground">{icon}</span>
         {content}
     </div>
@@ -232,11 +232,12 @@ export default function Header({ mobileLeading = null }: Props) {
     );
 
     const deploymentInfo = mounted && session?.user ? (
-        <div className="flex gap-1 items-center">
+        <div className="flex min-w-0 gap-1 items-center">
             {connectionType === "Sentinel" || connectionType === "Cluster" ? (
                 <Popover>
                     <PopoverTrigger asChild>
                         <Button
+                            className="min-w-0"
                             label={`${session.user.host}:${session.user.port}`}
                         />
                     </PopoverTrigger>

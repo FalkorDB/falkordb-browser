@@ -56,7 +56,7 @@ for (const scenario of cases) {
         const header = new HeaderComponent(page);
         await page.route("**/api/info", route => route.fulfill({ json: { result: scenario.info } }));
         await page.route("**/api/connection-info", route => route.fulfill({ json: { result: scenario.topology } }));
-        await page.goto(urls.graphUrl);
+        await page.goto(urls.settingsUrl);
         await expect(header.deploymentStatus).toHaveAttribute("aria-label", new RegExp(`Deployment type: ${scenario.type},`));
         await header.deploymentButton(address).click();
         for (const detail of scenario.details) {
@@ -317,3 +317,47 @@ test("@admin deployment type is unknown when the server cannot tell", async ({ p
     await page.goto(urls.graphUrl);
     await expect(header.deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Unknown,/);
 });
+
+for (const scenario of [
+    { type: "Standalone", info: "role:master\r\n", topology: {}, mobile: false },
+    { type: "Cluster", info: "cluster_enabled:1\r\n", topology: { clusterNodes: [] }, mobile: false },
+    { type: "Standalone", info: "role:master\r\n", topology: {}, mobile: true },
+    { type: "Cluster", info: "cluster_enabled:1\r\n", topology: { clusterNodes: [] }, mobile: true },
+]) {
+    test(`@admin long ${scenario.type} deployment address truncates without hiding copy (${scenario.mobile ? "mobile" : "desktop"})`, async ({ page }) => {
+        await page.setViewportSize({ width: scenario.mobile ? 390 : 1280, height: 800 });
+        const response = await page.request.get(`${urls.localHost}/api/auth/session`);
+        expect(response.ok()).toBe(true);
+        const session: Session = await response.json();
+        if (!session.user) throw new Error("Session is missing the active user");
+        const host = `${"long-deployment-name-".repeat(10)}example.com`;
+        const address = `${host}:${session.user.port}`;
+
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "false");
+            localStorage.setItem("whatsNewSeen", "v9999.0.0");
+            Object.defineProperty(navigator, "clipboard", {
+                value: { writeText: async (text: string) => localStorage.setItem("header-test-clipboard", text) },
+            });
+        });
+        await page.route("**/api/auth/session", route =>
+            route.fulfill({ json: { ...session, user: { ...session.user, host } } }));
+        await page.route("**/api/info", route => route.fulfill({ json: { result: scenario.info } }));
+        await page.route("**/api/connection-info", route => route.fulfill({ json: { result: scenario.topology } }));
+        await page.goto(urls.settingsUrl);
+
+        const header = new HeaderComponent(page);
+        await expect(header.deploymentStatus).toHaveAttribute("aria-label", new RegExp(`Deployment type: ${scenario.type},`));
+        if (scenario.mobile) await header.openConnectionDetails();
+        await expect(header.deploymentAddress(address, scenario.mobile)).toBeVisible();
+        await expect.poll(() => header.deploymentLayout(address, scenario.mobile)).toEqual({
+            addressHasWidth: true,
+            addressTruncated: true,
+            addressUsesEllipsis: true,
+            copyInsideContainer: true,
+        });
+        await header.copyDeploymentInfo();
+        await expect.poll(() => page.evaluate(() => localStorage.getItem("header-test-clipboard")))
+            .toBe(scenario.type === "Cluster" ? `${address}\nNodes: 0\n` : address);
+    });
+}

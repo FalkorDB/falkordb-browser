@@ -169,6 +169,14 @@ change token records with another client (`redis-cli`, an SDK). Point
 request), the browser logs a warning if users may connect to the token store: when
 `FALKORDB_ALLOWED_HOSTS` is unset, or lists the token store's host and port.
 
+## Tutorial graph expiry
+
+Tutorial expiry renewal requires a database that supports `PEXPIRE XX`
+(Redis 7 or newer). On older servers, renewal fails rather than risking an
+expiry on a persistent graph; an active tutorial's sample graphs can therefore
+expire after their initial 30-minute lifetime. The pinned 4.x and 6.x images are
+covered by the server smoke-test matrix.
+
 ## Start already connected (preconfigured connection)
 
 For GitOps-style deployments the connection can be baked into the environment,
