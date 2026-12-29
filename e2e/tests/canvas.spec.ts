@@ -988,7 +988,7 @@ test.describe('Canvas Tests', () => {
                     return data?.nodes?.length === count;
                 }, expectedNodes);
             }
-            await expect(graph.toast.filter({ hasText: "Expansion completeness unknown" })).toBeHidden();
+            await expect(graph.toast.filter({ hasText: /Expansion (?:limited|may be incomplete)/ })).toHaveCount(0);
         }
     });
 
@@ -1089,7 +1089,7 @@ test.describe('Canvas Tests', () => {
                 await expect(warning).toContainText("additional neighbors may be hidden");
                 await warning.locator("[toast-close]").click();
             } else {
-                await expect(graph.toast.filter({ hasText: "Expansion completeness unknown" })).toBeHidden();
+                await expect(graph.toast.filter({ hasText: /Expansion (?:limited|may be incomplete)/ })).toHaveCount(0);
             }
             await page.unroute(matchesExpansion);
         }
@@ -1112,7 +1112,7 @@ test.describe('Canvas Tests', () => {
         const [emptyHub] = await graph.readNodesScreenPositions();
         await graph.elementDoubleClick(emptyHub.screenX, emptyHub.screenY);
         await expect(graph.toast.filter({ hasText: "No neighbors found" })).toBeVisible();
-        await expect(graph.toast.filter({ hasText: "Expansion completeness unknown" })).toBeHidden();
+        await expect(graph.toast.filter({ hasText: /Expansion (?:limited|may be incomplete)/ })).toHaveCount(0);
         await page.unroute(matchesExpansion);
 
         await page.evaluate(() => localStorage.setItem("expansionLimit", "0"));

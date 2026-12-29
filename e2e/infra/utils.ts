@@ -95,9 +95,12 @@ export const initializeLocalStorage = (host = "localhost", port = 6379, username
  * Waits until the app has moved a seeded plain `secretKey` into the encrypted,
  * connection-scoped `<host>:<port>:<user>:chatApiKeys` entry. The migration takes
  * server round-trips after load, and until it lands the AI features report
- * "No API Key Provided".
+ * "No API Key Provided". Storage alone does not prove the key is usable: once the
+ * connection settles, the app drops the key from memory and decrypts it again, so
+ * wait for those startup requests to finish first.
  */
 export async function waitForChatKeyMigration(page: Page, timeout = 15000): Promise<void> {
+  await page.waitForLoadState("networkidle", { timeout });
   await page.waitForFunction(() => {
     if (localStorage.getItem("secretKey") !== null) return false;
     for (let i = 0; i < localStorage.length; i += 1) {

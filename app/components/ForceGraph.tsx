@@ -14,7 +14,7 @@ import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
 import { holdCanvasCamera, isCanvasCameraSettled } from "@/lib/canvasCamera";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
-import { getNodeExpansionWarning, limitNodeExpansionResult } from "@/lib/graphExpansion";
+import { getNodeExpansionWarning } from "@/lib/graphExpansion";
 import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
 import use3DWarning from "./use3DWarning";
 import { Graph } from "../api/graph/model";
@@ -256,11 +256,8 @@ export default function ForceGraph({
             const json = await result.json();
             if (!isCurrentOwner()) return false;
 
-            const { result: expansionResult, truncated } = limitNodeExpansionResult(json.result, expansionLimit);
-            const completeness: NodeExpansionCompleteness = truncated
-                ? "truncated"
-                : json.completeness ?? "unknown";
-            const elements = await graph.extend(expansionResult, true, true);
+            const completeness: NodeExpansionCompleteness = json.completeness ?? "unknown";
+            const elements = await graph.extend(json.result, true, true);
             if (!isCurrentOwner()) return true;
 
             if (elements.length === 0) {

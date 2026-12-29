@@ -1221,6 +1221,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // on `supportsOffload`.
   const refreshOffloadedGraphs = useCallback(async (pinnedConnectionId?: string | null) => {
     if (!supportsOffload) return;
+    const tutorialActivationId = tutorialActivationRef.current.id;
 
     // `activeConnectionId` changes before the JWT catches up, so the request is
     // pinned to it by header the same way /api/DBVersion and /api/ldap are —
@@ -1245,6 +1246,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const seq = (stubsSeqRef.current += 1);
     const isCurrent = () => getActiveConnectionIdGlobal() === connectionId
       && getConnectionEpoch() === epoch
+      && tutorialActivationRef.current.id === tutorialActivationId
       && stubsSeqRef.current === seq;
 
     try {
@@ -2796,21 +2798,20 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     if (options?.clear) setGraphNames(undefined);
     // Recovery readiness is a dependency, so the fetch effect retries once it settles.
     if (!tutorialRecoveryReady) return;
-    if (!tutorialDecided) return;
     if (indicator === "offline" || tutorialOpen) return;
 
     const oseq = (optionsSeqRef.current += 1);
     const ctx = contextGenRef.current;
     const cid = getActiveConnectionIdGlobal();
     const epoch = getConnectionEpoch();
-    const tutorialActivation = tutorialActivationRef.current.id;
+    const tutorialActivation = tutorialActivationRef.current;
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => getConnectionEpoch() === epoch
+    const isCurrent = () => tutorialActivationRef.current === tutorialActivation
+      && getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
       && optionsSeqRef.current === oseq
-      && tutorialActivationRef.current.id === tutorialActivation
       && !tutorialActivationRef.current.open;
     const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;
     const gInd = (i: "online" | "offline") => { if (isCurrent()) setIndicator(i); };
@@ -2845,7 +2846,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     setGraphNamesLoaded(true);
     // Auto-select is graph-scoped: only apply if the graph context is unchanged.
     if (res?.autoSelect && contextGenRef.current === ctx && isCurrent()) handleSetGraphName(res.autoSelect);
-  }, [toast, setIndicator, indicator, tutorialOpen, tutorialDecided, tutorialRecoveryReady, handleSetGraphName, refreshOffloadedGraphs]);
+  }, [toast, setIndicator, indicator, tutorialOpen, tutorialRecoveryReady, handleSetGraphName, refreshOffloadedGraphs]);
 
   // A stored tab may name a graph that has since been dropped. Rather than
   // querying it (which would make FalkorDB re-create it), clear the selection

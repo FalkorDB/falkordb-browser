@@ -1,6 +1,6 @@
 # Independent node expansion limit
 
-Status — Implemented in PR #2426; awaiting review.
+Status — Implemented in PR #2426; awaiting merge and not yet shipped.
 
 Goal — Let users independently bound the rows fetched when they expand a node, protecting
 large-graph views without changing ordinary Cypher query limits.
