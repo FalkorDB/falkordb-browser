@@ -4,7 +4,7 @@ import { SignJWT } from "jose";
 import crypto from "crypto";
 import { newClient, closeCachedConnection, generateTimeUUID, PAT_BINDING_VERSION } from "../../[...nextauth]/options";
 import { storeEncryptedCredential, getAuthSecret } from "../../tokenUtils";
-import { login, validateBody } from "../../../validate-body";
+import { login, validateBody, MAX_TOKEN_TTL_SECONDS } from "../../../validate-body";
 import { quoteForLog } from "../../../../../lib/logText.ts";
 
 // Typed shape for the validated login request body
@@ -144,9 +144,9 @@ export async function POST(request: NextRequest) {
         );
       }
     }
-    if (ttlSeconds !== undefined && (ttlSeconds > 31622400 || ttlSeconds < 1)) {
+    if (ttlSeconds !== undefined && (ttlSeconds > MAX_TOKEN_TTL_SECONDS || ttlSeconds < 1)) {
       return NextResponse.json(
-        { message: "Invalid TTL value (must be between 1 and 31622400 seconds)" },
+        { message: `Invalid TTL value (must be between 1 and ${MAX_TOKEN_TTL_SECONDS} seconds)` },
         { status: 400 }
       );
     }

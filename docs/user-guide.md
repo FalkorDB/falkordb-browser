@@ -206,7 +206,8 @@ unsaved changes intact.
 ## Personal access tokens
 
 Custom expiration dates use the selected local calendar day, ending at
-23:59:59.999 in the browser's timezone, including daylight-saving transitions.
+23:59:59.999 in the browser's timezone, including daylight-saving transitions,
+and must be within 366 days. Tokens can also be created without an expiration.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
 
