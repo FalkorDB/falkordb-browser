@@ -3,6 +3,7 @@ import fs from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { getCorsHeaders, corsPreflight } from "../../utils";
 import { getStoredUpload, MAX_FILE_SIZE } from "../file-validation";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 function hasErrorCode(error: unknown, code: string) {
   return error instanceof Error && "code" in error && error.code === code;
@@ -23,7 +24,7 @@ export async function GET(
     }
 
     const { filename } = await params;
-    const upload = getStoredUpload(filename, session.user.id);
+    const upload = getStoredUpload(filename, uploadUserId(session.user));
 
     if (!upload?.filePath) {
       return NextResponse.json({ message: "File not found." }, { status: 404, headers: corsHeaders });
@@ -67,6 +68,45 @@ export async function GET(
     console.error(err);
     return NextResponse.json(
       { message: "Failed to download uploaded file." },
+      { status: 500, headers: getCorsHeaders(request) }
+    );
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ filename: string }> }
+) {
+  try {
+    const corsHeaders = getCorsHeaders(request);
+    const session = await getClient(request);
+
+    if (session instanceof NextResponse) {
+      return session;
+    }
+
+    const { filename } = await params;
+    const upload = getStoredUpload(filename, uploadUserId(session.user));
+
+    if (!upload?.filePath) {
+      return NextResponse.json({ message: "File not found." }, { status: 404, headers: corsHeaders });
+    }
+
+    try {
+      await fs.promises.unlink(upload.filePath);
+    } catch (error) {
+      if (hasErrorCode(error, "ENOENT")) {
+        return NextResponse.json({ message: "File not found." }, { status: 404, headers: corsHeaders });
+      }
+
+      throw error;
+    }
+
+    return new NextResponse(null, { status: 204, headers: corsHeaders });
+  } catch (error) {
+    console.error(error);
+    return NextResponse.json(
+      { message: "Failed to delete uploaded file." },
       { status: 500, headers: getCorsHeaders(request) }
     );
   }

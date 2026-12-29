@@ -59,7 +59,8 @@ changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage
 That is the floor; your own bar is **95%** for the lines you change.
 The gate supports legacy and FalkorDB 4.x/6.x matrix jobs, requires each coverage
 upload (including Docker), and reads the current target branch's trigger requirements
-when run. A pull request tests the 6.x line only unless it changes server-sensitive code
+when run. After a partial re-run, a job that did not run again counts by its earlier
+attempt. A pull request tests the 6.x line only unless it changes server-sensitive code
 (`.github/scripts/falkordb-lines.mjs`, whose path list the gate applies from the default
 branch); such a pull request is measured on its own 6.x uploads. Pushes test both lines.
 It tolerates unrelated base advances but fails closed if workflow definitions change
@@ -93,10 +94,11 @@ Rules for every change:
    serialization. Coerce Cypher counts with `Number()` before exact comparisons.
 7. Run the relevant tests and lint locally and report the results; do not claim a fix is
    verified without running them.
-8. **Zero dangling tests.** Never leave a test failing, flaky, hanging or commented out, and never
+8. **Zero dangling tests, zero flaky tests.** Never leave a test failing, flaky, hanging or commented out, and never
    add an unconditional skip (`skip`, `describe.skip`, `fixme`) or a focused test (`only`).
-   Environment-gated skips with a stated reason (e.g. no API key) are fine, as is the CI retry
-   setting, but a test that passes only on retry is flaky. Find the root cause and fix it,
+   Environment-gated skips with a stated reason (e.g. no API key) are fine. CI retries a failed
+   test only to show that it is flaky: a test that passes only on retry fails the run
+   (`failOnFlakyTests` in `playwright.config.ts`; never turn it off). Find the root cause and fix it,
    whether the bug is in the test or the code, even if it looks unrelated to your change or
    fails only in CI. Never "fix" it by deleting it, loosening its assertions, adding sleeps or
    raising retries/timeouts. A flaky test counts as failing: reproduce it (run it repeatedly,
@@ -140,6 +142,7 @@ Rules for every change:
 - Browser requests carry `X-Connection-Id` so `getClient` pins the intended connection;
   `getClient` validates the connection against an active token record and fails closed (401 `SESSION_INVALID`),
   including when no connection ID is sent and the Token DB has no usable record or cannot be read.
+  A database that cannot be reached or checked is not an invalid session: it answers 503 without `X-Session-Invalid`.
 - **Changing an endpoint's shape updates `app/api/swagger/swagger-spec.ts`** (served at `/docs`); the **API docs** CI check enforces it (see the docs table below).
 - Keep `falkordb` (server-only, BigInt) and `@falkordb/text-to-cypher` (native binaries) in
   `serverExternalPackages` in `next.config.js`; never import them from client code.

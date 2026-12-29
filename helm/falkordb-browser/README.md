@@ -67,6 +67,7 @@ the argument list `ps` shows every user on the box:
 ```bash
 (umask 077 && openssl rand -base64 32 | tr -d '\n' > nextauth-secret)
 
+# With namespaceOverride set, add --namespace with that namespace.
 kubectl create secret generic falkordb-browser-auth \
   --from-file=NEXTAUTH_SECRET=nextauth-secret
 rm nextauth-secret
@@ -92,8 +93,9 @@ exclusive with `env.nextauthSecret` and must not name the chart's own Secret.
 - Changing that Secret does **not** restart the pod: `NEXTAUTH_SECRET` is
   injected as an environment variable when the container starts, and the
   `checksum/secret` annotation only hashes the chart's own Secret. Roll it
-  yourself with `kubectl rollout restart deployment/<release>-falkordb-browser`
-  (which signs every session out once).
+  yourself with `kubectl rollout restart deployment/<release>-falkordb-browser --namespace <namespace>`
+  (which signs every session out once). `<namespace>` is `namespaceOverride`, or the
+  release namespace when it is empty.
 
 The same `lookup` caveat applies to a generated `ENCRYPTION_KEY`, so for a fully
 stable `helm template` render also set `encryption.key` or
@@ -144,6 +146,11 @@ The following table lists the configurable parameters of the FalkorDB Browser ch
 | `env.allowedOrigins` | `ALLOWED_ORIGINS`: comma-separated extra browser origins (e.g. a separate frontend) allowed to call the API with the session cookie. The `env.nextauthUrl` origin (unless `auto`) is always allowed; while this is empty, the request's own origin is allowed too. Empty is not emitted. | `""` |
 | `env.trustProxyHeaders` | `TRUST_PROXY_HEADERS`: set `"true"` only when the ingress/proxy overwrites `X-Forwarded-Host` and `X-Forwarded-Proto`; used to derive the request origin when `env.nextauthUrl` is `auto`. Empty is not emitted. | `""` |
 | `env.allowedHosts` | `FALKORDB_ALLOWED_HOSTS`: comma-separated allowlist of database destinations (`host` or `host:port`) the server may connect to. The unauthenticated credentials/token route takes the host from the request, so on an exposed deployment set this to the databases users should reach; every other destination is refused and looks unreachable. A malformed value (bad port, no hosts) refuses every connection and is logged. Empty is not emitted (unrestricted). Include `connection.host` when `connection.enabled`. | `""` |
+| `env.csvMaxUserMb` | `CSV_MAX_USER_MB`: local storage: MB that all waiting CSV files of one user may use. Empty is not emitted (default 1024). | `""` |
+| `env.csvMaxTotalMb` | `CSV_MAX_TOTAL_MB`: local storage: MB that all waiting CSV files of all users may use. Empty is not emitted (default 10240). | `""` |
+| `env.uploadMaxUserMb` | `UPLOAD_MAX_USER_MB`: MB that all waiting Cypher files of one user may use. Empty is not emitted (default 100). | `""` |
+| `env.uploadMaxTotalMb` | `UPLOAD_MAX_TOTAL_MB`: MB that all waiting Cypher files of all users may use. Empty is not emitted (default 1024). | `""` |
+| `env.uploadTempTtlSeconds` | `UPLOAD_TEMP_TTL_SECONDS`: seconds until a Cypher file that is not imported is deleted. Empty is not emitted (default 3600). | `""` |
 | `persistence.enabled` | Enable persistence for API tokens | `false` |
 | `persistence.size` | Size of persistent volume | `1Gi` |
 | `persistence.accessMode` | Access mode for persistent volume | `ReadWriteOnce` |
@@ -234,6 +241,7 @@ To reference an existing Secret in the chart's namespace instead:
 ```bash
 (umask 077 && openssl rand -hex 32 | tr -d '\n' > encryption-key)
 
+# With namespaceOverride set, add --namespace with that namespace.
 kubectl create secret generic falkordb-browser-encryption \
   --from-file=ENCRYPTION_KEY=encryption-key
 rm encryption-key
@@ -274,6 +282,7 @@ the shell history and out of the argument list `ps` shows every user on the box:
 read -rs -p 'FalkorDB URL: ' FALKORDB_URL
 (umask 077 && printf '%s' "$FALKORDB_URL" > falkordb-url) && unset FALKORDB_URL
 
+# With namespaceOverride set, add --namespace with that namespace.
 kubectl create secret generic falkordb-browser-connection \
   --from-file=url=falkordb-url
 rm falkordb-url
@@ -290,7 +299,7 @@ Notes:
 - `connection.url` carries a host, a port and credentials and nothing else. A database selector other than `/0`, or any query string, is rejected at startup rather than dropped — the browser only ever talks to database 0.
 - `connection.existingSecret.name` has to name a Secret this chart does not manage. Pointing it at `<release>-falkordb-browser` makes the chart skip the key it would have written while still referencing it, leaving the pod stuck on a key that exists nowhere; the render fails instead.
 - Set `connection.autoConnect: false` to prefill the login form without signing in automatically. The password is then never handed out by the server, so leave `connection.password` unset and omit the password from `connection.url` — otherwise the form is prefilled but the credential still only lives on the server.
-- Changing a Secret referenced through `connection.existingSecret` (or `encryption.existingSecret` / `nextauth.existingSecret`) does **not** restart the pod: those values are resolved when the container starts and the deployment's checksum annotations only cover chart-managed objects. Roll it yourself with `kubectl rollout restart deployment/<release>-falkordb-browser`.
+- Changing a Secret referenced through `connection.existingSecret` (or `encryption.existingSecret` / `nextauth.existingSecret`) does **not** restart the pod: those values are resolved when the container starts and the deployment's checksum annotations only cover chart-managed objects. Roll it yourself with `kubectl rollout restart deployment/<release>-falkordb-browser --namespace <namespace>`.
 - **Security:** with `autoConnect` enabled, anyone who can reach the browser reaches the database with these credentials. Enable it only where the browser itself is access-controlled, and prefer a read-only FalkorDB user.
 
 ### Installation with resource limits
@@ -437,9 +446,9 @@ After deployment, verify sticky sessions are working:
 
 > **Warning:** setting or changing `namespaceOverride` on an installed release
 > moves its resources. Helm deletes the old ones, including the chart-managed
-> PVC (and, depending on the storage class, its data), and the new namespace gets
-> newly generated encryption and session secrets. Back up the data and carry the
-> secrets over first.
+> PVC (and, depending on the storage class, its data), and any chart-generated
+> encryption and session secrets are generated anew. Back up the data and carry
+> those secrets over first, and create any `existingSecret` in the new namespace.
 
 ```bash
 helm upgrade falkordb-browser ./falkordb-browser

@@ -94,7 +94,7 @@ jobs:
         run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/smoke/codecov.json
@@ -125,12 +125,13 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+      # ~/.npm is left out: setup-node's `cache: npm` already caches it. The path list must
+      # match the restore steps below, as it is part of the cache's identity.
       - name: Cache node modules
         id: cache-npm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -222,7 +223,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -296,7 +296,7 @@ jobs:
           # 3 parallel workers exceed the default 200 req/min per API path.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           status=0
@@ -355,7 +355,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -438,7 +438,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -471,7 +470,7 @@ jobs:
           export PAT_FALKORDB_USERNAME=default
           export PAT_FALKORDB_GRAPH_NAME=token_management
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --project="[Stateless] - Chromium" --workers=1 --reporter=dot,list,html
@@ -488,7 +487,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -560,7 +559,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -700,7 +698,7 @@ jobs:
           E2E_AUTH_SERVER_LOG: nextjs.log
         run: |
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET SKIP_SERVER_IDENTITY_CHECK=true ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --workers=1 --reporter=dot,list,html --project="[TLS - Chromium]" --project="[TLS - Firefox]"
@@ -730,7 +728,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -802,7 +800,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -853,7 +850,7 @@ jobs:
           # default 200 req/min on /api/auth/session; a 429 there signs the page out.
           export RATE_LIMIT_MAX_REQUESTS=0
           export E2E_COVERAGE_DIR="$PWD/coverage/raw/e2e"
-          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start > nextjs.log 2>&1 &
+          NODE_V8_COVERAGE="$E2E_COVERAGE_DIR" NEXTAUTH_SECRET=SECRET ENCRYPTION_KEY="$ENCRYPTION_KEY" node node_modules/next/dist/bin/next start --keepAliveTimeout 60000 > nextjs.log 2>&1 &
           echo $! > "$RUNNER_TEMP/e2e-server.pid"
           timeout 60s bash -c 'while !</dev/tcp/localhost/3000; do sleep 1; done'
           npx playwright test --grep "@cluster" --workers=4 --reporter=dot,list,html
@@ -878,7 +875,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -950,7 +947,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -970,7 +966,8 @@ jobs:
           tags: falkordb-browser:smoke
           no-cache-filters: base,runner
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Pull requests only read the layer cache: no other branch can use what they write.
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
       - name: Start FalkorDB core container
         run: |
           docker run -d --name falkordb-core -p 6379:6379 \
@@ -1045,7 +1042,7 @@ jobs:
               coverage/raw/e2e-docker-browser coverage/raw/e2e-docker-server
       - name: Upload docker coverage to Codecov
         if: ${{ !cancelled() && steps.docker-coverage.outcome == 'success' && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json

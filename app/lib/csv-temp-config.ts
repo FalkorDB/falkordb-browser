@@ -1,3 +1,6 @@
+import { positiveEnv } from "./storageQuota.ts";
+
+const MB = 1024 * 1024;
 const DEFAULT_CSV_TEMP_TTL_SECONDS = 1800;
 const DEFAULT_CSV_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 
@@ -19,6 +22,15 @@ export function getCsvMaxUploadBytes(): number {
     return Number.isFinite(raw) && raw > 0
         ? Math.floor(raw * 1024 * 1024)
         : DEFAULT_CSV_MAX_UPLOAD_BYTES;
+}
+
+/**
+ * How much local CSV storage may hold. Never less than one file of the maximum size, so
+ * raising CSV_MAX_FILE_SIZE_MB is enough to upload larger files.
+ */
+export function getCsvStorageLimits(): { userBytes: number; totalBytes: number } {
+    const userBytes = Math.max(positiveEnv("CSV_MAX_USER_MB", 1024, MB), getCsvMaxUploadBytes());
+    return { userBytes, totalBytes: Math.max(positiveEnv("CSV_MAX_TOTAL_MB", 10 * 1024, MB), userBytes) };
 }
 
 export function getCsvTempCleanupSecrets(): string[] {

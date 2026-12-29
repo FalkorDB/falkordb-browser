@@ -6,6 +6,7 @@ import { hashOwner, isValidCsvKey, normalizeCsvKey } from "@/app/lib/csv-key";
 import { assertFalkorFetchableCsvUrl, CsvUrlConfigError, isCsvFetchError } from "@/app/lib/csv-load-url";
 import { CSV_UPLOAD_ENABLED, containsLoadCsv } from "@/lib/graphUpload";
 import { validateCsvHeadFromUrl } from "@/app/api/csv-temp/csv-url-head";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 /**
  * Interval for keep-alive heartbeat bytes streamed while a (potentially long,
@@ -97,7 +98,7 @@ export async function POST(
             );
         }
 
-        owner = hashOwner(session.user.id);
+        owner = hashOwner(uploadUserId(session.user));
         const safeKey = normalizeCsvKey(key);
         const provider = getCsvStorageProvider();
 

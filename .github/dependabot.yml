@@ -18,13 +18,12 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # TypeScript 7.0 (native Go compiler) ships no JS Compiler API, which
-      # Next.js relies on for `next build` type-checking, so the bump breaks
-      # the build. Scoped to 7.0.x only: TypeScript 7.1 is expected to restore
-      # the programmatic API, so allow Dependabot to propose 7.1+ when it lands.
-      # See https://github.com/vercel/next.js/pull/95639
+      # TypeScript 7 (native Go compiler) no longer has the JS compiler API: its main
+      # export is only the version. Next.js can type-check with it, but typescript-eslint
+      # (supports TypeScript below 6.1), the unit tests and coverage-report.mjs need
+      # that API. Stay on 6.x until typescript-eslint supports 7.
       - dependency-name: "typescript"
-        versions: ["7.0.x"]
+        versions: ["7.x"]
 
       # eslint-plugin-react (pulled in transitively by eslint-config-next) has no
       # ESLint 10 compatible release yet: its latest (7.37.x) peer-caps at

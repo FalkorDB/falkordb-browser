@@ -61,6 +61,7 @@ const {
   securedFetch,
   setActiveConnectionIdGlobal,
   supersedeGraphLists,
+  normalizeCaptionKeys,
   toUserFriendlyMessage,
 } = await import("./utils.ts");
 
@@ -132,6 +133,11 @@ it("preserves predefined login messages through the toast error sanitizer", () =
     const message = new LoginError(code).message;
     assert.equal(toUserFriendlyMessage(message, 400).description, message);
   }
+});
+
+it("preserves the missing staged upload warning", () => {
+  const message = "The staged upload was already processed or expired. Check the graph before uploading again.";
+  assert.equal(toUserFriendlyMessage(message, 404).description, message);
 });
 
 describe("prepareArg (#2209)", () => {
@@ -948,6 +954,34 @@ describe("API URL normalization", () => {
     } finally {
       globalThis.EventSource = OriginalEventSource;
       setActiveConnectionIdGlobal(null);
+    }
+  });
+
+  it("stays quiet about a deleted graph only when the caller expects one", async () => {
+    const OriginalEventSource = globalThis.EventSource;
+    let listeners: Record<string, (event: MessageEvent) => void> = {};
+    globalThis.EventSource = class {
+      constructor() { listeners = {}; }
+
+      addEventListener(name: string, listener: (event: MessageEvent) => void) { listeners[name] = listener; }
+
+      close() {}
+    } as unknown as typeof EventSource;
+
+    try {
+      for (const [message, missingGraphExpected, expectedToasts] of [
+        ["ERR Invalid graph operation on empty key", true, 0],
+        ["ERR Invalid graph operation on empty key", false, 1],
+        ["Query timed out", true, 1],
+      ] as const) {
+        const toasts: unknown[] = [];
+        const result = getSSEGraphResult("api/graph/demo/count/nodes", t => { toasts.push(t); }, noopIndicator, { missingGraphExpected });
+        listeners.error({ data: JSON.stringify({ message, status: 400 }) } as MessageEvent);
+        await assert.rejects(result);
+        assert.equal(toasts.length, expectedToasts, `${message} (expected: ${missingGraphExpected})`);
+      }
+    } finally {
+      globalThis.EventSource = OriginalEventSource;
     }
   });
 
@@ -2769,3 +2803,19 @@ function installMockEventSource(): {
     },
   };
 }
+
+describe("normalizeCaptionKeys", () => {
+  it("keeps stored tuples and converts the old string format", () => {
+    assert.deepEqual(normalizeCaptionKeys([["name", true], "title"]), [["name", true], ["title", false]]);
+  });
+
+  it("drops malformed entries", () => {
+    assert.deepEqual(normalizeCaptionKeys([null, 3, [], [null, true], {}, ["name", "yes"]]), [["name", false]]);
+  });
+
+  it("falls back to the defaults when nothing usable is stored", () => {
+    for (const raw of [null, {}, "name"]) {
+      assert.deepEqual(normalizeCaptionKeys(raw), [["name", false], ["title", false]]);
+    }
+  });
+});

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Readable } from "stream";
+import { PassThrough, Readable } from "stream";
 import { verifyCsvCapability } from "./csv-key.ts";
+import { StorageQuotaError } from "./storageQuota.ts";
 
 process.env.CSV_TEMP_SIGNING_SECRET = "unit-test-signing-secret";
 process.env.CSV_LOCAL_LOAD_URI_MODE = "file";
@@ -198,6 +199,76 @@ test("cleanupExpired keeps temp files newer than the cutoff", async () => {
     await storage.store(OWNER_B, key, streamOf("fresh\n"));
     assert.equal(await storage.cleanupExpired(Date.now() - 3600_000), 0);
     assert.ok(fs.existsSync(path.join(getCsvTempBaseDir(), OWNER_B, `${key}.csv`)));
+});
+
+test("uploads that start together share one cleanup", async (t) => {
+    const storage = new LocalCsvStorage();
+    const { mkdir } = fs.promises;
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let stores = 0;
+    t.mock.method(fs.promises, "mkdir", async (...args: Parameters<typeof mkdir>) => {
+        const made = await mkdir(...args);
+        stores += 1;
+        if (stores === 2) ready.resolve();
+        return made;
+    });
+    const cleanupExpired = storage.cleanupExpired.bind(storage);
+    const cleanup = t.mock.method(storage, "cleanupExpired", async (cutoff: number) => {
+        await release.promise;
+        return cleanupExpired(cutoff);
+    });
+    const keys = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
+    const together = Promise.all(keys.map((key) => storage.store(OWNER_B, key, Readable.from(["a\n1\n"]))));
+    await ready.promise;
+    await new Promise((resolve) => { setImmediate(resolve); });
+    release.resolve();
+    await together;
+    assert.equal(cleanup.mock.callCount(), 1);
+    await storage.store(OWNER_B, keys[0], Readable.from(["a\n1\n"]));
+    assert.equal(cleanup.mock.callCount(), 2);
+    await Promise.all(keys.map((key) => storage.delete(OWNER_B, key)));
+});
+
+test("store refuses an upload over the user's quota, after deleting expired files", async (t) => {
+    const previous = process.env.CSV_MAX_FILE_SIZE_MB;
+    process.env.CSV_MAX_FILE_SIZE_MB = "1";
+    process.env.CSV_MAX_USER_MB = "1";
+    t.after(() => {
+        delete process.env.CSV_MAX_USER_MB;
+        if (previous === undefined) delete process.env.CSV_MAX_FILE_SIZE_MB;
+        else process.env.CSV_MAX_FILE_SIZE_MB = previous;
+    });
+    const limited = new LocalCsvStorage();
+    const owner = "c".repeat(32);
+    const key = KEY_1;
+    const dir = path.join(getCsvTempBaseDir(), owner);
+    const abandoned = path.join(dir, "22222222-2222-4222-8222-222222222222.csv.part");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(abandoned, Buffer.alloc(1024 * 1024));
+
+    await assert.rejects(limited.store(owner, key, streamOf("a,b")), StorageQuotaError);
+    assert.deepEqual(fs.readdirSync(dir), [path.basename(abandoned)]);
+
+    fs.utimesSync(abandoned, 0, 0);
+    await limited.store(owner, key, streamOf("a,b"));
+    assert.deepEqual(fs.readdirSync(dir), [`${key}.csv`]);
+});
+
+test("cleanupExpired keeps the partial file of an upload that is still running", async () => {
+    const owner = "d".repeat(32);
+    const partial = path.join(getCsvTempBaseDir(), owner, `${KEY_1}.csv.part`);
+    const body = new PassThrough();
+    body.write("a,b");
+    const storage = new LocalCsvStorage();
+    const stored = storage.store(owner, KEY_1, body);
+    while (!fs.existsSync(partial)) await new Promise((resolve) => { setImmediate(resolve); });
+
+    await storage.cleanupExpired(Date.now() + 60_000);
+    assert.ok(fs.existsSync(partial));
+    body.end();
+    await stored;
+    assert.equal(fs.readFileSync(partial.replace(".part", ""), "utf8"), "a,b");
 });
 
 test("cleanupExpired treats an uninitialized storage directory as empty", async () => {
