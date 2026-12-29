@@ -144,6 +144,11 @@ export default function Users() {
                                 aclSaveStatus: response.aclSaveStatus,
                             }, wasConnectionCleared);
                             window.dispatchEvent(new Event(PASSWORD_CHANGE_RECOVERY_EVENT));
+                            toast({
+                                title: "Password changed",
+                                description: `Your password for ${loginUsername}@${host}:${port} was changed.${persistenceWarning ? ` ${persistenceWarning}` : ""}`,
+                                variant: persistenceWarning ? "warning" : "default",
+                            });
                             return true;
                         }
                         toast({

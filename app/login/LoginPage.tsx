@@ -90,7 +90,9 @@ export default function LoginPage() {
     const recover = () => {
       if (status === "loading") return;
       const recovery = consumePasswordChangeRecovery();
-      if (!recovery || !shouldApplyPasswordChangeRecovery({
+      if (!recovery) return;
+      if (status === "unauthenticated") setPasswordChangeNotice(recovery.aclSaveStatus);
+      if (!shouldApplyPasswordChangeRecovery({
         status,
         explicitTarget: signedOut || hasConnectionParams,
         interacted: loginInteracted.current,
@@ -98,7 +100,6 @@ export default function LoginPage() {
       })) return;
       recoveredPasswordChange.current = true;
       setPasswordChangeRecovery(recovery);
-      setPasswordChangeNotice(recovery.aclSaveStatus);
     };
 
     window.addEventListener(PASSWORD_CHANGE_RECOVERY_EVENT, recover);
@@ -200,6 +201,7 @@ export default function LoginPage() {
 
   const retryAutoConnect = () => {
     autoConnectAttempt.current = null;
+    recoveredPasswordChange.current = false;
     setAutoConnectError("");
     setAutoConnectRetries((n) => n + 1);
   };
@@ -248,6 +250,16 @@ export default function LoginPage() {
           {mounted && currentTheme && <Image className="h-20 short:h-14 w-auto shrink-0" priority src={`/icons/Browser-${currentTheme}.svg`} alt="FalkorDB Browser Logo" width={0} height={0} />}
           {/* Only the form scrolls, so the logo and the docs link stay put on a short viewport. */}
           <div className="w-full min-h-0 overflow-y-auto flex flex-col gap-2 px-1">
+            {passwordChangeNotice && (
+              <p className="text-sm text-center text-green-600" data-testid="passwordChangedMessage">
+                Your password was changed. Sign in again with your new password.
+              </p>
+            )}
+            {passwordChangeNotice && passwordChangeNotice !== "saved" && (
+              <p className="text-sm text-center text-amber-600" data-testid="aclSaveWarning">
+                Your password was changed, but {getPasswordChangePersistenceWarning(passwordChangeNotice)}
+              </p>
+            )}
             {connecting ? (
               <div className="flex flex-col gap-4 items-center py-10" data-testid="loginAutoConnecting">
                 <Spinning />
@@ -272,16 +284,6 @@ export default function LoginPage() {
                 {lookupError && (
                   <p className="text-sm text-center text-red-500" data-testid="loginPreconfiguredError">
                     {lookupError}
-                  </p>
-                )}
-                {passwordChangeNotice && (
-                  <p className="text-sm text-center text-green-600" data-testid="passwordChangedMessage">
-                    Your password was changed. Sign in again with your new password.
-                  </p>
-                )}
-                {passwordChangeNotice && passwordChangeNotice !== "saved" && (
-                  <p className="text-sm text-center text-amber-600" data-testid="aclSaveWarning">
-                      Your password was changed, but {getPasswordChangePersistenceWarning(passwordChangeNotice)}
                   </p>
                 )}
                 <div onFocusCapture={() => { loginInteracted.current = true; }} onPointerDownCapture={() => { loginInteracted.current = true; }}>
