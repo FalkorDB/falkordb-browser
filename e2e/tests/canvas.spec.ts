@@ -1381,6 +1381,7 @@ test.describe('Canvas Tests', () => {
         const graphName = getRandomString('canvas');
         try {
             const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            const page = await browser.getPage();
             await browser.setPageToFullScreen();
             await graph.addGraph(graphName);
             await graph.insertQuery("UNWIND range(1, 30) AS i CREATE (n:Person {name: 'Production-us-east-' + i, id: i}) RETURN n");
@@ -1398,6 +1399,16 @@ test.describe('Canvas Tests', () => {
                 const canvas = document.querySelector("falkordb-canvas") as FalkorDBCanvas | null;
                 return canvas?.getGraphData().nodes.find(node => node.data.name === "Production-us-east-15")?.displayName;
             })).toEqual(["Production-us-east-15", ""]);
+            const readViewport = () => graph.evaluate(() => {
+                const viewport = (document.querySelector("falkordb-canvas") as FalkorDBCanvas | null)?.twoD.getViewport();
+                return viewport && {
+                    zoom: Math.round(viewport.zoom * 100),
+                    centerX: Math.round(viewport.centerX),
+                    centerY: Math.round(viewport.centerY),
+                };
+            });
+            const viewportBeforeSwitch = await readViewport();
+            expect(viewportBeforeSwitch).toBeTruthy();
 
             await graph.clickDimensionControl("3d");
             expect(await graph.isDimensionSelected("3d")).toBe(true);
@@ -1406,10 +1417,8 @@ test.describe('Canvas Tests', () => {
             await graph.clickDimensionControl("2d");
             expect(await graph.isDimensionSelected("2d")).toBe(true);
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
-            await expect.poll(async () =>
-                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
-                { timeout: 15000 },
-            ).toBe(30);
+            await page.waitForTimeout(200);
+            await expect.poll(readViewport).toEqual(viewportBeforeSwitch);
         } finally {
             await apicalls.removeGraph(graphName);
         }
@@ -1431,6 +1440,8 @@ test.describe('Canvas Tests', () => {
 
             await graph.clickDimensionControl("3d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.selectLayout("Tree");
+            await graph.selectLayout("Force");
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
             await expect.poll(async () =>
@@ -1459,6 +1470,35 @@ test.describe('Canvas Tests', () => {
             await graph.clickDimensionControl("3d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
             await graph.selectLayout("Tree");
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(async () =>
+                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
+                { timeout: 15000 },
+            ).toBe(30);
+        } finally {
+            await apicalls.removeGraph(graphName);
+        }
+    });
+
+    test("@admin The 2D fit follows a tree direction changed while in 3D", async () => {
+        test.setTimeout(120000);
+        const graphName = getRandomString("canvas-direction-refit");
+        try {
+            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.addGraph(graphName);
+            await graph.insertQuery("UNWIND range(1, 30) AS i CREATE (n:Person {name: 'Person ' + i, id: i}) RETURN n");
+            await graph.clickRunQuery();
+            await graph.insertQuery("MATCH (a:Person), (b:Person) WHERE b.id = a.id + 1 CREATE (a)-[:LINK]->(b) RETURN a, b");
+            await graph.clickRunQuery();
+            await expect.poll(() => graph.getNodesCount()).toBe("30");
+            await graph.selectLayout("Tree");
+            await graph.searchElementInCanvas("Person 15");
+
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.selectTreeDirection("bu");
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
             await expect.poll(async () =>
@@ -1503,12 +1543,21 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
             await graph.selectLayout("Tree");
             await canvas().evaluate(element => {
+                const c = element as FalkorDBCanvas;
                 const originalSetTimeout = window.setTimeout.bind(window);
                 const originalClearTimeout = window.clearTimeout.bind(window);
                 const deferredFits = new Map<number, () => void>();
                 element.setAttribute("data-deferred-fit-count", "0");
+                element.setAttribute("data-zoom-to-fit-count", "0");
+                const originalZoomToFit = c.zoomToFit.bind(c);
+                let zoomToFitCount = 0;
+                c.zoomToFit = () => {
+                    zoomToFitCount += 1;
+                    element.setAttribute("data-zoom-to-fit-count", String(zoomToFitCount));
+                    originalZoomToFit();
+                };
                 window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-                    if (timeout === 150 && typeof handler === "function" && handler.name.endsWith(".fit")) {
+                    if (timeout === 150 && typeof handler === "function") {
                         const timer = originalSetTimeout(() => {}, 60_000);
                         deferredFits.set(timer, () => Reflect.apply(handler, window, args));
                         element.setAttribute("data-deferred-fit-count", String(deferredFits.size));
@@ -1554,10 +1603,13 @@ test.describe('Canvas Tests', () => {
                 };
             });
             await expect.poll(readViewport).toEqual({ zoom: 225, centerX: 123, centerY: -87 });
+            const zoomToFitCountBeforeFlush = await canvas().getAttribute("data-zoom-to-fit-count");
             await canvas().evaluate(element =>
                 (element as FalkorDBCanvas & { flushDeferredFits?: () => void }).flushDeferredFits?.());
             await expect.poll(async () => Number(await canvas().getAttribute("data-deferred-fit-flushed")))
                 .toBeGreaterThan(0);
+            await expect.poll(() => canvas().getAttribute("data-zoom-to-fit-count"))
+                .toBe(zoomToFitCountBeforeFlush);
             await expect.poll(readViewport).toEqual({ zoom: 225, centerX: 123, centerY: -87 });
         } finally {
             await apicalls.removeGraph(graphName);

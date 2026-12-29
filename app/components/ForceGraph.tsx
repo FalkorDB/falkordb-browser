@@ -118,7 +118,7 @@ export default function ForceGraph({
 
     useLayoutEffect(() => {
         layoutRevisionRef.current += 1;
-    }, [ctxLayout]);
+    }, [ctxLayout, ctxDirection]);
 
     useEffect(() => () => {
         clearTimeout(viewportRestoreTimerRef.current);

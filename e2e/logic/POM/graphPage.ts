@@ -1449,6 +1449,14 @@ export default class GraphPage extends BasePage {
     await expect(layoutControl).toHaveText(layout);
   }
 
+  async selectTreeDirection(direction: "td" | "bu" | "lr" | "rl"): Promise<void> {
+    const layoutControl = this.page.getByTestId("layoutControl");
+    await layoutControl.click();
+    await this.page.getByTestId("layoutTreeSub").click();
+    await this.page.getByTestId(`layoutTreeDirection-${direction}`).click();
+    await expect(layoutControl).toHaveText("Tree");
+  }
+
   async isDimensionSelected(dimension: "2d" | "3d"): Promise<boolean> {
     await waitForElementToBeVisible(this.dimensionControl(dimension));
     return (await this.dimensionControl(dimension).getAttribute("aria-checked")) === "true";
