@@ -642,7 +642,8 @@ test.describe('Query history Tests', () => {
                 await expect(suggestion("activeOnly")).toBeVisible();
                 await expect(suggestion("sourceOnly")).toHaveCount(0);
                 await graph.typeInHistoryPanelEditor("RETURN historyns.");
-                await expect(suggestion("Dotted")).toBeVisible();
+                // A dotted label is not a namespace, so there is nothing to complete.
+                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
             } finally {
                 try {
                     await browser.closeBrowser();
