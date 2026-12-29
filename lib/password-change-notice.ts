@@ -10,26 +10,40 @@ export type PasswordChangeRecovery = {
 };
 
 let passwordChangeLogoutTarget: string | undefined;
-let passwordChangeRecovery: { details: PasswordChangeRecovery; stillApplicable: () => boolean } | undefined;
+let passwordChangeRecovery: {
+    details: PasswordChangeRecovery;
+    sessionId: string | undefined;
+    stillApplicable: () => boolean;
+} | undefined;
 
-export function queuePasswordChangeRecovery(details: PasswordChangeRecovery, stillApplicable: () => boolean): void {
-    passwordChangeRecovery = { details, stillApplicable };
+export function queuePasswordChangeRecovery(
+    details: PasswordChangeRecovery,
+    sessionId: string | undefined,
+    stillApplicable: () => boolean,
+): void {
+    passwordChangeRecovery = { details, sessionId, stillApplicable };
 }
 
-export function consumePasswordChangeRecovery(): PasswordChangeRecovery | undefined {
+/** Hands the result over once the tab is signed out; a different sign-in discards it. */
+export function consumePasswordChangeRecovery(
+    status: "loading" | "authenticated" | "unauthenticated",
+    sessionId: string | undefined,
+): PasswordChangeRecovery | undefined {
     const pending = passwordChangeRecovery;
+    // The client can still report the session that is ending after it was signed out.
+    if (!pending || status === "loading" || (status === "authenticated" && sessionId === pending.sessionId)) {
+        return undefined;
+    }
     passwordChangeRecovery = undefined;
-    return pending?.stillApplicable() ? pending.details : undefined;
+    return status === "unauthenticated" && pending.stillApplicable() ? pending.details : undefined;
 }
 
 export function shouldApplyPasswordChangeRecovery(options: {
-    status: "loading" | "authenticated" | "unauthenticated";
     explicitTarget: boolean;
     interacted: boolean;
     signingIn: boolean;
 }): boolean {
-    return options.status === "unauthenticated"
-        && !options.explicitTarget
+    return !options.explicitTarget
         && !options.interacted
         && !options.signingIn;
 }

@@ -39,7 +39,8 @@ export default function LoginPage() {
   const { currentTheme } = getTheme(theme);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { status } = useSession();
+  const { status, data: session } = useSession();
+  const sessionId = session?.user?.id;
 
   const [mounted, setMounted] = useState(false);
   const [initialHost, setInitialHost] = useState("");
@@ -88,12 +89,10 @@ export default function LoginPage() {
 
   useEffect(() => {
     const recover = () => {
-      if (status === "loading") return;
-      const recovery = consumePasswordChangeRecovery();
+      const recovery = consumePasswordChangeRecovery(status, sessionId);
       if (!recovery) return;
-      if (status === "unauthenticated") setPasswordChangeNotice(recovery.aclSaveStatus);
+      setPasswordChangeNotice(recovery.aclSaveStatus);
       if (!shouldApplyPasswordChangeRecovery({
-        status,
         explicitTarget: signedOut || hasConnectionParams,
         interacted: loginInteracted.current,
         signingIn: Boolean(autoConnectAttempt.current),
@@ -105,7 +104,7 @@ export default function LoginPage() {
     window.addEventListener(PASSWORD_CHANGE_RECOVERY_EVENT, recover);
     recover();
     return () => window.removeEventListener(PASSWORD_CHANGE_RECOVERY_EVENT, recover);
-  }, [status, signedOut, hasConnectionParams]);
+  }, [status, sessionId, signedOut, hasConnectionParams]);
 
   useEffect(() => {
     let active = true;

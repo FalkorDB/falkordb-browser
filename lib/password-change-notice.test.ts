@@ -33,26 +33,36 @@ class MemoryStorage {
     }
 }
 
-test("delivers a confirmed password-change recovery once while its connection is still cleared", () => {
-    const details = {
-        connection: { host: "db.example.test", port: 6380, username: "alice", tls: true },
-        aclSaveStatus: "failed" as const,
-    };
+const recovery = {
+    connection: { host: "db.example.test", port: 6380, username: "alice", tls: true },
+    aclSaveStatus: "failed" as const,
+};
 
-    queuePasswordChangeRecovery(details, () => true);
-    assert.deepEqual(consumePasswordChangeRecovery(), details);
-    assert.equal(consumePasswordChangeRecovery(), undefined);
-    queuePasswordChangeRecovery(details, () => false);
-    assert.equal(consumePasswordChangeRecovery(), undefined);
+test("delivers a confirmed password-change recovery once while its connection is still cleared", () => {
+    queuePasswordChangeRecovery(recovery, "session-a", () => true);
+    assert.deepEqual(consumePasswordChangeRecovery("unauthenticated", undefined), recovery);
+    assert.equal(consumePasswordChangeRecovery("unauthenticated", undefined), undefined);
+    queuePasswordChangeRecovery(recovery, "session-a", () => false);
+    assert.equal(consumePasswordChangeRecovery("unauthenticated", undefined), undefined);
 });
 
-test("does not apply a recovery over a new session, login attempt, explicit target, or edited form", () => {
-    const eligible = { status: "unauthenticated" as const, explicitTarget: false, interacted: false, signingIn: false };
+test("keeps the recovery while the client still reports the ending session", () => {
+    queuePasswordChangeRecovery(recovery, "session-a", () => true);
+    assert.equal(consumePasswordChangeRecovery("loading", undefined), undefined);
+    assert.equal(consumePasswordChangeRecovery("authenticated", "session-a"), undefined);
+    assert.deepEqual(consumePasswordChangeRecovery("unauthenticated", undefined), recovery);
+});
+
+test("discards the recovery once a different session is signed in", () => {
+    queuePasswordChangeRecovery(recovery, "session-a", () => true);
+    assert.equal(consumePasswordChangeRecovery("authenticated", "session-b"), undefined);
+    assert.equal(consumePasswordChangeRecovery("unauthenticated", undefined), undefined);
+});
+
+test("does not apply a recovery over a login attempt, explicit target, or edited form", () => {
+    const eligible = { explicitTarget: false, interacted: false, signingIn: false };
     assert.equal(shouldApplyPasswordChangeRecovery(eligible), true);
-    for (const change of [
-        { status: "authenticated" as const }, { status: "loading" as const },
-        { explicitTarget: true }, { interacted: true }, { signingIn: true },
-    ]) {
+    for (const change of [{ explicitTarget: true }, { interacted: true }, { signingIn: true }]) {
         assert.equal(shouldApplyPasswordChangeRecovery({ ...eligible, ...change }), false);
     }
 });

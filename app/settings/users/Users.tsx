@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useContext, useCallback } from "react";
-import { signOut } from "next-auth/react";
+import { signOut, useSession } from "next-auth/react";
 import { CreateUser, User, type UpdateUserResponse } from "@/app/api/user/model";
 import { deferSessionInvalidationSignOut, prepareArg, securedFetch, Row, ToastFn } from "@/lib/utils";
 import captureActiveConnection, { captureClearedConnection } from "@/lib/connection-ownership";
@@ -34,6 +34,7 @@ export default function Users() {
     const { toast } = useToast();
     const { setIndicator } = useContext(IndicatorContext);
     const { activeConnectionId } = useContext(ConnectionContext);
+    const { data: session } = useSession();
 
     useEffect(() => {
         (async () => {
@@ -120,6 +121,7 @@ export default function Users() {
         // whole session, including the connection the user switched to.
         const isSameConnection = captureActiveConnection();
         const wasConnectionCleared = captureClearedConnection();
+        const sessionId = session?.user?.id;
         const releaseInvalidationDeferral = password ? deferSessionInvalidationSignOut() : undefined;
         let discardDeferredInvalidation = false;
         try {
@@ -142,7 +144,7 @@ export default function Users() {
                             queuePasswordChangeRecovery({
                                 connection: { host, port, username: loginUsername, tls },
                                 aclSaveStatus: response.aclSaveStatus,
-                            }, wasConnectionCleared);
+                            }, sessionId, wasConnectionCleared);
                             window.dispatchEvent(new Event(PASSWORD_CHANGE_RECOVERY_EVENT));
                             toast({
                                 title: "Password changed",
