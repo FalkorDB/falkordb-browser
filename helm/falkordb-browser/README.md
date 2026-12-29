@@ -67,6 +67,7 @@ the argument list `ps` shows every user on the box:
 ```bash
 (umask 077 && openssl rand -base64 32 | tr -d '\n' > nextauth-secret)
 
+# With namespaceOverride set, add --namespace with that namespace.
 kubectl create secret generic falkordb-browser-auth \
   --from-file=NEXTAUTH_SECRET=nextauth-secret
 rm nextauth-secret
@@ -240,6 +241,7 @@ To reference an existing Secret in the chart's namespace instead:
 ```bash
 (umask 077 && openssl rand -hex 32 | tr -d '\n' > encryption-key)
 
+# With namespaceOverride set, add --namespace with that namespace.
 kubectl create secret generic falkordb-browser-encryption \
   --from-file=ENCRYPTION_KEY=encryption-key
 rm encryption-key
@@ -280,6 +282,7 @@ the shell history and out of the argument list `ps` shows every user on the box:
 read -rs -p 'FalkorDB URL: ' FALKORDB_URL
 (umask 077 && printf '%s' "$FALKORDB_URL" > falkordb-url) && unset FALKORDB_URL
 
+# With namespaceOverride set, add --namespace with that namespace.
 kubectl create secret generic falkordb-browser-connection \
   --from-file=url=falkordb-url
 rm falkordb-url
