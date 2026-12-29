@@ -30,11 +30,23 @@ test("@admin corrects a misspelled schema label with Quick Fix", async ({ page }
     expect(seed.ok()).toBe(true);
     expect(await seed.text()).toContain("event: result");
 
+    const isProcedureList = (url: URL) => url.pathname.endsWith(`/api/graph/${graphName}/info`)
+        && url.searchParams.get("type") === "(function)";
+    let releaseProcedures!: () => void;
+    const proceduresGate = new Promise<void>(resolve => { releaseProcedures = resolve; });
+    await page.route(isProcedureList, async route => {
+        await proceduresGate;
+        await route.continue();
+    });
     await page.addInitScript(initializeLocalStorage());
     await page.goto(`${baseUrl}/graph?graph=${encodeURIComponent(graphName)}`);
     const graph = new CypherSchemaQuickFix(page);
     await graph.selectGraphByName(graphName);
     await expect(graph.graphInfoLabel("Person")).toBeVisible();
+    // A procedure list that lands after the labels must not drop them from the editor's schema.
+    const procedures = page.waitForResponse(response => isProcedureList(new URL(response.url())));
+    releaseProcedures();
+    await (await procedures).finished();
     await graph.insertQuery("        MATCH (n:Persn)");
     await graph.editorMaximize.click();
     await expect(graph.warning).toBeVisible();

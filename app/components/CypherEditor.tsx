@@ -599,7 +599,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 detail: '(function)',
             }));
             cachedSuggestionsRef.current = [];
-            if (monacoRef.current) updateTokenizer(monacoRef.current);
+            if (monacoRef.current) updateTokenizerRef.current?.(monacoRef.current);
             setProceduresVersion(v => v + 1);
         };
 
@@ -642,7 +642,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             // on the next autocomplete trigger.
             cachedSuggestionsRef.current = [];
             if (monacoRef.current) {
-                updateTokenizer(monacoRef.current);
+                updateTokenizerRef.current?.(monacoRef.current);
             }
             setProceduresVersion(v => v + 1);
         }).catch(() => {
@@ -1058,6 +1058,11 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             },
         });
     };
+
+    // The procedure fetch outlives the render that started it, and that render's
+    // updateTokenizer would rebuild the schema from labels read before they loaded.
+    const updateTokenizerRef = useRef<typeof updateTokenizer | null>(null);
+    updateTokenizerRef.current = updateTokenizer;
 
     // Invalidate the suggestion cache and rebuild the tokenizer when the graph, its info, or UDFs change.
     useEffect(() => {

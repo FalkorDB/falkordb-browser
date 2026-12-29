@@ -2799,7 +2799,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       return null;
     });
 
-    if (!isCurrent()) return;
+    if (statusRef.current !== "authenticated") return;
 
     // GRAPH.LIST omits offloaded graphs and the selector merges the stubs back
     // in, so settle the stubs first: publishing the list on its own would take
