@@ -12,15 +12,37 @@ export type SuggestionItem = Omit<monaco.languages.CompletionItem, "range"> & {
     range?: monaco.languages.CompletionItem["range"];
 };
 
-export function scopeHistorySuggestions(
-    result: SuggestionItem[] | { suggestions: SuggestionItem[]; incomplete?: boolean },
-    includeGraphMetadata: boolean,
-    isCurrent: boolean,
-): SuggestionItem[] | { suggestions: SuggestionItem[]; incomplete?: boolean } {
+type SuggestionResult = SuggestionItem[] | { suggestions: SuggestionItem[]; incomplete?: boolean };
+
+/** What a history suggestion request depends on. No `query` means the draft, which belongs to the selected graph. */
+export type HistorySuggestionScope = {
+    query?: { timestamp: number; graphName: string };
+    selectedGraph: string;
+    connectionEpoch: number;
+};
+
+/** Whether the item comes from the selected graph's schema rather than the language or the server. */
+export const isGraphMetadata = (item: SuggestionItem) =>
+    ["(label)", "(relationship type)", "(property key)"].includes(item.detail ?? "");
+
+/**
+ * Suggestions for a history entry: without the selected graph's schema when the entry belongs to
+ * another graph, and empty when the entry, graph or connection changed while they were loading.
+ */
+export async function getHistorySuggestions(
+    suggest: () => Promise<SuggestionResult>,
+    readScope: () => HistorySuggestionScope,
+): Promise<SuggestionResult> {
+    const { query, selectedGraph, connectionEpoch } = readScope();
+    const result = await suggest();
+    const now = readScope();
+    const isCurrent = now.query?.timestamp === query?.timestamp
+        && now.query?.graphName === query?.graphName
+        && now.selectedGraph === selectedGraph
+        && now.connectionEpoch === connectionEpoch;
     const items = Array.isArray(result) ? result : result.suggestions;
-    const suggestions = !isCurrent ? [] : includeGraphMetadata ? items : items.filter(
-        item => !["(label)", "(relationship type)", "(property key)"].includes(item.detail ?? ""),
-    );
+    const scoped = !query || query.graphName === selectedGraph ? items : items.filter(item => !isGraphMetadata(item));
+    const suggestions = isCurrent ? scoped : [];
     return Array.isArray(result) ? suggestions : { ...result, suggestions };
 }
 

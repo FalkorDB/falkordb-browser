@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import {
     buildCompletionItems,
     buildUdfItems,
-    scopeHistorySuggestions,
+    getHistorySuggestions,
     type BuildItemsArgs,
+    type HistorySuggestionScope,
     type SuggestionItem,
     type SuggestionKinds,
 } from "./cypherSuggestionItems.ts";
@@ -22,7 +23,7 @@ const base = (over: Partial<BuildItemsArgs> = {}): BuildItemsArgs => ({
     ...over,
 });
 
-describe("scopeHistorySuggestions", () => {
+describe("getHistorySuggestions", () => {
     const items: SuggestionItem[] = [
         { label: "Person", insertText: "Person", kind: kinds.Class, detail: "(label)" },
         { label: "KNOWS", insertText: "KNOWS", kind: kinds.Interface, detail: "(relationship type)" },
@@ -33,25 +34,48 @@ describe("scopeHistorySuggestions", () => {
         { label: "n", insertText: "n", kind: kinds.Variable },
     ];
 
-    it("keeps all suggestions for the selected graph", () => {
-        assert.deepEqual(scopeHistorySuggestions(items, true, true), items);
+    const scope = (over: Partial<HistorySuggestionScope> = {}): HistorySuggestionScope => ({
+        query: { timestamp: 1, graphName: "a" }, selectedGraph: "a", connectionEpoch: 1, ...over,
+    });
+    const otherGraph = scope({ selectedGraph: "b" });
+
+    it("keeps all suggestions for an entry of the selected graph and for the draft", async () => {
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => scope()), items);
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => scope({ query: undefined })), items);
     });
 
-    it("removes graph metadata but keeps functions with the same name", () => {
-        assert.deepEqual(scopeHistorySuggestions(items, false, true), items.slice(3));
+    it("removes another graph's metadata but keeps functions with the same name", async () => {
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => otherGraph), items.slice(3));
     });
 
-    it("preserves incomplete lists while removing graph metadata", () => {
+    it("preserves incomplete lists while removing graph metadata", async () => {
         assert.deepEqual(
-            scopeHistorySuggestions({ suggestions: items, incomplete: true }, false, true),
+            await getHistorySuggestions(async () => ({ suggestions: items, incomplete: true }), () => otherGraph),
             { suggestions: items.slice(3), incomplete: true },
         );
     });
 
-    it("discards results after the query or graph changes", () => {
-        assert.deepEqual(scopeHistorySuggestions(items, true, false), []);
+    for (const [what, changed] of [
+        ["entry", scope({ query: { timestamp: 2, graphName: "a" } })],
+        ["entry's graph", scope({ query: { timestamp: 1, graphName: "b" } })],
+        ["selection", scope({ query: undefined })],
+        ["selected graph", scope({ selectedGraph: "b" })],
+        ["connection", scope({ connectionEpoch: 2 })],
+    ] as const) {
+        it(`discards suggestions when the ${what} changes while they load`, async () => {
+            let current = scope();
+            const load = Promise.withResolvers<SuggestionItem[]>();
+            const pending = getHistorySuggestions(() => load.promise, () => current);
+            current = changed;
+            load.resolve(items);
+            assert.deepEqual(await pending, []);
+        });
+    }
+
+    it("keeps the shape of a discarded incomplete list", async () => {
+        const scopes = [scope(), otherGraph];
         assert.deepEqual(
-            scopeHistorySuggestions({ suggestions: items, incomplete: false }, false, false),
+            await getHistorySuggestions(async () => ({ suggestions: items, incomplete: false }), () => scopes.shift()!),
             { suggestions: [], incomplete: false },
         );
     });

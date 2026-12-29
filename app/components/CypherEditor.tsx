@@ -19,6 +19,7 @@ import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, HistoryQuery, prep
 import { BUILTIN_FUNCTIONS, CYPHER_KEYWORDS, FALLBACK_PROCEDURE_NAMES, udfFunctionNames } from "@/lib/cypherLang";
 import { codeActionEditsForMarkers, analyzeSchemaWarnings, type EditorDiagnostic } from "@/lib/cypherDiagnostics";
 import { extractVariableCandidates } from "@/lib/cypherSuggestions";
+import { isGraphMetadata } from "./cypherSuggestionItems";
 import { createFalkorCypherEngine, attachGrammarLinting, registerGrammarCodeActions, getGrammarDiagnostics, toCompletionItems, type FalkorSchema } from "@/lib/falkordb-cypher";
 import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
 import { detectProviderFromModel, getProviderDisplayName } from "@/lib/ai-provider-utils";
@@ -1146,7 +1147,8 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                     resultItems.push({ remainder, isNamespace });
                 };
 
-                fullSug.forEach(s => {
+                // A label or property key may contain a dot; it is not a namespace.
+                fullSug.filter(s => !isGraphMetadata(s)).forEach(s => {
                     const rawLabel = (typeof s.label === 'string' ? s.label : s.label.label) as string;
                     // Case-insensitive: procedure/function namespaces are case-insensitive
                     // in FalkorDB (algo.SPpaths = ALGO.SPPATHS). Slice uses length so the

@@ -18,7 +18,7 @@ import HelpTip from "../components/ui/HelpTip";
 import EditorComponent from "../components/EditorComponent";
 import { LanguageConfig } from "../components/EditorComponent";
 import { CYPHER_LANGUAGE_NAME, STATIC_SUGGESTIONS } from "../components/CypherEditor";
-import { scopeHistorySuggestions } from "../components/cypherSuggestionItems";
+import { getHistorySuggestions } from "../components/cypherSuggestionItems";
 import { extractVariableCandidates } from "@/lib/cypherSuggestions";
 import { udfFunctionNames } from "@/lib/cypherLang";
 import useIsMobile from "@/lib/useIsMobile";
@@ -214,17 +214,11 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
         if (!getSuggestions) return safeConfig;
         return {
             ...safeConfig,
-            getSuggestions: async (monacoInstance, context, model, position) => {
-                const query = currentQueryRef.current;
-                const selectedGraph = graphNameRef.current;
-                const connectionEpoch = getConnectionEpoch();
-                const result = await getSuggestions(monacoInstance, context, model, position);
-                const isCurrent = currentQueryRef.current?.timestamp === query?.timestamp
-                    && currentQueryRef.current?.graphName === query?.graphName
-                    && graphNameRef.current === selectedGraph
-                    && getConnectionEpoch() === connectionEpoch;
-                return scopeHistorySuggestions(result, !query || query.graphName === selectedGraph, isCurrent);
-            },
+            getSuggestions: (...args) => getHistorySuggestions(() => getSuggestions(...args), () => ({
+                query: currentQueryRef.current,
+                selectedGraph: graphNameRef.current,
+                connectionEpoch: getConnectionEpoch(),
+            })),
         };
     }, [sharedLanguageConfig, historyLanguageConfig]);
 
