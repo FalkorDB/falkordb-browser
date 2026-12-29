@@ -232,7 +232,7 @@ const swaggerSpec = {
       post: {
         tags: ["Authentication"],
   summary: "Generate JWT Token with Credentials",
-  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`.",
+  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`. `expiresAt` must be a valid ISO 8601 date-time no more than 366 days after creation. Omit it or set it to `null` for a non-expiring token.",
         requestBody: {
           required: true,
           content: {
@@ -258,7 +258,8 @@ const swaggerSpec = {
                   expiresAt: {
                     type: "string",
                     format: "date-time",
-                    description: "Token expiration date in ISO 8601 format",
+                    nullable: true,
+                    description: "Valid ISO 8601 date-time, at most 366 days after creation. Omit or set to null for no expiration.",
                     example: null
                   },
                   ttlSeconds: {
@@ -311,7 +312,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - Invalid JSON, validation error, expiration date in the past, or invalid TTL value",
+            description: "Bad request - Invalid JSON, validation error, expiration date in the past or more than 366 days in the future, or invalid TTL value",
             content: {
               "application/json": {
                 schema: {

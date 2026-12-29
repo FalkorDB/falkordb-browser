@@ -413,6 +413,17 @@ const optionalCredential = (inner: z.ZodString) =>
     inner.optional()
   );
 
+// Longest token lifetime allowed, shared by ttlSeconds and expiresAt: 366 days.
+export const MAX_TOKEN_TTL_SECONDS = 31622400;
+
+const tokenExpirationDate = z
+  .string({ error: "Invalid expiration date" })
+  .refine((value) => !Number.isNaN(Date.parse(value)), "Invalid expiration date")
+  .refine(
+    (value) => Date.parse(value) <= Date.now() + MAX_TOKEN_TTL_SECONDS * 1000,
+    "Expiration date cannot be more than 1 year in the future"
+  );
+
 // signIn() posts straight to the Auth.js callback, so the credentials provider is
 // the one connection entry point with no route schema in front of it. Validating
 // here is what gives that path the same checks the route schemas below apply to
@@ -486,12 +497,7 @@ export const login = z.object({
       error: "Invalid token name",
     })
     .optional(),
-  expiresAt: z
-    .string({
-      error: "Invalid expiration date",
-    })
-    .nullable()
-    .optional(),
+  expiresAt: tokenExpirationDate.nullable().optional(),
   ttlSeconds: z
     .number({
       error: "Invalid TTL value",
@@ -557,24 +563,12 @@ export const addConnection = z.object({
 }).superRefine(requireMtlsPair);
 
 // Token creation schema
-// Longest token lifetime allowed, shared by ttlSeconds and expiresAt: 366 days.
-export const MAX_TOKEN_TTL_SECONDS = 31622400;
-
 export const createToken = z.object({
   name: z
     .string({ error: "Invalid token name" })
     .min(1, "Token name cannot be empty")
     .default("API Token"),
-  expiresAt: z
-    .string({ error: "Invalid expiration date" })
-    .refine((value) => !Number.isNaN(Date.parse(value)), "Invalid expiration date")
-    .refine(
-      (value) => Date.parse(value) <= Date.now() + MAX_TOKEN_TTL_SECONDS * 1000,
-      "Expiration date cannot be more than 1 year in the future"
-    )
-    .nullable()
-    .optional()
-    .default(null),
+  expiresAt: tokenExpirationDate.nullable().optional().default(null),
   ttlSeconds: z
     .number({ error: "Invalid TTL value" })
     .min(1, "TTL must be at least 1 second")

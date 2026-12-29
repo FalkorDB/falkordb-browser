@@ -1,6 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { updateGraphElementAttribute, login, addConnection, authCredentials, optimizeRequest, updateUser, expireTutorialGraph, createToken } from "./validate-body.ts";
+import {
+  updateGraphElementAttribute,
+  login,
+  addConnection,
+  authCredentials,
+  optimizeRequest,
+  updateUser,
+  expireTutorialGraph,
+  createToken,
+  MAX_TOKEN_TTL_SECONDS,
+} from "./validate-body.ts";
 import { CALENDAR_DATE_ERROR } from "../../lib/graphValues.ts";
 
 const parse = (body: unknown) => updateGraphElementAttribute.safeParse(body);
@@ -241,5 +251,42 @@ describe("createToken", () => {
     assert.equal(createToken.safeParse({ name: "x", expiresAt: soon }).success, true);
     assert.equal(createToken.safeParse({ name: "x", expiresAt: null }).success, true);
     assert.equal(createToken.safeParse({ name: "x", ttlSeconds: 60 }).success, true);
+  });
+});
+
+describe("token expiration date validation", () => {
+  it("rejects an invalid expiration date on both token creation routes", () => {
+    for (const result of [
+      createToken.safeParse({ name: "x", expiresAt: "not-a-date" }),
+      login.safeParse({ expiresAt: "not-a-date" }),
+    ]) {
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.match(result.error.issues[0].message, /invalid expiration date/i);
+      }
+    }
+  });
+
+  it("accepts the maximum lifetime and rejects one millisecond beyond it on both routes", (t) => {
+    t.mock.timers.enable({
+      apis: ["Date"],
+      now: Date.parse("2025-01-01T00:00:00.000Z"),
+    });
+
+    const maximumExpiration = new Date(Date.now() + MAX_TOKEN_TTL_SECONDS * 1000).toISOString();
+    const overMaximumExpiration = new Date(Date.parse(maximumExpiration) + 1).toISOString();
+    const schemas = [
+      { schema: createToken, body: { name: "x" } },
+      { schema: login, body: {} },
+    ];
+
+    for (const { schema, body } of schemas) {
+      assert.equal(schema.safeParse({ ...body, expiresAt: maximumExpiration }).success, true);
+      const result = schema.safeParse({ ...body, expiresAt: overMaximumExpiration });
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.match(result.error.issues[0].message, /1 year/i);
+      }
+    }
   });
 });
