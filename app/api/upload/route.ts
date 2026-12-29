@@ -8,12 +8,16 @@ import { randomUUID } from "crypto";
 import Busboy from "busboy";
 import { getCorsHeaders, resolveReadOnly, corsPreflight } from "../utils";
 import { getClient } from "../auth/[...nextauth]/options";
+import { StorageQuotaError, uploadUserId } from "../../lib/storageQuota";
 import {
+  expireUpload,
   getAllowedFileType,
   getUploadFilePath,
+  getUploadOwner,
   getUploadsDirectory,
   validateContentFromPath,
   MAX_FILE_SIZE,
+  uploadQuota,
 } from "./file-validation";
 import { DUMP_RESTORE_ENABLED } from "@/lib/graphUpload";
 
@@ -122,15 +126,19 @@ async function streamToDisk(
       if (!terminalError) terminalError = { error, status };
     };
 
-    // An oversized file fails the upload, so stop reading the request there
-    // instead of draining the rest of the body through the parser.
+    // A refused file fails the upload, so stop reading the request there. The parser is done
+    // then: with the file's stream destroyed, it may never close by itself.
     let source: Readable | null = null;
     let aborted = false;
-    const rejectTooLarge = () => {
-      recordError(413, "File is too large.");
+    const stopReading = () => {
       if (aborted) return;
       aborted = true;
+      busboyClosed = true;
       source?.destroy();
+    };
+    const rejectTooLarge = () => {
+      recordError(413, "File is too large.");
+      stopReading();
     };
 
     // Resolve only once busboy has closed AND any in-flight store has settled, so
@@ -232,8 +240,6 @@ async function streamToDisk(
             settleIfReady();
             return;
           }
-          const writeStream = fs.createWriteStream(tempFilePath);
-
           const sizeLimit = BINARY_EXTENSIONS.has(extension) ? MAX_DUMP_SIZE : MAX_FILE_SIZE;
           let bytesWritten = 0;
 
@@ -248,8 +254,9 @@ async function streamToDisk(
             },
           });
 
-          pipeline(fileStream, sizeGuard, writeStream)
-            .then(async () => {
+          uploadQuota
+            .store(getUploadOwner(userId), [tempFilePath, filePath], async (meter) => {
+              await pipeline(fileStream, sizeGuard, meter, fs.createWriteStream(tempFilePath));
               if (!sizeLimitHit) {
                 await fs.promises.rename(tempFilePath, filePath);
                 storedFilename = filename;
@@ -260,13 +267,16 @@ async function streamToDisk(
               settleIfReady();
             })
             .catch(async (err: unknown) => {
-              await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
-                if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
-              });
-              if (!sizeLimitHit) {
+              if (err instanceof StorageQuotaError) {
+                recordError(err.status, err.message);
+              } else if (!sizeLimitHit) {
                 console.error("Stream pipeline error:", err);
                 recordError(500, "Failed to store uploaded file.");
               }
+              stopReading();
+              await fs.promises.unlink(tempFilePath).catch((cleanupError: NodeJS.ErrnoException) => {
+                if (cleanupError.code !== "ENOENT") console.error("Upload cleanup error:", cleanupError);
+              });
               storeSettled = true;
               settleIfReady();
             });
@@ -334,8 +344,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const userId = uploadUserId(session.user);
     // Always parse multipart and stream file bytes to disk.
-    const result = await streamToDisk(request, session.user.id);
+    const result = await streamToDisk(request, userId);
 
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status, headers: corsHeaders });
@@ -343,7 +354,7 @@ export async function POST(request: NextRequest) {
 
     const { filename } = result;
     const extension = path.extname(filename).toLowerCase();
-    const filePath = getUploadFilePath(filename, session.user.id);
+    const filePath = getUploadFilePath(filename, userId);
 
     if (!filePath) {
       return NextResponse.json({ error: "Invalid file name." }, { status: 400, headers: corsHeaders });
@@ -363,6 +374,8 @@ export async function POST(request: NextRequest) {
       await fs.promises.unlink(filePath).catch(() => {});
       return NextResponse.json({ error: "Invalid file contents." }, { status: 400, headers: corsHeaders });
     }
+
+    expireUpload(filePath);
 
     return NextResponse.json(
       { id: filename, path: `/api/upload/${filename}`, status: 200 },

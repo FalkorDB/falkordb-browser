@@ -2,6 +2,10 @@
 # reproduces this one. To refresh, look the tag up again and paste the new digest:
 #   docker buildx imagetools inspect <image>:<tag>
 # MinIO publishes to quay.io; its Docker Hub mirror no longer serves anonymously.
+#
+# Needs MINIO_ROOT_PASSWORD (see docs/configuration.md). All ports are bound to this
+# machine only, so a database container cannot download from here: the stack is for testing
+# uploads, not LOAD CSV.
 services:
   minio:
     image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
@@ -9,7 +13,7 @@ services:
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_PASSWORD: &password ${MINIO_ROOT_PASSWORD:?Set it in .env, for example to the output of "openssl rand -hex 16"}
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
@@ -22,9 +26,9 @@ services:
     depends_on:
       - minio
     ports:
-      - "443:443"
-      - "444:443"
-      - "9443:9443"
+      - "127.0.0.1:443:443"
+      - "127.0.0.1:444:443"
+      - "127.0.0.1:9443:9443"
     volumes:
       - ./docker/minio-tls/Caddyfile:/etc/caddy/Caddyfile:ro
       - minio-tls-data:/data
@@ -35,15 +39,17 @@ services:
     container_name: falkordb-browser-minio-init
     depends_on:
       - minio
-    entrypoint: >
-      /bin/sh -c "
-      set -e;
-      until mc alias set local http://minio:9000 minioadmin minioadmin; do
-        sleep 1;
-      done;
-      mc mb --ignore-existing local/falkordb-csv-temp;
-      mc anonymous set private local/falkordb-csv-temp;
-      "
+    environment:
+      MINIO_ROOT_PASSWORD: *password
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        until mc alias set local http://minio:9000 minioadmin "$$MINIO_ROOT_PASSWORD"; do
+          sleep 1
+        done
+        mc mb --ignore-existing local/falkordb-csv-temp
+        mc anonymous set private local/falkordb-csv-temp
     restart: "no"
 
 volumes:

@@ -57,6 +57,11 @@ const nextConfig = {
   images: {
     unoptimized: true
   },
+  experimental: {
+    // Above the largest limit in lib/requestBodyLimit.ts, so proxy.ts sees that a body is too
+    // large. Next.js cuts it here without an error.
+    proxyClientMaxBodySize: '11mb',
+  },
   // Enable Turbopack with SVG handling
   turbopack: {
     ...(linkedCanvasRoot && { root: linkedCanvasRoot }),

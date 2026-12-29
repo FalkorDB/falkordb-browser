@@ -228,7 +228,8 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   tests or report fail, are skipped or are cancelled fails the gate, since its coverage is
   incomplete; failures in jobs that produce no coverage (installers,
   the security scan) do not, and a Codecov upload error never fails a test job
-  (`.github/scripts/coverage-gate.mjs`). The gate supports the legacy jobs and the
+  (`.github/scripts/coverage-gate.mjs`). After "Re-run failed jobs", a job that did not
+  run again counts by the steps of its earlier attempt. The gate supports the legacy jobs and the
   FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
   coverage when Playwright runs. If the trusted base has moved smoke coverage to a
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
@@ -328,6 +329,9 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   `nix run .#e2e -- npm run test:e2e`: Playwright's downloaded browsers need the FHS
   environment that provides.
 * **End-to-end tests** (Playwright): `npm run test:e2e`
+  In CI, a test that passes only on retry is flaky and fails the run (`failOnFlakyTests` in
+  `playwright.config.ts`). Repeat a test with `npx playwright test <file> --repeat-each=10`.
+
   The TLS reauthentication test requires a dedicated application server whose output is
   captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
   with `--workers=1`; it checks the server-side cause of rejected TLS credentials.

@@ -57,30 +57,61 @@ class ModelFetchConnectionError extends Error {
     status = 503;
 }
 
+class LocalEndpointRedirectError extends Error {
+    constructor() {
+        super(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+    }
+
+    status = 502;
+}
+
 export const OPTIONS = corsPreflight;
+
+const CATALOG_PROVIDERS = ["openai", "ollama", "gemini", "anthropic", "groq", "cohere", "deepseek", "xai"];
+
+/**
+ * The models text-to-cypher knows for `provider`. A client uses its own key only for the provider
+ * of its model, and the server's environment variables (OPENAI_API_KEY, …) for any other, so list
+ * each provider with a client of its own: a visitor must not spend the server's keys.
+ */
+const listCatalogModels = (falkordbConnection: string, provider: string) =>
+    new TextToCypher({ falkordbConnection, model: `${provider.toLowerCase()}::catalog`, apiKey: "" })
+        .listModelsByProvider(provider);
+
+const listAllCatalogModels = async (falkordbConnection: string) => {
+    const lists = await Promise.all(CATALOG_PROVIDERS.map(async (provider) => {
+        // A provider without a built-in list, such as Ollama, fails when it cannot be reached.
+        const models = await listCatalogModels(falkordbConnection, provider).catch(() => []);
+        return provider === "openai" ? models : models.map((model) => `${provider}::${model}`);
+    }));
+    return lists.flat();
+};
+
+/** getClient's refusal in this route's `{ error }` shape, with its own status: 503 is not 401. */
+async function refused(response: NextResponse, request: NextRequest) {
+    // An abandoned request is answered without a body.
+    if (!response.body) return response;
+    const { message } = await response.json() as { message?: string };
+    return NextResponse.json(
+        { error: message ?? "Unauthorized" },
+        { status: response.status, headers: getCorsHeaders(request) }
+    );
+}
 
 export async function GET(request: NextRequest) {
     try {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const { searchParams } = new URL(request.url);
         const provider = searchParams.get("provider");
-        const textToCypher = new TextToCypher({
-            falkordbConnection: buildFalkorDBConnection(session.user),
-            model: "",
-            apiKey: "",
-        });
-
+        const falkordbConnection = buildFalkorDBConnection(session.user);
         const models = provider
-            ? await textToCypher.listModelsByProvider(provider)
-            : await textToCypher.listModels();
+            ? await listCatalogModels(falkordbConnection, provider)
+            : await listAllCatalogModels(falkordbConnection);
 
         return NextResponse.json({ models }, { status: 200, headers: getCorsHeaders(request) });
     } catch (error) {
@@ -223,7 +254,7 @@ const fetchLocalModels = async (
     if (isRedirectResponse(response)) {
         // Release the connection: the timeout that would have ended it is already cleared.
         await response.body?.cancel().catch(() => {});
-        throw new Error(LOCAL_ENDPOINT_REDIRECT_MESSAGE);
+        throw new LocalEndpointRedirectError();
     }
     if (!response.ok) {
         throw new Error(`Could not load local ${LOCAL_PROVIDER_LABELS[provider]} models (${response.status}). Check that the local server is running.`);
@@ -266,10 +297,7 @@ export async function POST(request: NextRequest) {
         const session = await getClient(request);
 
         if (session instanceof NextResponse) {
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401, headers: getCorsHeaders(request) }
-            );
+            return refused(session, request);
         }
 
         const body = await request.json() as {
@@ -303,7 +331,7 @@ export async function POST(request: NextRequest) {
         }
         return NextResponse.json(
             { error: error instanceof Error ? error.message : "Internal server error" },
-            { status: error instanceof ModelFetchError || error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError || error instanceof ModelFetchConnectionError ? error.status : 500, headers: getCorsHeaders(request) }
+            { status: error instanceof ModelFetchError || error instanceof ModelFetchTimeoutError || error instanceof ModelFetchAbortedError || error instanceof ModelFetchConnectionError || error instanceof LocalEndpointRedirectError ? error.status : 500, headers: getCorsHeaders(request) }
         );
     }
 }

@@ -24,11 +24,17 @@ export const DEFAULT_FALKORDB_PORT = 6379;
  */
 function normalizeHost(host: string): string {
     const stripped = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
-    if (!stripped.includes(":")) return stripped;
+    return canonicalIPv6(stripped) ?? stripped;
+}
+
+/** The compressed form of an IPv6 literal, with its zone (`%eth0`) if any, or null for anything else. */
+function canonicalIPv6(value: string): string | null {
+    // `new URL()` does not accept a zone.
+    const [, address, zone = ""] = /^([^%]*)(%[^%\s]+)?$/.exec(value.toLowerCase()) ?? [];
     try {
-        return new URL(`http://[${stripped}]`).hostname.replace(/^\[(.*)\]$/, "$1");
+        return new URL(`http://[${address}]`).hostname.replace(/^\[(.*)\]$/, "$1") + zone;
     } catch {
-        return stripped;
+        return null;
     }
 }
 
@@ -51,8 +57,9 @@ function parseEntry(entry: string): AllowedEntry {
     if (entry.startsWith("[")) {
         // [ipv6] or [ipv6]:port
         const bracketed = entry.match(/^\[([^\]]+)\](?::(.*))?$/);
-        if (!bracketed) throw invalid(entry, "an IPv6 address must look like [::1] or [::1]:6379");
-        return { host: normalizeHost(bracketed[1]), port: bracketed[2] === undefined ? null : parsePort(bracketed[2], entry) };
+        const host = bracketed && canonicalIPv6(bracketed[1].trim());
+        if (!host) throw invalid(entry, "an IPv6 address must look like [::1] or [::1]:6379");
+        return { host, port: bracketed[2] === undefined ? null : parsePort(bracketed[2], entry) };
     }
     // host:port or ipv4:port has one colon; a bare IPv6 address has several and is a host.
     const parts = entry.split(":");

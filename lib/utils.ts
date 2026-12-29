@@ -355,7 +355,7 @@ export type UserFriendlyMessage = {
   syntaxError?: SyntaxErrorInfo;
 };
 
-export type ConnectionType = "Standalone" | "Cluster" | "Sentinel";
+export type { ConnectionType } from "./connectionInfo.ts";
 
 export interface ClusterNodeInfo {
   host: string;
@@ -388,7 +388,7 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number; missingGraphExpected?: boolean }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
@@ -585,6 +585,12 @@ export async function getSSEGraphResult(
         return;
       }
 
+      // A graph that was deleted while its row was still listed is not worth a toast.
+      if (options?.missingGraphExpected && /empty key/i.test(message)) {
+        finishReject(new Error(message));
+        return;
+      }
+
       const executedQuery = options?.query ? new URL(effectiveUrl, "http://localhost").searchParams.get("query") : null;
       const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query, executedQuery: executedQuery ?? undefined } : undefined);
       toast({ title: friendly.title, description: friendly.description, variant: "destructive", rawMessage: friendly.rawMessage, hint: friendly.hint, hintLink: friendly.hintLink, hintAction: friendly.hintAction, query: options?.query });
@@ -753,6 +759,7 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^malformed multipart body\b/i,
   /^expected multipart\/form-data with a boundary\.?$/i,
   /^uploaded file not found\b/i,
+  /^the staged upload was already processed or expired\./i,
   /^mode and fileId are required\b/i,
   /^you do not have permission\b/i,
   /\bmust be a single cypher statement\b/i,
@@ -2216,6 +2223,17 @@ export async function fetchOptions(
   // Return the data so callers can apply it under their own ownership guard
   // (a stale refresh must not overwrite the list/selection after a switch).
   return { opts, autoSelect: opts.length === 1 ? formatName(opts[0]) : null };
+}
+
+const DEFAULT_CAPTION_KEYS: [string, boolean][] = [["name", false], ["title", false]];
+
+/** Reads stored caption keys: accepts the old string[] format and drops entries that are neither. */
+export function normalizeCaptionKeys(raw: unknown): [string, boolean][] {
+  if (!Array.isArray(raw)) return DEFAULT_CAPTION_KEYS;
+  return raw.flatMap((item: unknown): [string, boolean][] => {
+    if (typeof item === "string") return [[item, false]];
+    return Array.isArray(item) && typeof item[0] === "string" ? [[item[0], item[1] === true]] : [];
+  });
 }
 
 export const areCaptionKeysEqual = (left: [string, boolean][], right: [string, boolean][]) =>

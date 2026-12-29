@@ -43,8 +43,25 @@ describe("parseAllowedHosts", () => {
         assert.deepEqual(parseAllowedHosts("[2001:0db8:0000:0000:0000:0000:0000:0001]"), [{ host: "2001:db8::1", port: null }]);
     });
 
+    it("keeps the zone of a link-local IPv6 address", () => {
+        const allowed = parseAllowedHosts("db.internal, [FE80:0::1%Eth0]:6379");
+        assert.deepEqual(allowed, [{ host: "db.internal", port: null }, { host: "fe80::1%eth0", port: 6379 }]);
+        assert.equal(isDestinationAllowed({ host: "fe80::1%eth0", port: 6379 }, allowed), true);
+        assert.equal(isDestinationAllowed({ host: "fe80::1%eth1", port: 6379 }, allowed), false);
+        assert.equal(isDestinationAllowed({ host: "fe80::1", port: 6379 }, allowed), false);
+        for (const value of ["[fe80::1%]", "[%eth0]", "[db.internal%eth0]", "[fe80::1%a%b]"]) {
+            assert.throws(() => parseAllowedHosts(value), /an IPv6 address must look like/, value);
+        }
+    });
+
     it("keeps a colon-bearing value that is not a valid IPv6 literal as-is", () => {
-        assert.deepEqual(parseAllowedHosts("[gg::1]"), [{ host: "gg::1", port: null }]);
+        assert.deepEqual(parseAllowedHosts("gg::1:2"), [{ host: "gg::1:2", port: null }]);
+    });
+
+    it("throws when brackets hold anything but an IPv6 address, instead of widening the list", () => {
+        for (const value of ["[gg::1]", "[db.internal]:6379", "db.internal:6379,[db.internal]"]) {
+            assert.throws(() => parseAllowedHosts(value), /must look like \[::1\]/, value);
+        }
     });
 
     it("throws on an invalid explicit port instead of allowing any port", () => {
