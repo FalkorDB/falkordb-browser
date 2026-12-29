@@ -150,6 +150,11 @@ it("shows why a self-password edit could not be verified", () => {
   assert.equal(toUserFriendlyMessage(message, 502).description, message);
 });
 
+it("preserves the missing staged upload warning", () => {
+  const message = "The staged upload was already processed or expired. Check the graph before uploading again.";
+  assert.equal(toUserFriendlyMessage(message, 404).description, message);
+});
+
 describe("prepareArg (#2209)", () => {
   it("keeps leading and trailing whitespace so 'trail ' is not sent as 'trail'", () => {
     assert.equal(prepareArg("trail "), "trail%20");

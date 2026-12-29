@@ -274,14 +274,22 @@ export function notStarted(expected, runs) {
   return expected.filter((name) => !started.has(name));
 }
 
+/** The jobs of a run's latest attempt, which lists them all, carried over or not. */
+function latestAttempt(jobs) {
+  const last = Math.max(...jobs.map((job) => job.run_attempt));
+  return jobs.filter((job) => job.run_attempt === last);
+}
+
 /**
  * The coverage jobs of the finished workflows that did not produce their
- * coverage, as `Workflow: job`: a job missing from its workflow's latest run,
+ * coverage, as `Workflow: job`: a job missing from its workflow's latest attempt,
  * or one whose tests or report step is missing or did not succeed (their
  * coverage is missing or partial, and Codecov would fill the gap with an
- * earlier commit's). `jobs` maps a run's id to its jobs, as GitHub lists them
- * (each job's latest attempt). A failure anywhere else in a workflow (an
- * installer, an APK, a security scan) leaves its coverage complete.
+ * earlier commit's). `jobs` maps a run's id to its jobs, in every attempt of
+ * the run; the latest counts. A failure anywhere else in a workflow (an
+ * installer, an APK, a security scan) leaves its coverage complete. After
+ * "Re-run failed jobs" GitHub lists the jobs it did not run again without their
+ * steps, so a successful one is judged by the attempt that ran it.
  */
 export function unsuccessful(expected, runs, jobs, workflows = COVERAGE_WORKFLOWS) {
   const latest = latestRuns(runs);
@@ -290,9 +298,11 @@ export function unsuccessful(expected, runs, jobs, workflows = COVERAGE_WORKFLOW
     const run = latest.get(name);
     const ran = (run && jobs.get(run.id)) ?? [];
     for (const [jobName, { steps }] of Object.entries(workflows[name].jobs)) {
-      const job = ran.find((j) => j.name === jobName);
-      const produced = job && steps.every((step) => job.steps?.some((s) => s.name === step && s.conclusion === 'success'));
-      if (!produced) failed.push(`${name}: ${jobName}`);
+      let job = latestAttempt(ran).find((j) => j.name === jobName);
+      if (job?.conclusion === 'success' && job.steps?.length === 0) {
+        [job] = ran.filter((j) => j.name === jobName && j.steps?.length).sort((a, b) => b.run_attempt - a.run_attempt);
+      }
+      if (!steps.every((step) => job?.steps?.some((s) => s.name === step && s.conclusion === 'success'))) failed.push(`${name}: ${jobName}`);
     }
   }
   return failed;
@@ -703,10 +713,12 @@ export async function gate({
   const jobs = new Map();
   for (const name of expected) {
     const { id } = latest.get(name);
-    jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?per_page=100&page=${page}`), (page) => page.jobs));
+    jobs.set(id, await allPages((page) => gh(`actions/runs/${id}/jobs?filter=all&per_page=100&page=${page}`), (page) => page.jobs));
   }
   const playwrightRun = latest.get('Playwright Tests');
-  matrix ||= Boolean(playwrightRun && jobs.get(playwrightRun.id).some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name)));
+  // An earlier attempt may have chosen other FalkorDB lines.
+  const ran = playwrightRun ? latestAttempt(jobs.get(playwrightRun.id)) : [];
+  matrix ||= ran.some((job) => Object.hasOwn(MATRIX_PLAYWRIGHT, job.name));
   // Only the trusted base can authorize carrying smoke forward when its
   // path-filtered Playwright workflow did not run. Before that migration,
   // retain the legacy Build smoke requirement even if the head uses a matrix.
@@ -716,7 +728,6 @@ export async function gate({
   // branch's, not the pull request's) allows 6.x only for every file it changes,
   // renames' old paths included, and no 4.x job ran. Its 6.x jobs are still
   // required: a broken build fails them too.
-  const ran = playwrightRun ? jobs.get(playwrightRun.id) : [];
   const changedPaths = changes.flatMap((change) => [change.filename, change.previous_filename].filter(Boolean));
   const skips4x = Boolean(pr) && matrixRequirements && baseChoosesLines
     && expected.includes('Playwright Tests')

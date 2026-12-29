@@ -2,6 +2,12 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Connection details
+
+Long deployment addresses in the header or mobile connection details are
+truncated to fit. The copy button still copies the full address and, for
+cluster or Sentinel deployments, the topology details.
+
 ## Graph information and completion
 
 The Graph Info panel lists the selected graph's property keys. The main and
@@ -68,6 +74,9 @@ refused too. Read-Write and Admin users running ordinary queries are unaffected.
 
 Cypher batch files can be up to 5 MiB. Larger files are rejected instead of being
 silently truncated; split an oversized batch into smaller files before uploading.
+If a processing response is lost, check the graph before retrying. When the staged
+file has already been processed or expired, the Browser warns you and clears the
+selection so you must deliberately select a file again.
 
 ## AI query optimization and drafts
 

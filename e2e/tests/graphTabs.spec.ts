@@ -382,6 +382,179 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
+    test("a graph list response that crosses tutorial activation is discarded", async () => {
+        test.setTimeout(60_000);
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "false");
+            const fetchResponse = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchResponse(...args);
+                if (response.headers.get("x-tutorial-stale-stubs") === "1") {
+                    // This task runs after the provider's fetch-await continuation.
+                    window.setTimeout(() => { document.documentElement.dataset.staleStubsHandled = "true"; }, 0);
+                }
+                return response;
+            };
+        });
+        let releaseStaleList!: () => void;
+        const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
+        let releaseStaleStubs!: () => void;
+        const staleStubsGate = new Promise<void>(resolve => { releaseStaleStubs = resolve; });
+        let releaseTutorialLists!: () => void;
+        const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
+        let heldLists = 0;
+        let heldStaleStubs = 0;
+        let heldTutorialLists = 0;
+        let postSkipLists = 0;
+        let staleListsFulfilled = 0;
+        let staleStubsFulfilled = 0;
+        let staleGraphResponseReleased = false;
+        let staleStubResponseSent = false;
+        let offloadProbeCompleted = 0;
+        let replayStarted = false;
+        let skipping = false;
+        const staleGraphName = "stale-cross-tutorial-activation";
+        const staleOffloadGraphName = "stale-offload-cross-tutorial-activation";
+        await page.route("**/api/DBVersion", route => route.fulfill({
+            json: { result: ["graph", 999999], enterprise: true },
+        }));
+        await page.route("**/api/graph/stubs", async route => {
+            if (staleGraphResponseReleased && !staleStubResponseSent) {
+                staleStubResponseSent = true;
+                heldStaleStubs += 1;
+                await staleStubsGate;
+                await route.fulfill({
+                    json: { stubs: [staleOffloadGraphName] },
+                    headers: { "x-tutorial-stale-stubs": "1" },
+                });
+                staleStubsFulfilled += 1;
+                return;
+            }
+            offloadProbeCompleted += 1;
+            await route.fulfill({ json: { stubs: [] } });
+        });
+        await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
+            if (route.request().method() !== "GET") return route.continue();
+            if (!replayStarted) {
+                heldLists += 1;
+                await staleListGate;
+                staleGraphResponseReleased = true;
+                await route.fulfill({ json: { opts: [staleGraphName] } });
+                staleListsFulfilled += 1;
+                return;
+            }
+            if (!skipping) {
+                heldTutorialLists += 1;
+                await tutorialListGate;
+            }
+            if (skipping) postSkipLists += 1;
+            await route.continue();
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect.poll(() => offloadProbeCompleted, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+
+            await page.getByTestId("settings").click();
+            await page.getByTestId("settingsTabBrowser").click();
+            replayStarted = true;
+            await page.getByTestId("replayTutorial").click();
+            await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
+
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            const heldListCount = heldLists;
+            releaseStaleList();
+            await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
+            await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
+            const heldStaleStubCount = heldStaleStubs;
+            releaseStaleStubs();
+            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            // A lasting marker, not an event: the response can be handled before the test starts waiting for it.
+            await expect(page.locator("html")).toHaveAttribute("data-stale-stubs-handled", "true", { timeout: 15000 });
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+
+            releaseTutorialLists();
+            await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+            skipping = true;
+            await page.getByTestId("skipTutorial").click();
+            await expect.poll(() => postSkipLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
+            await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
+            await page.getByTestId("selectGraph").click();
+            await page.getByTestId("GraphSearch").fill(staleOffloadGraphName);
+            await expect(page.getByTestId(`selectGraph${staleOffloadGraphName}Button`)).toBeHidden();
+        } finally {
+            releaseStaleList();
+            releaseStaleStubs();
+            releaseTutorialLists();
+        }
+    });
+
+    test("an offloaded graph probe sent before Replay is discarded after it", async () => {
+        test.setTimeout(60_000);
+        await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+        let releaseProbe!: () => void;
+        const probeGate = new Promise<void>(resolve => { releaseProbe = resolve; });
+        let releaseTutorialLists!: () => void;
+        const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
+        let holdProbes = false;
+        let heldProbes = 0;
+        let releasedProbes = 0;
+        let replayStarted = false;
+        let heldTutorialLists = 0;
+        await page.route("**/api/DBVersion", route => route.fulfill({
+            json: { result: ["graph", 999999], enterprise: true },
+        }));
+        await page.route("**/api/graph/stubs", async route => {
+            if (!holdProbes || replayStarted) return route.fulfill({ json: { stubs: [] } });
+            heldProbes += 1;
+            await probeGate;
+            await route.fulfill({ json: { stubs: ["stale-offload-before-replay"] } });
+            releasedProbes += 1;
+        });
+        await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
+            if (replayStarted && route.request().method() === "GET") {
+                heldTutorialLists += 1;
+                await tutorialListGate;
+            }
+            await route.continue();
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            const offloadedCount = page.getByTestId("graphsOffLoadCountValue");
+            await expect(offloadedCount).toHaveText("0", { timeout: 15000 });
+            await page.waitForLoadState("networkidle");
+
+            // Opening the selector refreshes the list, which sends a new probe.
+            holdProbes = true;
+            await page.getByTestId("selectGraph").click();
+            await expect.poll(() => heldProbes, { timeout: 15000 }).toBeGreaterThan(0);
+            await page.keyboard.press("Escape");
+            await page.getByTestId("settings").click();
+            await page.getByTestId("settingsTabBrowser").click();
+            replayStarted = true;
+            await page.getByTestId("replayTutorial").click();
+            // Holding the tutorial's own list keeps any newer probe from replacing the stale one.
+            await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
+
+            releaseProbe();
+            await expect.poll(() => releasedProbes, { timeout: 15000 }).toBe(heldProbes);
+            await page.evaluate(() => new Promise<void>(resolve => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }));
+            await expect(offloadedCount).toHaveText("0");
+        } finally {
+            releaseProbe();
+            releaseTutorialLists();
+        }
+    });
+
     test("Signing out during bootstrap does not fetch another graph list", async () => {
         test.setTimeout(60_000);
         await browser.createNewPage(GraphPage);
@@ -1284,15 +1457,11 @@ test.describe("@admin Graph tabs", () => {
 
     test("The tutorial strip stays interactive before the user graph list loads", async () => {
         test.setTimeout(60_000);
-        const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
+        const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await expect(page.getByTestId("graphTabAdd")).toBeEnabled({ timeout: 15000 });
-        await tutorial.changeLocalStorage("true");
-        // Not a reload: with one user graph on the shared DB the app selects it and
-        // writes ?graph= into the URL, and a share link holds the tutorial back.
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
         await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-        // The tutorial defers the user's graph list until it closes.
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
         await tutorial.skip();
