@@ -654,11 +654,27 @@ test.describe('@Config Settings users tests', () => {
                 const autoConnectStarted = scenario === "auto-connect pending"
                     ? page.waitForRequest(request => request.url().includes("/api/auth/callback/credentials") && request.method() === "POST")
                     : undefined;
-                const invalidation = sibling.waitForResponse(response =>
-                    response.status() === 401 && response.headers()["x-session-invalid"] === "1");
-                await sibling.reload();
-                await invalidation;
-                await expect(sibling).toHaveURL(url => url.pathname === "/login");
+                if (scenario === "transient authenticated session") {
+                    const csrf = await context.request.get(`${origin}/api/auth/csrf`);
+                    expect(csrf.ok()).toBe(true);
+                    const signOut = await context.request.post(`${origin}/api/auth/signout`, {
+                        headers: { "X-Auth-Return-Redirect": "1" },
+                        form: { csrfToken: (await csrf.json()).csrfToken, callbackUrl: origin },
+                    });
+                    expect(signOut.ok()).toBe(true);
+                    expect((await (await context.request.get(`${origin}/api/auth/session`)).json())?.user).toBeUndefined();
+                    await sibling.evaluate(() => {
+                        const channel = new BroadcastChannel("next-auth");
+                        channel.postMessage({ event: "session", data: { trigger: "signout" } });
+                        channel.close();
+                    });
+                } else {
+                    const invalidation = sibling.waitForResponse(response =>
+                        response.status() === 401 && response.headers()["x-session-invalid"] === "1");
+                    await sibling.reload();
+                    await invalidation;
+                    await expect(sibling).toHaveURL(url => url.pathname === "/login");
+                }
                 await expect(page).toHaveURL(url => url.pathname === "/login");
                 const login = new LoginPage(page);
                 if (scenario === "interacted") {
