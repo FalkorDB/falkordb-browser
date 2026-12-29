@@ -100,7 +100,7 @@ jobs:
         run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/smoke/codecov.json
@@ -361,7 +361,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -494,7 +494,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -736,7 +736,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -884,7 +884,7 @@ jobs:
         run: REQUIRE_BROWSER_COVERAGE=1 node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json
@@ -1051,7 +1051,7 @@ jobs:
               coverage/raw/e2e-docker-browser coverage/raw/e2e-docker-server
       - name: Upload docker coverage to Codecov
         if: ${{ !cancelled() && steps.docker-coverage.outcome == 'success' && github.event_name != 'workflow_dispatch' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/e2e/codecov.json

@@ -34,10 +34,8 @@ test.describe("Graph Info Panel Tests", () => {
     await graph.insertQuery(CREATE_QUERY);
     await graph.clickRunQuery();
     await graph.openGraphInfoButton();
-    const nodesCount = await graph.getGraphInfoNodesCount();
-    const edgesCount = await graph.getGraphInfoEdgesCount();
-    expect(parseInt(nodesCount ?? "0", 10)).toBe(2);
-    expect(parseInt(edgesCount ?? "0", 10)).toBe(1);
+    await expect.poll(() => graph.getGraphInfoNodesCount()).toBe("2");
+    await expect.poll(() => graph.getGraphInfoEdgesCount()).toBe("1");
     await apiCall.removeGraph(graphName);
   });
 
@@ -76,8 +74,7 @@ test.describe("Graph Info Panel Tests", () => {
     await graph.insertQuery(CREATE_QUERY);
     await graph.clickRunQuery();
     await graph.openGraphInfoButton();
-    const propertyKeysCount = await graph.getGraphInfoPropertyKeysCount();
-    expect(parseInt(propertyKeysCount ?? "0", 10)).toBeGreaterThan(0);
+    await expect.poll(async () => Number(await graph.getGraphInfoPropertyKeysCount())).toBeGreaterThan(0);
     await apiCall.removeGraph(graphName);
   });
 
@@ -162,14 +159,11 @@ test.describe("Graph Info Panel Tests", () => {
     await graph.insertQuery(CREATE_QUERY);
     await graph.clickRunQuery();
     await graph.openGraphInfoButton();
-    const initialNodesCount = await graph.getGraphInfoNodesCount();
+    await expect.poll(() => graph.getGraphInfoNodesCount()).toBe("2");
     await graph.clickClearEditorInput();
     await graph.insertQuery("CREATE (c:person1 { name: 'Charlie' })");
     await graph.clickRunQuery(false);
-    const updatedNodesCount = await graph.getGraphInfoNodesCount();
-    expect(parseInt(updatedNodesCount ?? "0", 10)).toBe(
-      parseInt(initialNodesCount ?? "0", 10) + 1
-    );
+    await expect.poll(() => graph.getGraphInfoNodesCount()).toBe("3");
     await apiCall.removeGraph(graphName);
   });
 
@@ -202,10 +196,8 @@ test.describe("Graph Info Panel Tests", () => {
     await browser.setPageToFullScreen();
     await graph.selectGraphByName(graphName);
     await graph.openGraphInfoButton();
-    const nodesCount = await graph.getGraphInfoNodesCount();
-    const edgesCount = await graph.getGraphInfoEdgesCount();
-    expect(parseInt(nodesCount ?? "0", 10)).toBe(2);
-    expect(parseInt(edgesCount ?? "0", 10)).toBe(1);
+    await expect.poll(() => graph.getGraphInfoNodesCount()).toBe("2");
+    await expect.poll(() => graph.getGraphInfoEdgesCount()).toBe("1");
     await apiCall.removeGraph(graphName, "admin");
   });
 
@@ -234,12 +226,9 @@ test.describe("Graph Info Panel Tests", () => {
     await graph.insertQuery(CREATE_QUERY);
     await graph.clickRunQuery();
     await graph.openGraphInfoButton();
-    const initialNodesCount = await graph.getGraphInfoNodesCount();
+    await expect.poll(() => graph.getGraphInfoNodesCount()).toBe("2");
     await graph.deleteElementByName("a");
-    const updatedNodesCount = await graph.getGraphInfoNodesCount();
-    expect(parseInt(updatedNodesCount ?? "0", 10)).toBe(
-      parseInt(initialNodesCount ?? "0", 10) - 1
-    );
+    await expect.poll(() => graph.getGraphInfoNodesCount()).toBe("1");
     await apiCall.removeGraph(graphName);
   });
 
@@ -252,12 +241,9 @@ test.describe("Graph Info Panel Tests", () => {
     await graph.insertQuery(CREATE_QUERY);
     await graph.clickRunQuery();
     await graph.openGraphInfoButton();
-    const initialEdgesCount = await graph.getGraphInfoEdgesCount();
+    await expect.poll(() => graph.getGraphInfoEdgesCount()).toBe("1");
     await graph.deleteElementByName("knows");
-    const updatedEdgesCount = await graph.getGraphInfoEdgesCount();
-    expect(parseInt(updatedEdgesCount ?? "0", 10)).toBe(
-      parseInt(initialEdgesCount ?? "0", 10) - 1
-    );
+    await expect.poll(() => graph.getGraphInfoEdgesCount()).toBe("0");
     await apiCall.removeGraph(graphName);
   });
 

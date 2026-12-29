@@ -12,6 +12,7 @@ import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
+import { holdCanvasCamera, isCanvasCameraSettled } from "@/lib/canvasCamera";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
 import { getNodeExpansionWarning, limitNodeExpansionResult } from "@/lib/graphExpansion";
 import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
@@ -198,6 +199,8 @@ export default function ForceGraph({
         // stored metadata) races the canvas's own deferred zoomToFit, which would
         // otherwise win. Re-apply once that has had its turn.
         const handle = setTimeout(apply, CANVAS_AUTO_ZOOM_DELAY);
+        // Restarted here, or the hold taken when the data was drawn would end just before this restore.
+        holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
 
         return () => clearTimeout(handle);
     }, [canvasRef, viewport, canvasLoaded, dataRevision]);
@@ -220,7 +223,7 @@ export default function ForceGraph({
             const layout = captureCanvasLayout(canvas);
 
             if (layout) {
-                setViewport(canvas.getViewport());
+                if (isCanvasCameraSettled(canvas)) setViewport(canvas.getViewport());
                 setGraphData(layout);
             }
         };
@@ -636,6 +639,7 @@ export default function ForceGraph({
         const write = (incoming: Data, apply: () => void) => {
             void writeCanvasData(canvas, incoming, () => {
                 apply();
+                holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
                 commitCanvasSession(canvas, session);
             }, isCurrent).then(applied => {
                 if (cancelled) return;
