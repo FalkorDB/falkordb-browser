@@ -92,8 +92,9 @@ exclusive with `env.nextauthSecret` and must not name the chart's own Secret.
 - Changing that Secret does **not** restart the pod: `NEXTAUTH_SECRET` is
   injected as an environment variable when the container starts, and the
   `checksum/secret` annotation only hashes the chart's own Secret. Roll it
-  yourself with `kubectl rollout restart deployment/<release>-falkordb-browser`
-  (which signs every session out once).
+  yourself with `kubectl rollout restart deployment/<release>-falkordb-browser --namespace <namespace>`
+  (which signs every session out once). `<namespace>` is `namespaceOverride`, or the
+  release namespace when it is empty.
 
 The same `lookup` caveat applies to a generated `ENCRYPTION_KEY`, so for a fully
 stable `helm template` render also set `encryption.key` or
@@ -295,7 +296,7 @@ Notes:
 - `connection.url` carries a host, a port and credentials and nothing else. A database selector other than `/0`, or any query string, is rejected at startup rather than dropped — the browser only ever talks to database 0.
 - `connection.existingSecret.name` has to name a Secret this chart does not manage. Pointing it at `<release>-falkordb-browser` makes the chart skip the key it would have written while still referencing it, leaving the pod stuck on a key that exists nowhere; the render fails instead.
 - Set `connection.autoConnect: false` to prefill the login form without signing in automatically. The password is then never handed out by the server, so leave `connection.password` unset and omit the password from `connection.url` — otherwise the form is prefilled but the credential still only lives on the server.
-- Changing a Secret referenced through `connection.existingSecret` (or `encryption.existingSecret` / `nextauth.existingSecret`) does **not** restart the pod: those values are resolved when the container starts and the deployment's checksum annotations only cover chart-managed objects. Roll it yourself with `kubectl rollout restart deployment/<release>-falkordb-browser`.
+- Changing a Secret referenced through `connection.existingSecret` (or `encryption.existingSecret` / `nextauth.existingSecret`) does **not** restart the pod: those values are resolved when the container starts and the deployment's checksum annotations only cover chart-managed objects. Roll it yourself with `kubectl rollout restart deployment/<release>-falkordb-browser --namespace <namespace>`.
 - **Security:** with `autoConnect` enabled, anyone who can reach the browser reaches the database with these credentials. Enable it only where the browser itself is access-controlled, and prefer a read-only FalkorDB user.
 
 ### Installation with resource limits
