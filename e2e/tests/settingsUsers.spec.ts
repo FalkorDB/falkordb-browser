@@ -575,7 +575,7 @@ test.describe('@Config Settings users tests', () => {
         }
     });
 
-    for (const scenario of ["untouched", "interacted", "explicit target", "auto-connect pending", "auto-connect failed"] as const) {
+    for (const scenario of ["untouched", "interacted", "explicit target", "transient authenticated session", "auto-connect pending", "auto-connect failed"] as const) {
         test(`@admin Self-password change after shared sign-out: ${scenario}`, async ({ browser: playwrightBrowser }) => {
             const username = getRandomString("passwordRace");
             const oldPassword = `Old1!${crypto.randomUUID()}`;
@@ -587,6 +587,7 @@ test.describe('@Config Settings users tests', () => {
             });
             let releasePatch: (() => void) | undefined;
             let releaseAutoConnect: (() => void) | undefined;
+            let releaseDiscovery: (() => void) | undefined;
             let created = false;
             try {
                 const createdUser = await apiCall.createUserWithStatus({ username, role: "Admin", password: oldPassword }, "admin");
@@ -602,7 +603,8 @@ test.describe('@Config Settings users tests', () => {
                     },
                 });
                 expect(signIn.ok()).toBe(true);
-                expect((await (await context.request.get(`${origin}/api/auth/session`)).json()).user.username).toBe(username);
+                const initialSession = await (await context.request.get(`${origin}/api/auth/session`)).json();
+                expect(initialSession.user.username).toBe(username);
 
                 const page = await context.newPage();
                 const sibling = await context.newPage();
@@ -661,20 +663,52 @@ test.describe('@Config Settings users tests', () => {
                 const login = new LoginPage(page);
                 if (scenario === "interacted") {
                     await login.hostField.fill("draft.example");
-                } else if (scenario === "explicit target") {
+                } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
                     await page.evaluate(() => {
                         window.history.replaceState(null, "", "/login?host=explicit.example");
                     });
                     await expect(login.hostField).toHaveValue("explicit.example");
+                    if (scenario === "transient authenticated session") {
+                        let returnStaleSession = true;
+                        await page.route("**/api/**", route => route.abort());
+                        await page.route("**/api/auth/session", route => returnStaleSession
+                            ? route.fulfill({ json: initialSession })
+                            : route.continue());
+                        const discoveryHeld = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+                        const discoveryStarted = page.waitForRequest(request =>
+                            new URL(request.url()).pathname === "/api/connections");
+                        await page.route("**/api/connections", async route => {
+                            await discoveryHeld;
+                            await route.abort();
+                        });
+                        await page.evaluate(() => {
+                            const channel = new BroadcastChannel("next-auth");
+                            channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+                            channel.close();
+                        });
+                        await discoveryStarted;
+                        if (!releasePatch) throw new Error("PATCH response barrier was not initialized");
+                        releasePatch();
+                        releasePatch = undefined;
+                        await expect(usersPage.warningToastDescription).toContainText(`Your password for ${username}@localhost:6379 was changed.`);
+                        returnStaleSession = false;
+                        await page.evaluate(() => {
+                            const channel = new BroadcastChannel("next-auth");
+                            channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+                            channel.close();
+                        });
+                    }
                 } else if (scenario === "auto-connect pending") {
                     await autoConnectStarted;
                     await expect(login.autoConnecting).toBeVisible();
                 } else if (scenario === "auto-connect failed") {
                     await expect(login.autoConnectError).toBeVisible();
                 }
-                if (!releasePatch) throw new Error("PATCH response barrier was not initialized");
-                releasePatch();
-                releasePatch = undefined;
+                if (scenario !== "transient authenticated session") {
+                    if (!releasePatch) throw new Error("PATCH response barrier was not initialized");
+                    releasePatch();
+                    releasePatch = undefined;
+                }
 
                 if (scenario === "interacted") {
                     await expect(usersPage.warningToastDescription).toContainText(`Your password for ${username}@localhost:6379 was changed.`);
@@ -697,7 +731,7 @@ test.describe('@Config Settings users tests', () => {
                     await expect(login.tlsToggle).not.toBeChecked();
                 } else if (scenario === "interacted") {
                     await expect(login.hostField).toHaveValue("draft.example");
-                } else if (scenario === "explicit target") {
+                } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
                     await expect(login.hostField).toHaveValue("explicit.example");
                 }
                 if (scenario === "auto-connect failed") {
@@ -710,6 +744,7 @@ test.describe('@Config Settings users tests', () => {
             } finally {
                 releasePatch?.();
                 releaseAutoConnect?.();
+                releaseDiscovery?.();
                 await context.close();
                 if (created) await removeUsers(apiCall, username);
             }
