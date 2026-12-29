@@ -232,7 +232,7 @@ const swaggerSpec = {
       post: {
         tags: ["Authentication"],
   summary: "Generate JWT Token with Credentials",
-  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`. `expiresAt` must be a valid ISO 8601 date-time no more than 366 days after creation. Omit it or set it to `null` for a non-expiring token.",
+  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`. `expiresAt` must be a valid ISO 8601 date-time no more than 366 days after creation. If `expiresAt` is absent or `null`, `ttlSeconds` determines expiration when provided; a token is non-expiring only when both are omitted.",
         requestBody: {
           required: true,
           content: {
@@ -259,7 +259,7 @@ const swaggerSpec = {
                     type: "string",
                     format: "date-time",
                     nullable: true,
-                    description: "Valid ISO 8601 date-time, at most 366 days after creation. Omit or set to null for no expiration.",
+                    description: "Valid ISO 8601 date-time, at most 366 days after creation. When omitted or null, `ttlSeconds` determines expiration if provided; otherwise the token does not expire.",
                     example: null
                   },
                   ttlSeconds: {

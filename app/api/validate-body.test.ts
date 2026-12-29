@@ -262,7 +262,46 @@ describe("token expiration date validation", () => {
     ]) {
       assert.equal(result.success, false);
       if (!result.success) {
-        assert.match(result.error.issues[0].message, /invalid expiration date/i);
+        assert.deepEqual(
+          result.error.issues.map(({ message }) => message),
+          ["Invalid expiration date"],
+        );
+      }
+    }
+  });
+
+  it("rejects impossible calendar dates while accepting valid leap and non-leap dates", (t) => {
+    t.mock.timers.enable({
+      apis: ["Date"],
+      now: Date.parse("2028-01-01T00:00:00.000Z"),
+    });
+
+    const schemas = [
+      { schema: createToken, body: { name: "x" } },
+      { schema: login, body: {} },
+    ];
+
+    for (const { schema, body } of schemas) {
+      for (const expiresAt of [
+        "2000-02-29T12:00:00Z",
+        "2027-02-28T12:00:00Z",
+        "2028-02-29T12:00:00Z",
+      ]) {
+        assert.equal(schema.safeParse({ ...body, expiresAt }).success, true);
+      }
+      for (const expiresAt of [
+        "2027-02-29T12:00:00Z",
+        "2028-02-30T12:00:00Z",
+        "2100-02-29T12:00:00Z",
+      ]) {
+        const result = schema.safeParse({ ...body, expiresAt });
+        assert.equal(result.success, false);
+        if (!result.success) {
+          assert.deepEqual(
+            result.error.issues.map(({ message }) => message),
+            ["Invalid expiration date"],
+          );
+        }
       }
     }
   });
