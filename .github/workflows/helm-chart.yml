@@ -131,6 +131,18 @@ jobs:
           helm template test helm/falkordb-browser --set namespaceOverride=123 \
             --show-only templates/deployment.yaml | grep -q '^  namespace: "123"$'
 
+          echo "Testing namespaces that --set does not parse as strings..."
+          for name in 0 false; do
+            helm template test helm/falkordb-browser --namespace release-ns --set namespaceOverride="$name" \
+              --show-only templates/deployment.yaml | grep -q "^  namespace: \"$name\"$"
+          done
+
+          echo "Testing an empty or null namespaceOverride uses the release namespace..."
+          for override in 'namespaceOverride=' 'namespaceOverride=null'; do
+            helm template test helm/falkordb-browser --namespace release-ns --set "$override" \
+              --show-only templates/deployment.yaml | grep -q '^  namespace: "release-ns"$'
+          done
+
           echo "Testing default image registry..."
           helm template test helm/falkordb-browser --show-only templates/deployment.yaml | grep -q 'image: "docker.io/falkordb/falkordb-browser:v'
 
@@ -241,10 +253,44 @@ jobs:
           kubectl run test-pod --image=busybox:1.36 --rm -i --restart=Never --command -- \
             sh -c 'wget -O- --timeout=10 http://test-release-falkordb-browser:3000 && echo "✅ Connectivity test passed"'
 
+      - name: Test namespaceOverride
+        run: |
+          set -e
+          kubectl create namespace release-ns
+          kubectl create namespace other-ns
+          install() {
+            helm upgrade --install override-release helm/falkordb-browser \
+              --namespace release-ns \
+              --set namespaceOverride=other-ns \
+              --set persistence.enabled=true \
+              --wait \
+              --timeout 5m
+          }
+          secret() {
+            kubectl get secret override-release-falkordb-browser --namespace other-ns -o jsonpath='{.data}'
+          }
+          install
+          kubectl rollout status deployment/override-release-falkordb-browser --namespace other-ns --timeout=300s
+          leftovers=$(kubectl get deploy,svc,cm,sa,pvc --namespace release-ns \
+            -l app.kubernetes.io/instance=override-release -o name)
+          test -z "$leftovers"
+          # An upgrade must find the generated secrets in the overridden namespace.
+          before=$(secret)
+          install
+          test "$before" = "$(secret)"
+
+      - name: Dump diagnostics when the override test fails
+        if: failure()
+        run: |
+          kubectl get all,pvc --namespace other-ns || true
+          kubectl describe pod --namespace other-ns || true
+          kubectl logs --namespace other-ns -l app.kubernetes.io/instance=override-release --all-containers --tail=200 || true
+
       - name: Cleanup
         if: always()
         run: |
           helm uninstall test-release || true
+          helm uninstall override-release --namespace release-ns || true
 
   package-publish:
     runs-on: ubuntu-latest

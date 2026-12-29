@@ -229,7 +229,7 @@ helm install falkordb-browser ./falkordb-browser \
   --set encryption.key="$(openssl rand -hex 32)"
 ```
 
-To reference an existing Secret in the release namespace instead:
+To reference an existing Secret in the chart's namespace instead:
 
 ```bash
 (umask 077 && openssl rand -hex 32 | tr -d '\n' > encryption-key)
@@ -434,6 +434,12 @@ After deployment, verify sticky sessions are working:
 - **Health checks**: Ensure health check endpoints don't require session affinity
 
 ## Upgrading
+
+> **Warning:** setting or changing `namespaceOverride` on an installed release
+> moves its resources. Helm deletes the old ones, including the chart-managed
+> PVC (and, depending on the storage class, its data), and the new namespace gets
+> newly generated encryption and session secrets. Back up the data and carry the
+> secrets over first.
 
 ```bash
 helm upgrade falkordb-browser ./falkordb-browser
