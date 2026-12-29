@@ -443,9 +443,9 @@ After deployment, verify sticky sessions are working:
 
 > **Warning:** setting or changing `namespaceOverride` on an installed release
 > moves its resources. Helm deletes the old ones, including the chart-managed
-> PVC (and, depending on the storage class, its data), and the new namespace gets
-> newly generated encryption and session secrets. Back up the data and carry the
-> secrets over first.
+> PVC (and, depending on the storage class, its data), and any chart-generated
+> encryption and session secrets are generated anew. Back up the data and carry
+> those secrets over first, and create any `existingSecret` in the new namespace.
 
 ```bash
 helm upgrade falkordb-browser ./falkordb-browser
