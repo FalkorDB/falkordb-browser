@@ -2,6 +2,12 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Connection details
+
+Long deployment addresses in the header or mobile connection details are
+truncated to fit. The copy button still copies the full address and, for
+cluster or Sentinel deployments, the topology details.
+
 ## Graph information and completion
 
 The Graph Info panel lists the selected graph's property keys. The main and
