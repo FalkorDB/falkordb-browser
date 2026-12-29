@@ -1,6 +1,7 @@
 # Password reauthentication after self password changes
 
-> Implementation complete in PR #2337.
+> Implementation complete in PR #2337. The follow-up in PR #2418 rejects an unchanged password and
+> reports the result to the tab that changed it.
 
 ## Goal
 
