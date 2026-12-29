@@ -845,15 +845,15 @@ export default function ForceGraph({
         const reconcile = async () => {
             const currentData = canvas.getGraphData();
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
-            // prepareData may mount 2D before the explicit dimension switch below.
-            if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
-            if (!ownsCanvasOperation(canvas, dimensionOperation.session, {
-                canvas: canvasRef.current,
-                session: sessionRef.current,
-                epoch: getConnectionEpoch(),
-            })) return;
             dimensionOperationRef.current = dimensionOperation;
+            // prepareData may mount 2D before the explicit dimension switch below.
             try {
+                if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
+                if (!ownsCanvasOperation(canvas, dimensionOperation.session, {
+                    canvas: canvasRef.current,
+                    session: sessionRef.current,
+                    epoch: getConnectionEpoch(),
+                })) return;
                 await canvas.setDimension(ctxDimension);
             } finally {
                 if (dimensionOperationRef.current === dimensionOperation) dimensionOperationRef.current = undefined;
