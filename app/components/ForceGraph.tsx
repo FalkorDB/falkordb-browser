@@ -6,7 +6,7 @@
 import { Dispatch, SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import type { CanvasDimension, Data, GraphLink, GraphNode, TwoDViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
-import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
+import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
@@ -854,6 +854,10 @@ export default function ForceGraph({
                     session: sessionRef.current,
                     epoch: getConnectionEpoch(),
                 })) return;
+                const activeDimension = getActiveTwoDGraph(canvas) ? "2d" : "3d";
+                if (activeDimension !== activeDimensionRef.current) {
+                    handleCanvasDimensionChange(activeDimension);
+                }
                 await canvas.setDimension(ctxDimension);
             } finally {
                 if (dimensionOperationRef.current === dimensionOperation) dimensionOperationRef.current = undefined;
@@ -890,7 +894,7 @@ export default function ForceGraph({
             clearTimeout(viewportRestoreTimerRef.current);
             viewportRestoreTimerRef.current = undefined;
         };
-    }, [canvasRef, canvasLoaded, ctxLayout, ctxDimension, setCtxDimension, setViewport, toast, check3D, prepareData, getRequestedDimension, approval, graph, activeTabId, data, graphData, dataRevision, viewport]);
+    }, [canvasRef, canvasLoaded, ctxLayout, ctxDimension, setCtxDimension, setViewport, toast, check3D, prepareData, getRequestedDimension, approval, graph, activeTabId, data, graphData, dataRevision, viewport, handleCanvasDimensionChange]);
 
     return (
         <div
