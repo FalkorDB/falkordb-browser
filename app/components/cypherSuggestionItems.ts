@@ -26,8 +26,8 @@ export const isGraphMetadata = (item: SuggestionItem) =>
     ["(label)", "(relationship type)", "(property key)"].includes(item.detail ?? "");
 
 /**
- * Suggestions for a history entry: without the selected graph's schema when the entry belongs to
- * another graph, and empty when the entry, graph or connection changed while they were loading.
+ * Suggestions for a history entry, empty when the entry, graph or connection changed while they
+ * were loading.
  */
 export async function getHistorySuggestions(
     suggest: () => Promise<SuggestionResult>,
@@ -41,8 +41,7 @@ export async function getHistorySuggestions(
         && now.selectedGraph === selectedGraph
         && now.connectionEpoch === connectionEpoch;
     const items = Array.isArray(result) ? result : result.suggestions;
-    const scoped = !query || query.graphName === selectedGraph ? items : items.filter(item => !isGraphMetadata(item));
-    const suggestions = isCurrent ? scoped : [];
+    const suggestions = isCurrent ? items : [];
     return Array.isArray(result) ? suggestions : { ...result, suggestions };
 }
 

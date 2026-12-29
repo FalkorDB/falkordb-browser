@@ -5,10 +5,10 @@ Behavior details for everyday work in FalkorDB Browser. For a tour of every page
 ## Graph information and completion
 
 The Graph Info panel lists the selected graph's property keys. The main and
-query-history editors use those keys for property completion and retrieve
-available procedures from the connected server. When a history entry belongs to a
-different graph, the history editor omits the selected graph's labels, relationship
-types, and property keys rather than suggesting unrelated schema.
+query-history editors use the selected graph's schema for completion and retrieve
+available procedures from the connected server. A history entry's graph name records
+where it last ran; it does not change the schema used for the query that will run on
+the currently selected graph.
 
 ## Automatic query limiting
 

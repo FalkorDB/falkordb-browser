@@ -44,14 +44,14 @@ describe("getHistorySuggestions", () => {
         assert.deepEqual(await getHistorySuggestions(async () => items, () => scope({ query: undefined })), items);
     });
 
-    it("removes another graph's metadata but keeps functions with the same name", async () => {
-        assert.deepEqual(await getHistorySuggestions(async () => items, () => otherGraph), items.slice(3));
+    it("keeps the selected graph's schema suggestions for an entry saved on another graph", async () => {
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => otherGraph), items);
     });
 
-    it("preserves incomplete lists while removing graph metadata", async () => {
+    it("preserves incomplete lists for an entry saved on another graph", async () => {
         assert.deepEqual(
             await getHistorySuggestions(async () => ({ suggestions: items, incomplete: true }), () => otherGraph),
-            { suggestions: items.slice(3), incomplete: true },
+            { suggestions: items, incomplete: true },
         );
     });
 

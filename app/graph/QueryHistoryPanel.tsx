@@ -141,18 +141,14 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
     useEffect(() => { udfSuggestionsRef.current = udfSuggestions; }, [udfSuggestions]);
 
     // Stable language config — getSuggestions reads from refs so it never needs recreation.
-    // Shows graph-based suggestions (labels, relationships, property keys) only when the
-    // query’s graph name matches the currently selected graph.
     const historyLanguageConfig = useMemo((): LanguageConfig => ({
         triggerCharacters: ['.'],
         getSuggestions: async (monacoInstance: Monaco, context, model, position) => {
             const g = graphRef.current;
-            const graphMatches = currentQueryRef.current?.graphName === graphNameRef.current;
             const udfs = udfSuggestionsRef.current;
 
-            // Dot-triggered: property keys only (when graph matches)
+            // Dot-triggered: property keys from the selected graph.
             if (context?.triggerCharacter === '.') {
-                if (!graphMatches) return [];
                 return (g.GraphInfo.PropertyKeys ?? []).map(key => ({
                     insertText: key,
                     label: key,
@@ -176,19 +172,17 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
                 });
             });
 
-            if (graphMatches) {
-                g.GraphInfo.Labels.forEach((_, name) => {
-                    if (!name) return;
-                    items.push({ insertText: name, label: name, kind: monacoInstance.languages.CompletionItemKind.Class, detail: '(label)' });
-                });
-                g.GraphInfo.Relationships.forEach((_, name) => {
-                    if (!name) return;
-                    items.push({ insertText: name, label: name, kind: monacoInstance.languages.CompletionItemKind.Interface, detail: '(relationship type)' });
-                });
-                (g.GraphInfo.PropertyKeys ?? []).forEach(key => {
-                    items.push({ insertText: key, label: key, kind: monacoInstance.languages.CompletionItemKind.Property, detail: '(property key)' });
-                });
-            }
+            g.GraphInfo.Labels.forEach((_, name) => {
+                if (!name) return;
+                items.push({ insertText: name, label: name, kind: monacoInstance.languages.CompletionItemKind.Class, detail: '(label)' });
+            });
+            g.GraphInfo.Relationships.forEach((_, name) => {
+                if (!name) return;
+                items.push({ insertText: name, label: name, kind: monacoInstance.languages.CompletionItemKind.Interface, detail: '(relationship type)' });
+            });
+            (g.GraphInfo.PropertyKeys ?? []).forEach(key => {
+                items.push({ insertText: key, label: key, kind: monacoInstance.languages.CompletionItemKind.Property, detail: '(property key)' });
+            });
 
             // Grammar-aware completions from the engine (inert until the ANTLR
             // grammar is generated), merged in and deduped by label.

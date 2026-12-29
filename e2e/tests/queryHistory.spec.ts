@@ -596,7 +596,7 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
-    test(`@admin history editor hides schema suggestions for a query from another graph`, async () => {
+    test(`@admin history editor uses the selected graph schema for queries from another graph`, async () => {
         const sourceGraph = getRandomString("queryhistory-schema-source");
         const activeGraph = getRandomString("queryhistory-schema-active");
         const created: string[] = [];
@@ -633,15 +633,16 @@ test.describe('Query history Tests', () => {
                 await expect.poll(() => graph.getHistoryPanelValue()).toBe(sourceQuery);
                 await graph.typeInHistoryPanelEditor(prefixQuery);
                 await expect(suggestion("HistoryActVariable")).toBeVisible();
-                await expect(suggestion("HistoryActive")).toHaveCount(0);
-                await expect(suggestion("HistoryActs")).toHaveCount(0);
+                await expect(suggestion("HistoryActive")).toBeVisible();
+                await expect(suggestion("HistoryActs")).toBeVisible();
 
                 await graph.typeInHistoryPanelEditor("CALL db.");
                 await expect(graph.monacoSuggestRows.first()).toBeVisible();
                 await graph.typeInHistoryPanelEditor("MATCH (n) RETURN n.");
-                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
+                await expect(suggestion("activeOnly")).toBeVisible();
+                await expect(suggestion("sourceOnly")).toHaveCount(0);
                 await graph.typeInHistoryPanelEditor("RETURN historyns.");
-                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
+                await expect(suggestion("Dotted")).toBeVisible();
             } finally {
                 try {
                     await browser.closeBrowser();
