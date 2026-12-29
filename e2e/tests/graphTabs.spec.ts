@@ -1460,9 +1460,11 @@ test.describe("@admin Graph tabs", () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
         let release!: () => void;
         const gate = new Promise<void>(resolve => { release = resolve; });
+        let settleHeldList!: () => void;
+        const heldListHandled = new Promise<void>(resolve => { settleHeldList = resolve; });
         let requested = 0;
         const graphListRoute = async (route: Route) => {
             const url = new URL(route.request().url());
@@ -1471,15 +1473,23 @@ test.describe("@admin Graph tabs", () => {
                 return;
             }
             requested += 1;
-            await gate;
-            await route.fulfill({ json: { opts: [graphOne, graphTwo] } });
+            if (requested !== 1) {
+                await route.continue();
+                return;
+            }
+            try {
+                await gate;
+                await route.fulfill({ json: { opts: [graphOne, graphTwo] } });
+            } finally {
+                settleHeldList();
+            }
         };
         await page.route("**/api/graph", graphListRoute);
         try {
             await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
             await expect.poll(() => requested, { timeout: 15000 }).toBeGreaterThan(0);
             await new HeaderComponent(page).clickOnSettingsBtn();
-            await tutorial.clickReplayTutorial();
+            expect(await tutorial.clickReplayTutorial()).toBe(true);
             await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
             release();
             await page.waitForLoadState("networkidle");
@@ -1490,6 +1500,7 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
         } finally {
             release();
+            if (requested > 0) await heldListHandled;
             await page.unroute("**/api/graph", graphListRoute);
         }
     });
