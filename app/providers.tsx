@@ -2767,6 +2767,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const handleFetchOptions = useCallback(async (options?: { clear?: boolean }) => {
     // Only connection resets clear the list, even while recovery blocks fetching.
     if (options?.clear) setGraphNames(undefined);
+    if (statusRef.current !== "authenticated") return;
     // Recovery readiness is a dependency, so the fetch effect retries once it settles.
     if (!tutorialRecoveryReady) return;
     if (indicator === "offline" || tutorialOpen) return;
@@ -2778,7 +2779,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => getConnectionEpoch() === epoch
+    const isCurrent = () => statusRef.current === "authenticated"
+      && getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
       && optionsSeqRef.current === oseq;
     const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;
@@ -2792,6 +2794,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       gToast({ title: "Error", description: "Failed to fetch graphs", variant: "destructive" });
       return null;
     });
+
+    if (!isCurrent()) return;
 
     // GRAPH.LIST omits offloaded graphs and the selector merges the stubs back
     // in, so settle the stubs first: publishing the list on its own would take
