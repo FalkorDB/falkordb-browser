@@ -86,7 +86,18 @@ export async function POST(
     }
 
     const graph = session.client.selectGraph(graphId);
-    const batchText = await fs.promises.readFile(storedUpload.filePath, "utf-8");
+    let batchText: string;
+    try {
+      batchText = await fs.promises.readFile(storedUpload.filePath, "utf-8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return NextResponse.json(
+          { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." },
+          { status: 404, headers: getCorsHeaders(request) }
+        );
+      }
+      throw error;
+    }
 
     try {
       const count = await executeCypherBatch(graph, batchText, {

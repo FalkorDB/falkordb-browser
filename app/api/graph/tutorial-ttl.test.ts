@@ -109,17 +109,14 @@ describe("renewTutorialDemoGraph (#2387)", () => {
     assert.equal(await renewTutorialDemoGraph(fakeClient({ expire: () => 0 }), "tutorial-social-demo-a1", 600), false);
   });
 
-  it("falls back to a plain renewal on a server older than Redis 7.0, which has no XX", async () => {
+  it("does not fall back to an unconditional renewal when XX is unsupported", async () => {
     const calls: Call[] = [];
-    const old = (_key: unknown, _ms: unknown, mode: unknown) => {
-      if (mode) throw new ErrorReply("ERR syntax error");
-      return 1;
-    };
-    assert.equal(await renewTutorialDemoGraph(fakeClient({ expire: old }, calls), "tutorial-social-demo-a1", 600), true);
-    assert.deepEqual(calls, [
-      ["pexpire", "tutorial-social-demo-a1", 600_000, "XX"],
-      ["pexpire", "tutorial-social-demo-a1", 600_000, undefined],
-    ]);
+    const unsupported = () => { throw new ErrorReply("ERR syntax error"); };
+    await assert.rejects(
+      renewTutorialDemoGraph(fakeClient({ expire: unsupported }, calls), "tutorial-social-demo-a1", 600),
+      /syntax error/,
+    );
+    assert.deepEqual(calls, [["pexpire", "tutorial-social-demo-a1", 600_000, "XX"]]);
   });
 
   it("does not hide a refused command or a lost connection behind the fallback", async () => {

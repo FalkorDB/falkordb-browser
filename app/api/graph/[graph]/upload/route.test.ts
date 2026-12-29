@@ -66,8 +66,8 @@ function configure(t: TestContext) {
     },
   };
   globalThis.__cypherUploadFixture = fixture;
-  t.mock.method(console, "error", () => {});
-  return { fixture, queries };
+  const loggedError = t.mock.method(console, "error", () => {});
+  return { fixture, queries, loggedError };
 }
 
 async function createUpload(t: TestContext, extension: string, content: string) {
@@ -171,7 +171,36 @@ test("reports a failing statement and does not execute later statements", async 
 test("reports a missing stored file without executing queries", async t => {
   const { queries } = configure(t);
   const response = await POST(request(JSON.stringify({ fileId: `${randomUUID()}.cypher` })), params);
+  assert.equal(response.status, 404);
+  const body = await response.json();
+  assert.equal(body.code, "STAGED_UPLOAD_MISSING");
+  assert.match(body.message, /already processed or expired.*check the graph/i);
+  assert.equal(response.headers.get("vary"), "Origin");
+  assert.deepEqual(queries, []);
+});
+
+test("logs unexpected file read failures and returns 500", async t => {
+  const { queries, loggedError } = configure(t);
+  await fs.mkdir(directory, { recursive: true });
+  const id = `${randomUUID()}.cypher`;
+  const file = path.join(directory, id);
+  await fs.mkdir(file);
+  t.after(() => fs.rmdir(file));
+  const response = await POST(request(JSON.stringify({ fileId: id })), params);
   assert.equal(response.status, 500);
   assert.equal((await response.json()).message, "Failed to upload graph data.");
+  assert.equal(loggedError.mock.calls.length, 1);
+  assert.equal((loggedError.mock.calls[0].arguments[0] as NodeJS.ErrnoException).code, "EISDIR");
   assert.deepEqual(queries, []);
+});
+
+test("a retry after a processed upload does not execute the batch again", async t => {
+  const { queries } = configure(t);
+  const { id } = await createUpload(t, ".cypher", "RETURN 1;");
+  const body = JSON.stringify({ fileId: id });
+  assert.equal((await POST(request(body), params)).status, 200);
+  const retry = await POST(request(body), params);
+  assert.equal(retry.status, 404);
+  assert.match((await retry.json()).message, /already processed or expired.*check the graph/i);
+  assert.deepEqual(queries, ["RETURN 1"]);
 });
