@@ -80,9 +80,9 @@ export default class HeaderComponent extends BasePage {
         await interactWhenVisible(this.falkorDBLogo, (el) => el.click(), "Click FalkorDB Logo");
     }
 
-    async clickOnGraphsButton(): Promise<void> {
+    async clickOnGraphsButton(expectedUrl: string = urls.graphUrl): Promise<void> {
         await interactWhenVisible(this.graphsButton, (el) => el.click(), "Click Graphs Button", 1000, 15);
-        await waitForURL(this.page, urls.graphUrl);
+        await waitForURL(this.page, expectedUrl);
     }
 
     async clickOnHelpBtn(): Promise<void> {

@@ -42,7 +42,7 @@ test("@admin chat forwards a bounded UDF catalog", async ({ page }) => {
     await page.goto(`${baseUrl}/udf`);
     const udf = new UdfPage(page);
     await expect.poll(() => udf.getLibraryNames()).toContain("lib_65");
-    await udf.clickOnGraphsButton();
+    await udf.clickOnGraphsButton(`${baseUrl}/graph`);
     const chat = new ChatComponent(page);
     await chat.selectGraphByName(graphName);
     await chat.openChat();
