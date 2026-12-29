@@ -134,18 +134,15 @@ export function getNodeExpansionCompleteness(
 export function limitNodeExpansionResult<T extends { data?: unknown[] }>(
   result: T,
   limit: number
-): { result: T; truncated: boolean } {
+): T {
   assertLimit(limit);
   const data = result.data;
   if (!Array.isArray(data)) {
     throw new TypeError("Node expansion query returned invalid result data.");
   }
   if (limit === 0 || data.length <= limit) {
-    return { result, truncated: false };
+    return result;
   }
 
-  return {
-    result: { ...result, data: data.slice(0, limit) },
-    truncated: true,
-  };
+  return { ...result, data: data.slice(0, limit) };
 }

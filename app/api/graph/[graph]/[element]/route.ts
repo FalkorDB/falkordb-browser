@@ -74,7 +74,7 @@ export async function GET(
           ? serverLimitAfter?.serverLimit ?? null
           : null
       );
-      const { result: boundedResult } = limitNodeExpansionResult(result, limit);
+      const boundedResult = limitNodeExpansionResult(result, limit);
 
       return NextResponse.json(
         { result: boundedResult, completeness },

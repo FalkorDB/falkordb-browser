@@ -2811,8 +2811,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const isCurrent = () => tutorialActivationRef.current === tutorialActivation
       && getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
-      && optionsSeqRef.current === oseq
-      && !tutorialActivationRef.current.open;
+      && optionsSeqRef.current === oseq;
     const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;
     const gInd = (i: "online" | "offline") => { if (isCurrent()) setIndicator(i); };
 

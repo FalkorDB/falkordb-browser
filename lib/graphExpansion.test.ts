@@ -155,9 +155,8 @@ describe("node expansion limits", () => {
 
     const limited = limitNodeExpansionResult(result, 2);
 
-    assert.deepEqual(limited.result.data, [{ id: 1 }, { id: 2 }]);
-    assert.equal(limited.result.metadata, result.metadata);
-    assert.equal(limited.truncated, true);
+    assert.deepEqual(limited.data, [{ id: 1 }, { id: 2 }]);
+    assert.equal(limited.metadata, result.metadata);
   });
 
   it("does not claim truncation when exactly the configured number of rows return", () => {
@@ -165,8 +164,7 @@ describe("node expansion limits", () => {
 
     const limited = limitNodeExpansionResult(result, 2);
 
-    assert.equal(limited.result, result);
-    assert.equal(limited.truncated, false);
+    assert.equal(limited, result);
   });
 
   it("does not limit or warn for the zero-means-infinity setting", () => {
@@ -174,8 +172,7 @@ describe("node expansion limits", () => {
 
     const limited = limitNodeExpansionResult(result, 0);
 
-    assert.equal(limited.result, result);
-    assert.equal(limited.truncated, false);
+    assert.equal(limited, result);
   });
 
   it("rejects a malformed query reply with no data array", () => {

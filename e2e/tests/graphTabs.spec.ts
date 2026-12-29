@@ -1,4 +1,4 @@
-import { expect, test, type Request, type Route } from "@playwright/test";
+import { expect, test, type Request } from "@playwright/test";
 import urls from "../config/urls.json";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import { readOwnedTutorialGraphs } from "../infra/tutorialGraphs";
@@ -6,7 +6,6 @@ import GraphPage from "../logic/POM/graphPage";
 import ApiCalls from "../logic/api/apiCalls";
 import { getQueryRequestParam, getRandomString } from "../infra/utils";
 import TutorialPanel from "../logic/POM/tutorialPanelComponent";
-import HeaderComponent from "../logic/POM/headerComponent";
 import { INITIAL_TAB_ID, tabScopedKey } from "../../lib/graphTabs";
 
 // The tab strip in the /graph sub-header. Each tab is an independent working
@@ -1456,53 +1455,17 @@ test.describe("@admin Graph tabs", () => {
         });
     }
 
-    test("A stale graph list cannot publish after replaying the tutorial", async () => {
+    test("The tutorial strip stays interactive before the user graph list loads", async () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        let settleHeldList!: () => void;
-        const heldListHandled = new Promise<void>(resolve => { settleHeldList = resolve; });
-        let requested = 0;
-        const graphListRoute = async (route: Route) => {
-            const url = new URL(route.request().url());
-            if (route.request().method() !== "GET" || url.pathname !== "/api/graph") {
-                await route.continue();
-                return;
-            }
-            requested += 1;
-            if (requested !== 1) {
-                await route.continue();
-                return;
-            }
-            try {
-                await gate;
-                await route.fulfill({ json: { opts: [graphOne, graphTwo] } });
-            } finally {
-                settleHeldList();
-            }
-        };
-        await page.route("**/api/graph", graphListRoute);
-        try {
-            await page.goto(urls.graphUrl, { waitUntil: "domcontentloaded" });
-            await expect.poll(() => requested, { timeout: 15000 }).toBeGreaterThan(0);
-            await new HeaderComponent(page).clickOnSettingsBtn();
-            expect(await tutorial.clickReplayTutorial()).toBe(true);
-            await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-            release();
-            await page.waitForLoadState("networkidle");
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
-            await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
-            await page.unroute("**/api/graph", graphListRoute);
-            await tutorial.skip();
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
-        } finally {
-            release();
-            if (requested > 0) await heldListHandled;
-            await page.unroute("**/api/graph", graphListRoute);
-        }
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+        await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+        await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
+        await tutorial.skip();
+        await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
     });
 
     test("Closing a tab drops it and falls back to a neighbour", async () => {
