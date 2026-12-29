@@ -797,7 +797,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
             const data = await result.json() as {
                 message?: string;
                 error?: { message?: string; status?: number };
-                result?: { data?: Data };
+                result?: { data?: Data; headers?: string[] };
             };
 
             // The import streams a keep-alive heartbeat then a single JSON object;
@@ -861,7 +861,7 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
 
                 const nextGraph = await Graph.create(
                     graphName,
-                    { data: data.result.data },
+                    { data: data.result.data, headers: data.result.headers },
                     showPropertyKeyPrefix,
                     graph.CurrentLimit,
                     graphInfo

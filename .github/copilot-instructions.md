@@ -59,7 +59,8 @@ changes (`coverage/patch`). Details: README "Testing", `.github/scripts/coverage
 That is the floor; your own bar is **95%** for the lines you change.
 The gate supports legacy and FalkorDB 4.x/6.x matrix jobs, requires each coverage
 upload (including Docker), and reads the current target branch's trigger requirements
-when run. A pull request tests the 6.x line only unless it changes server-sensitive code
+when run. After a partial re-run, a job that did not run again counts by its earlier
+attempt. A pull request tests the 6.x line only unless it changes server-sensitive code
 (`.github/scripts/falkordb-lines.mjs`, whose path list the gate applies from the default
 branch); such a pull request is measured on its own 6.x uploads. Pushes test both lines.
 It tolerates unrelated base advances but fails closed if workflow definitions change

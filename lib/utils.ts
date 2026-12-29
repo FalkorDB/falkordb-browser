@@ -355,7 +355,7 @@ export type UserFriendlyMessage = {
   syntaxError?: SyntaxErrorInfo;
 };
 
-export type ConnectionType = "Standalone" | "Cluster" | "Sentinel";
+export type { ConnectionType } from "./connectionInfo.ts";
 
 export interface ClusterNodeInfo {
   host: string;

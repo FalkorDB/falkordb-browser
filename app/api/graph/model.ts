@@ -322,30 +322,36 @@ export class GraphInfo {
   }
 }
 
-/** Returns true when a DataCell contains an element with the given id.
+/** A query can also return a map with a `nodes` key, which is a path only when it holds a list. */
+function isPathCell(cell: DataCell): cell is PathCell {
+  return !!cell && typeof cell === "object" && "nodes" in cell && Array.isArray(cell.nodes);
+}
+
+/** Returns true when a DataCell contains the node (`isNode`) or relationship with the given id.
+ *  The server numbers nodes and relationships separately, so an id alone can match both.
  *  Handles NodeCell, LinkCell, PathCell, and homogeneous arrays of each.
  *  PathCell members live inside `.nodes[]` / `.edges[]` and have no top-level `id`. */
-function cellContainsElementId(cell: DataCell, elementId: number): boolean {
+function cellContainsElement(cell: DataCell, elementId: number, isNode: boolean): boolean {
   if (!cell || typeof cell !== "object") return false;
-  if (Array.isArray(cell)) return cell.some((c) => cellContainsElementId(c as DataCell, elementId));
-  if ("nodes" in cell && Array.isArray((cell as PathCell).nodes)) {
-    const path = cell as PathCell;
-    return (
-      path.nodes.some((n) => n.id === elementId) ||
-      (path.edges?.some((e) => e.id === elementId) ?? false)
-    );
+  if (Array.isArray(cell)) return cell.some((c) => cellContainsElement(c as DataCell, elementId, isNode));
+  if (isPathCell(cell)) {
+    return (isNode ? cell.nodes : cell.edges ?? []).some((e) => e.id === elementId);
   }
-  return "id" in cell && (cell as NodeCell | LinkCell).id === elementId;
+  return (isNode ? "labels" : "relationshipType") in cell && (cell as NodeCell | LinkCell).id === elementId;
 }
 
-/** Type guard: a NodeCell always carries a `labels` array. */
-function isNodeCell(cell: NodeCell | LinkCell): cell is NodeCell {
-  return "labels" in cell;
-}
+type UpdateProperties = (properties: NodeCell["properties"]) => NodeCell["properties"];
 
-/** Type guard: a LinkCell carries `relationshipType` but no `labels`. */
-function isLinkCell(cell: NodeCell | LinkCell): cell is LinkCell {
-  return !("labels" in cell);
+/** The cell with the properties of the given node (`isNode`) or relationship updated wherever it appears. */
+function updateCellProperties(cell: DataCell, elementId: number, isNode: boolean, update: UpdateProperties): DataCell {
+  if (!cellContainsElement(cell, elementId, isNode)) return cell;
+  if (Array.isArray(cell)) return cell.map((c) => updateCellProperties(c, elementId, isNode, update)) as DataCell;
+  const updateMatch = <T extends NodeCell | LinkCell>(element: T): T =>
+    element.id === elementId ? { ...element, properties: update(element.properties) } : element;
+  if (isPathCell(cell)) {
+    return isNode ? { ...cell, nodes: cell.nodes.map(updateMatch) } : { ...cell, edges: cell.edges?.map(updateMatch) };
+  }
+  return updateMatch(cell as NodeCell | LinkCell);
 }
 
 export class Graph {
@@ -526,7 +532,7 @@ export class Graph {
 
   public static async create(
     id: string,
-    results: { data: Data },
+    results: { data: Data; headers?: string[] },
     showPropertyKeyPrefix: boolean,
     currentLimit: number,
     graphInfo?: GraphInfo,
@@ -795,16 +801,24 @@ export class Graph {
   }
 
   public async extend(
-    results: { data: Data },
+    results: { data: Data; headers?: string[] },
     collapsed = false,
     isMerge = false
   ): Promise<(Node | Link)[]> {
     const newElements: (Node | Link)[] = [];
-    const { data } = results;
+    const { data, headers } = results;
 
     if (data?.length) {
       if (data[0] instanceof Object) {
-        this.columns = Object.keys(data[0]);
+        const ordered = [...new Set(headers ?? [])];
+        data.forEach((row) => {
+          Object.keys(row).forEach((key) => {
+            if (!ordered.includes(key)) ordered.push(key);
+          });
+        });
+        this.columns = isMerge
+          ? [...new Set([...this.columns, ...ordered])]
+          : ordered;
       }
 
       if (isMerge) {
@@ -1083,7 +1097,7 @@ export class Graph {
           if (
             cell &&
             typeof cell === "object" &&
-            elements.some((element) => cellContainsElementId(cell, element.id))
+            elements.some((element) => cellContainsElement(cell, element.id, "labels" in element))
           ) {
             return [key, undefined];
           }
@@ -1097,6 +1111,7 @@ export class Graph {
         return Object.fromEntries(newRow);
       })
       .filter((row) => row !== undefined);
+    this.columns = this.columns.filter((column) => this.data.some((row) => column in row));
   }
 
   public async removeLabel(label: string, selectedElement: Node, updateData = true) {
@@ -1125,7 +1140,7 @@ export class Graph {
             if (
               cellToCheck &&
               typeof cellToCheck === "object" &&
-              cellContainsElementId(cell, selectedElement.id) &&
+              cellContainsElement(cell, selectedElement.id, true) &&
               "labels" in cellToCheck
             ) {
               // Use map + spread so only the matching node is updated immutably;
@@ -1217,7 +1232,7 @@ export class Graph {
             if (
               cellToCheck &&
               typeof cellToCheck === "object" &&
-              cellContainsElementId(cell, selectedElement.id) &&
+              cellContainsElement(cell, selectedElement.id, true) &&
               "labels" in cellToCheck
             ) {
               // Spread labels to avoid mutating the original array (shallow copy
@@ -1273,91 +1288,16 @@ export class Graph {
   }
 
   public removeProperty(key: string, id: number, type: boolean) {
-    this.Data = this.Data.map((row) => {
-      const newRow = Object.entries(row).map(([k, cell]) => {
-        if (!cell || typeof cell !== "object") return [k, cell];
-
-        // PathCell: delete the property from the matching node or edge inside the path.
-        if (!Array.isArray(cell) && "nodes" in cell && Array.isArray((cell as PathCell).nodes)) {
-          const path = cell as PathCell;
-          const nodeIdx = path.nodes.findIndex((n) => n.id === id);
-          if (nodeIdx !== -1) {
-            const updatedProps = { ...path.nodes[nodeIdx].properties };
-            delete updatedProps[key];
-            return [k, { ...path, nodes: path.nodes.map((n, i) => i === nodeIdx ? { ...n, properties: updatedProps } : n) }];
-          }
-          const edgeIdx = (path.edges ?? []).findIndex((e) => e.id === id);
-          if (edgeIdx !== -1) {
-            const updatedProps = { ...path.edges![edgeIdx].properties };
-            delete updatedProps[key];
-            return [k, { ...path, edges: path.edges!.map((e, i) => i === edgeIdx ? { ...e, properties: updatedProps } : e) }];
-          }
-          return [k, cell];
-        }
-
-        // NodeCell / NodeCell[] / LinkCell / LinkCell[]
-        // 'id' in cellToCheck narrows from DataCell to NodeCell | LinkCell so the
-        // type guards receive a correctly-typed argument without a pre-cast.
-        const cellToCheck = Array.isArray(cell) && cell.length > 0 ? cell[0] : cell;
-        if (
-          cellToCheck &&
-          typeof cellToCheck === "object" &&
-          'id' in cellToCheck &&
-          cellContainsElementId(cell, id) &&
-          (type ? isNodeCell(cellToCheck) : isLinkCell(cellToCheck))
-        ) {
-          if (Array.isArray(cell)) {
-            cell.forEach(c => 'id' in c && c.id === id && delete (c as NodeCell | LinkCell).properties[key]);
-          } else delete cellToCheck.properties[key];
-
-          return [k, cell];
-        }
-
-        return [k, cell];
-      });
-      return Object.fromEntries(newRow);
-    });
+    this.updateProperties(id, type, ({ [key]: _removed, ...rest }) => rest);
   }
 
   public setProperty(key: string, val: Value, id: number, type: boolean) {
-    this.Data = this.Data.map((row) =>
-      Object.fromEntries(
-        Object.entries(row).map(([k, cell]) => {
-          if (!cell || typeof cell !== "object") return [k, cell];
+    this.updateProperties(id, type, (properties) => ({ ...properties, [key]: val }));
+  }
 
-          // PathCell: update the matching node or edge inside the path.
-          if (!Array.isArray(cell) && "nodes" in cell && Array.isArray((cell as PathCell).nodes)) {
-            const path = cell as PathCell;
-            if (path.nodes.some((n) => n.id === id)) {
-              return [k, { ...path, nodes: path.nodes.map((n) => n.id === id ? { ...n, properties: { ...n.properties, [key]: val } } : n) }];
-            }
-            if (path.edges?.some((e) => e.id === id)) {
-              return [k, { ...path, edges: path.edges!.map((e) => e.id === id ? { ...e, properties: { ...e.properties, [key]: val } } : e) }];
-            }
-            return [k, cell];
-          }
-
-          // NodeCell[] / LinkCell[]: map to avoid mutating the original array.
-          // Apply the same type guard used for single cells so a node id that
-          // collides with an edge id (or vice versa) in the same row is not updated.
-          // 'id' in c narrows from DataCell to NodeCell | LinkCell before matchFn.
-          if (Array.isArray(cell)) {
-            const matchFn = (c: NodeCell | LinkCell) =>
-              c.id === id && (type ? isNodeCell(c) : isLinkCell(c));
-            if (!cell.some(c => 'id' in c && matchFn(c))) return [k, cell];
-            return [k, cell.map(c => 'id' in c && matchFn(c)
-              ? { ...c, properties: { ...c.properties, [key]: val } }
-              : c)];
-          }
-
-          // Single NodeCell / LinkCell: 'id' in narrows cell to NodeCell | LinkCell.
-          if ('id' in cell && cell.id === id && (type ? isNodeCell(cell) : isLinkCell(cell))) {
-            return [k, { ...cell, properties: { ...cell.properties, [key]: val } }];
-          }
-
-          return [k, cell];
-        })
-      )
-    );
+  private updateProperties(id: number, isNode: boolean, update: UpdateProperties) {
+    this.Data = this.Data.map((row) => Object.fromEntries(
+      Object.entries(row).map(([column, cell]) => [column, updateCellProperties(cell, id, isNode, update)])
+    ));
   }
 }
