@@ -111,9 +111,14 @@ export default function ForceGraph({
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const pendingViewportRestoreRef = useRef(Boolean(viewport));
     const activeDimensionRef = useRef<CanvasDimension>("2d");
-    const threeDSessionRef = useRef<{ graph: Graph; data: GraphData; tabId: string } | undefined>(undefined);
+    const layoutRevisionRef = useRef(0);
+    const threeDSessionRef = useRef<{ graph: Graph; data: GraphData; tabId: string; layoutRevision: number } | undefined>(undefined);
     const pendingForceFitRef = useRef<(() => void) | undefined>(undefined);
     const forceFitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+    useLayoutEffect(() => {
+        layoutRevisionRef.current += 1;
+    }, [ctxLayout]);
 
     useEffect(() => () => {
         clearTimeout(viewportRestoreTimerRef.current);
@@ -143,6 +148,7 @@ export default function ForceGraph({
                     graph: sessionRef.current.graph,
                     data: sessionRef.current.data,
                     tabId: sessionRef.current.tabId,
+                    layoutRevision: layoutRevisionRef.current,
                 };
                 pendingViewportRestoreRef.current = false;
                 setViewport?.(undefined);
@@ -156,7 +162,12 @@ export default function ForceGraph({
         const sameSession = threeDSession?.graph === currentSession.graph
             && threeDSession.data === currentSession.data
             && threeDSession.tabId === currentSession.tabId;
+        const sameLayout = threeDSession?.layoutRevision === layoutRevisionRef.current;
         threeDSessionRef.current = undefined;
+        if (sameSession && sameLayout) {
+            pendingViewportRestoreRef.current = false;
+            return;
+        }
         if (sameSession) {
             pendingViewportRestoreRef.current = false;
             setViewport?.(undefined);
@@ -167,12 +178,18 @@ export default function ForceGraph({
         const canvas = canvasRef.current;
         if (!canvas) return;
 
+        const fitSession = { ...sessionRef.current, epoch: getConnectionEpoch() };
         const fit = () => {
             if (pendingForceFitRef.current !== fit) return;
             pendingForceFitRef.current = undefined;
             forceFitTimerRef.current = undefined;
             if (canvasRef.current !== canvas || activeDimensionRef.current !== "2d"
-                || !ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) return;
+                || fitSession.restore !== sessionRef.current.restore
+                || !ownsCanvasOperation(canvas, fitSession, {
+                    canvas: canvasRef.current,
+                    session: sessionRef.current,
+                    epoch: getConnectionEpoch(),
+                })) return;
             holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
             canvas.zoomToFit();
         };
