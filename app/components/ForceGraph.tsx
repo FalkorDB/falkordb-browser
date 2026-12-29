@@ -13,6 +13,7 @@ import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
 import { holdCanvasCamera, isCanvasCameraSettled } from "@/lib/canvasCamera";
+import type { CanvasSession } from "@/lib/canvasSession";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
 import { getNodeExpansionWarning } from "@/lib/graphExpansion";
 import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
@@ -111,6 +112,10 @@ export default function ForceGraph({
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const pendingViewportRestoreRef = useRef(Boolean(viewport));
     const activeDimensionRef = useRef<CanvasDimension>("2d");
+    const dimensionOperationRef = useRef<{
+        dimension: CanvasDimension;
+        session: CanvasSession;
+    } | undefined>(undefined);
     const layoutRevisionRef = useRef(0);
     const threeDSessionRef = useRef<{ graph: Graph; data: GraphData; tabId: string; layoutRevision: number } | undefined>(undefined);
     const pendingForceFitRef = useRef<(() => void) | undefined>(undefined);
@@ -137,6 +142,17 @@ export default function ForceGraph({
     }, [canvasRef]);
 
     const handleCanvasDimensionChange = useCallback((dimension: CanvasDimension) => {
+        const currentCanvas = canvasRef.current;
+        const operation = dimensionOperationRef.current;
+        const operationMatchesDimension = operation?.dimension === dimension
+            || (operation?.dimension === "3d" && dimension === "2d");
+        if (!currentCanvas || !operation || !operationMatchesDimension
+            || !ownsCanvasOperation(currentCanvas, operation.session, {
+                canvas: canvasRef.current,
+                session: sessionRef.current,
+                epoch: getConnectionEpoch(),
+            })) return;
+
         const previousDimension = activeDimensionRef.current;
         activeDimensionRef.current = dimension;
         if (dimension !== "2d") {
@@ -822,12 +838,26 @@ export default function ForceGraph({
         if (!canvas || !canvasLoaded || dataPendingRef.current) return undefined;
 
         let superseded = false;
+        const dimensionOperation = {
+            dimension: ctxDimension,
+            session: { graph, data, tabId: activeTabId, epoch: getConnectionEpoch(), restore: graphData },
+        };
         const reconcile = async () => {
             const currentData = canvas.getGraphData();
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
             // prepareData may mount 2D before the explicit dimension switch below.
             if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
-            await canvas.setDimension(ctxDimension);
+            if (!ownsCanvasOperation(canvas, dimensionOperation.session, {
+                canvas: canvasRef.current,
+                session: sessionRef.current,
+                epoch: getConnectionEpoch(),
+            })) return;
+            dimensionOperationRef.current = dimensionOperation;
+            try {
+                await canvas.setDimension(ctxDimension);
+            } finally {
+                if (dimensionOperationRef.current === dimensionOperation) dimensionOperationRef.current = undefined;
+            }
             if (superseded || getRequestedDimension() !== ctxDimension
                 || activeDimensionRef.current !== ctxDimension) return;
 
@@ -856,10 +886,11 @@ export default function ForceGraph({
 
         return () => {
             superseded = true;
+            if (dimensionOperationRef.current === dimensionOperation) dimensionOperationRef.current = undefined;
             clearTimeout(viewportRestoreTimerRef.current);
             viewportRestoreTimerRef.current = undefined;
         };
-    }, [canvasRef, canvasLoaded, ctxLayout, ctxDimension, setCtxDimension, setViewport, toast, check3D, prepareData, getRequestedDimension, approval, data, graphData, dataRevision, viewport]);
+    }, [canvasRef, canvasLoaded, ctxLayout, ctxDimension, setCtxDimension, setViewport, toast, check3D, prepareData, getRequestedDimension, approval, graph, activeTabId, data, graphData, dataRevision, viewport]);
 
     return (
         <div

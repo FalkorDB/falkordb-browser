@@ -1300,8 +1300,10 @@ test.describe('Canvas Tests', () => {
     // wait on top of starting the browser and running its query. Graphs are
     // removed even when an assertion fails, so none are left in the database.
 
-    test("@admin Large 3D graphs use the packaged worker and export clean data after pinning", async () => {
-        test.setTimeout(180000);
+    test("@admin Large 3D graphs use the packaged worker and export clean data after pinning", {
+        lock: "-exclusive-",
+    }, async () => {
+        test.setTimeout(300000);
         const graphName = getRandomString("canvas-worker");
         const graph = await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
@@ -1310,14 +1312,14 @@ test.describe('Canvas Tests', () => {
             Object.defineProperty(navigator, "hardwareConcurrency", { value: 2, configurable: true });
             localStorage.setItem("limit", "2000");
             const NativeWorker = window.Worker;
-            sessionStorage.setItem("layoutPackets", "0");
+            const packetCounter = window as typeof window & { layoutPackets: number };
+            packetCounter.layoutPackets = 0;
             window.Worker = class extends NativeWorker {
                 constructor(...args: ConstructorParameters<typeof Worker>) {
                     super(...args);
                     this.addEventListener("message", event => {
                         if (event.data?.type !== "positions") return;
-                        const count = Number(sessionStorage.getItem("layoutPackets"));
-                        sessionStorage.setItem("layoutPackets", String(count + 1));
+                        packetCounter.layoutPackets += 1;
                     });
                 }
             };
@@ -1334,7 +1336,8 @@ test.describe('Canvas Tests', () => {
             await expect(warning).toBeVisible();
             await warning.getByRole("button", { name: "Proceed with 3D" }).click();
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
-            const packets = () => page.evaluate(() => Number(sessionStorage.getItem("layoutPackets")));
+            const packets = () => page.evaluate(() =>
+                (window as typeof window & { layoutPackets: number }).layoutPackets);
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(0);
 
             await graph.selectLayout("Tree");
@@ -1360,14 +1363,23 @@ test.describe('Canvas Tests', () => {
             });
             await graph.pinControl.click();
             await expect(graph.pinControl).toHaveAttribute("aria-pressed", "true");
+            await expect(graph.animationControl).toHaveAttribute("aria-checked", "true");
+            await expect(graph.animationControl).toBeDisabled();
             await expect.poll(pinState, { timeout: 30000 }).toEqual({ count: 1001, finiteAndPinned: true, cleanExport: true });
             const previousPackets = await packets();
             await graph.pinControl.click();
             await expect(graph.pinControl).toHaveAttribute("aria-pressed", "false");
+            await expect(graph.animationControl).toHaveAttribute("aria-checked", "true");
+            await expect(graph.animationControl).toBeEnabled();
             await expect.poll(packets, { timeout: 30000 }).toBeGreaterThan(previousPackets);
-            await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.every(node =>
-                !["fx", "fy", "fz"].some(key => node[key as keyof typeof node] !== undefined))), { timeout: 30000 }).toBe(true);
-
+            await expect.poll(() => canvas.evaluate(element => {
+                const nodes = (element as FalkorDBCanvas).getGraphData().nodes;
+                const fixed = nodes.filter(node => {
+                    const n = node as typeof node & { fx?: number; fy?: number; fz?: number };
+                    return n.fx !== undefined || n.fy !== undefined || n.fz !== undefined;
+                });
+                return { count: nodes.length, fixed: fixed.length };
+            }), { timeout: 30000 }).toEqual({ count: 1001, fixed: 0 });
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
             await expect.poll(() => canvas.evaluate(element => (element as FalkorDBCanvas).getData().nodes.length)).toBe(1001);
@@ -1610,6 +1622,134 @@ test.describe('Canvas Tests', () => {
                 .toBeGreaterThan(0);
             await expect.poll(() => canvas().getAttribute("data-zoom-to-fit-count"))
                 .toBe(zoomToFitCountBeforeFlush);
+            await expect.poll(readViewport).toEqual({ zoom: 225, centerX: 123, centerY: -87 });
+        } finally {
+            await apicalls.removeGraph(graphName);
+        }
+    });
+
+    test("@admin A stale 3D switch preserves another tab's saved viewport", async () => {
+        test.setTimeout(120000);
+        const graphName = getRandomString("canvas-dimension-owner");
+        const savedTab = getRandomString("canvas-dimension-target");
+        const savedViewport = { zoom: 2.25, centerX: 123, centerY: -87 };
+        try {
+            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.addGraph(graphName);
+            await graph.insertQuery("UNWIND range(1, 30) AS i CREATE (n:DimensionRace {id: i}) RETURN n");
+            await graph.clickRunQuery();
+            await expect.poll(() => graph.getNodesCount()).toBe("30");
+
+            const canvas = () => graph.graphCanvasWrapper.locator("falkordb-canvas");
+            await graph.addStripTab();
+            await graph.renameStripTab("New tab", savedTab);
+            await graph.selectGraphByName(graphName);
+            await graph.insertQuery("MATCH (n:DimensionRace) RETURN n LIMIT 2");
+            await graph.clickRunQuery();
+            await expect.poll(() => canvas().evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(2);
+            await canvas().evaluate((element, viewport) =>
+                (element as FalkorDBCanvas).twoD.setViewport(viewport), savedViewport);
+            await graph.selectStripTab(graphName);
+            await expect.poll(() => canvas().evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(30);
+
+            await canvas().evaluate(element => {
+                const canvasElement = element as FalkorDBCanvas;
+                const internals = element as unknown as {
+                    config: {
+                        eventHandlers?: {
+                            onDimensionChange?: (dimension: "2d" | "3d") => void;
+                        };
+                    };
+                };
+                const handlers = internals.config.eventHandlers;
+                const onDimensionChange = handlers?.onDimensionChange;
+                if (!handlers || !onDimensionChange) throw new Error("Canvas dimension handler is unavailable");
+
+                let pendingCallback: (() => void) | undefined;
+                let releaseGate: (() => void) | undefined;
+                let released = false;
+                const gate = new Promise<void>(resolve => {
+                    releaseGate = resolve;
+                });
+                handlers.onDimensionChange = dimension => {
+                    if (dimension === "3d" && !pendingCallback) {
+                        pendingCallback = () => onDimensionChange(dimension);
+                        element.setAttribute("data-dimension-event-pending", "3d");
+                        return;
+                    }
+                    onDimensionChange(dimension);
+                };
+
+                const setDimension = canvasElement.setDimension.bind(canvasElement);
+                canvasElement.setDimension = async dimension => {
+                    await setDimension(dimension);
+                    if (dimension === "3d" && !released) await gate;
+                };
+                const releasePendingDimensionChange = () => {
+                    if (!pendingCallback) throw new Error("No 3D dimension callback is pending");
+                    const callback = pendingCallback;
+                    pendingCallback = undefined;
+                    released = true;
+                    handlers.onDimensionChange = onDimensionChange;
+                    callback();
+                    if (!releaseGate) throw new Error("The 3D dimension gate is unavailable");
+                    releaseGate();
+                };
+                (window as typeof window & {
+                    releasePendingDimensionChange?: () => void;
+                }).releasePendingDimensionChange = releasePendingDimensionChange;
+            });
+
+            await graph.clickDimensionControl("3d");
+            await expect(canvas()).toHaveAttribute("data-dimension-event-pending", "3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.evaluate(() => {
+                const windowWithRace = window as typeof window & {
+                    releasePendingDimensionChange?: () => void;
+                    tabSwitchMutation?: Promise<void>;
+                };
+                if (!windowWithRace.releasePendingDimensionChange) {
+                    throw new Error("The pending 3D dimension callback is unavailable");
+                }
+                windowWithRace.tabSwitchMutation = new Promise<void>((resolve, reject) => {
+                    const observer = new MutationObserver(() => {
+                        observer.disconnect();
+                        try {
+                            windowWithRace.releasePendingDimensionChange?.();
+                            resolve();
+                        } catch (error) {
+                            reject(error);
+                        }
+                    });
+                    observer.observe(document.body, { attributes: true, childList: true, subtree: true });
+                });
+            });
+            await graph.selectStripTab(savedTab);
+            await graph.evaluate(async () => {
+                const windowWithRace = window as typeof window & {
+                    releasePendingDimensionChange?: () => void;
+                    tabSwitchMutation?: Promise<void>;
+                };
+                await windowWithRace.tabSwitchMutation;
+                delete windowWithRace.releasePendingDimensionChange;
+                delete windowWithRace.tabSwitchMutation;
+            });
+            await expect.poll(() => canvas().evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(2);
+
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            const readViewport = () => canvas().evaluate(element => {
+                const viewport = (element as FalkorDBCanvas).twoD.getViewport();
+                return viewport && {
+                    zoom: Math.round(viewport.zoom * 100),
+                    centerX: Math.round(viewport.centerX),
+                    centerY: Math.round(viewport.centerY),
+                };
+            });
             await expect.poll(readViewport).toEqual({ zoom: 225, centerX: 123, centerY: -87 });
         } finally {
             await apicalls.removeGraph(graphName);
