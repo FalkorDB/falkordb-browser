@@ -610,33 +610,37 @@ test.describe('Query history Tests', () => {
 
             try {
                 const sourceQuery = "CREATE (n:HistorySource { sourceOnly: 1 }) RETURN n";
-                const activeQuery = "CREATE (n:HistoryActive { activeOnly: 1 }) RETURN n";
+                const activeQuery = "CREATE (n:HistoryActive { activeOnly: 1 })-[:HistoryActs]->(:`historyns.Dotted`) RETURN n";
                 await graph.selectGraphByName(sourceGraph);
                 await graph.runQueries([sourceQuery]);
                 await graph.selectGraphByName(activeGraph);
                 await graph.runQueries([activeQuery]);
+                await expect(graph.graphInfoLabel("HistoryActive")).toBeVisible();
                 await graph.clickQueryHistoryButton();
                 await graph.clickHistoryGraphFilter(sourceGraph);
+                const suggestion = (text: string) => graph.monacoSuggestRows.filter({ hasText: text });
+                // The variable matches the typed prefix in every graph, so its row proves the list is ready.
+                const prefixQuery = "MATCH (HistoryActVariable) RETURN HistoryAct";
+
+                await graph.selectQueryInHistory(activeQuery);
+                await expect.poll(() => graph.getHistoryPanelValue()).toBe(activeQuery);
+                await graph.typeInHistoryPanelEditor(prefixQuery);
+                await expect(suggestion("HistoryActVariable")).toBeVisible();
+                await expect(suggestion("HistoryActive")).toBeVisible();
+                await expect(suggestion("HistoryActs")).toBeVisible();
+
                 await graph.selectQueryInHistory(sourceQuery);
-                await graph.clickHistoryPanelEditor();
+                await expect.poll(() => graph.getHistoryPanelValue()).toBe(sourceQuery);
+                await graph.typeInHistoryPanelEditor(prefixQuery);
+                await expect(suggestion("HistoryActVariable")).toBeVisible();
+                await expect(suggestion("HistoryActive")).toHaveCount(0);
+                await expect(suggestion("HistoryActs")).toHaveCount(0);
 
-                const page = await browser.getPage();
-                await page.keyboard.press("Control+a");
-                await page.keyboard.type("CALL db.");
-                expect(await graph.waitForSuggestWidget(5000)).toBe(true);
+                await graph.typeInHistoryPanelEditor("CALL db.");
                 await expect(graph.monacoSuggestRows.first()).toBeVisible();
-
-                await page.keyboard.press("Escape");
-                await page.keyboard.press("Control+a");
-                await page.keyboard.type("MATCH (n) RETURN ");
-                await page.keyboard.press("Control+Space");
-                expect(await graph.waitForSuggestWidget(5000)).toBe(true);
-                await expect(graph.monacoSuggestRows.first()).toBeVisible();
-                await expect(graph.monacoSuggestRows.filter({ hasText: "HistoryActive" })).toHaveCount(0);
-
-                await page.keyboard.press("Escape");
-                await page.keyboard.press("Control+a");
-                await page.keyboard.type("MATCH (n) RETURN n.");
+                await graph.typeInHistoryPanelEditor("MATCH (n) RETURN n.");
+                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
+                await graph.typeInHistoryPanelEditor("RETURN historyns.");
                 expect(await graph.waitForSuggestWidget(2000)).toBe(false);
             } finally {
                 try {
@@ -681,10 +685,7 @@ test.describe('Query history Tests', () => {
             await graph.clickRunQuery(false);
             await graph.clickQueryHistoryButton();
             await expect(graph.historyTab("Profile")).toBeDisabled();
-            await graph.clickHistoryPanelEditor();
-            const page = await browser.getPage();
-            await page.keyboard.press("Control+a");
-            await page.keyboard.type("MATCH (n) RETURN n.");
+            await graph.typeInHistoryPanelEditor("MATCH (n) RETURN n.");
 
             const suggestVisible = await graph.waitForSuggestWidget(5000);
             expect(suggestVisible).toBe(true);

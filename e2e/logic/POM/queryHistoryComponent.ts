@@ -375,6 +375,13 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.historyPanelEditor, (el) => el.click(), `history panel editor`);
     }
 
+    /** Replaces the history panel editor's text with real key presses, which is what opens its suggestions. */
+    async typeInHistoryPanelEditor(text: string): Promise<void> {
+        await this.historyPanelEditor.getByRole("textbox").focus();
+        await this.page.keyboard.press("Control+a");
+        await this.page.keyboard.type(text);
+    }
+
     /** Open the Monaco find widget in the focused editor via Ctrl+F. */
     async openFindWidget(): Promise<void> {
         await this.page.keyboard.press('Control+f');

@@ -231,12 +231,10 @@ test("times out stalled live model requests", async (t) => {
     const pending = POST(post({ key: "sk-test" }));
     await fetchStarted;
     t.mock.timers.tick(3_999);
-    let settled = false;
-    void pending.then(() => { settled = true; });
-    await Promise.resolve();
-    assert.equal(settled, false);
+    assert.equal(fetchSignal?.aborted, false);
 
     t.mock.timers.tick(1);
+    assert.equal(fetchSignal?.aborted, true);
     const response = await pending;
     assert.equal(response.status, 504);
     assert.deepEqual(await response.json(), {

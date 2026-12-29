@@ -38,9 +38,13 @@ test("@admin chat forwards a bounded UDF catalog", async ({ page }) => {
   const graphUrl = `${baseUrl}/api/graph/${graphName}`;
   expect((await page.request.post(graphUrl, { headers: { Origin: new URL(baseUrl).origin } })).ok()).toBe(true);
   try {
-    await page.goto(`${baseUrl}/graph?graph=${encodeURIComponent(graphName)}`);
+    // The chat sends the catalog it has at that moment, and only the UDF page shows that it has loaded.
+    await page.goto(`${baseUrl}/udf`);
+    const udf = new UdfPage(page);
+    await expect.poll(() => udf.getLibraryNames()).toContain("lib_65");
+    await udf.clickOnGraphsButton();
     const chat = new ChatComponent(page);
-    await expect(new UdfPage(page).udfNavButton).toBeVisible();
+    await chat.selectGraphByName(graphName);
     await chat.openChat();
     await chat.fillChatInput("Which functions can I use?");
     await chat.clickChatSendButton();

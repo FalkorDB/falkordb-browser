@@ -16,6 +16,8 @@ registerHooks({
             compilerOptions: {
                 module: ts.ModuleKind.ESNext,
                 target: ts.ScriptTarget.ES2022,
+                inlineSourceMap: true,
+                inlineSources: true,
             },
         }).outputText;
         return { format: "module", source, shortCircuit: true };

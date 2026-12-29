@@ -63,7 +63,7 @@ test.describe("Upload Graph – Cypher batch", () => {
     await graph.selectGraphByName(graphName);
     await expect(graph.graphInfoLabel("City")).toHaveCount(0);
     await graph.uploadGraphData(graphName, "cypher", CYPHER_FIXTURE);
-    expect(await graph.toast.textContent()).toContain("Upload completed");
+    await expect(graph.toast).toContainText("Upload completed");
     await expect(graph.graphInfoLabel("City")).toBeVisible();
     await expect(graph.nodesCount).toHaveText("3");
     await expect(graph.propertyKeysCount).toHaveText("2");
@@ -100,7 +100,7 @@ test.describe("Upload Graph – Cypher batch", () => {
     });
     await expect(graph.uploadConfirm).toBeEnabled();
     await graph.clickUploadConfirm();
-    expect(await graph.toast.textContent()).toContain("Upload completed");
+    await expect(graph.toast).toContainText("Upload completed");
 
     const discardedResult = await apiCall.runQuery(
       graphName,
@@ -685,12 +685,9 @@ test.describe("Upload Graph – Load CSV", () => {
         });
         await page.route("**/api/csv-temp/blob-key", route => route.fulfill({ status: 204 }));
 
-        await graph.openUploadDialog(graphName);
-        await graph.selectUploadTab("csv");
-        await graph.setUploadFile(CSV_FIXTURE);
-        await graph.csvUploadTempConfirm.click();
-        await expect.poll(() => requests.map(({ action }) => action)).toEqual(["create", "upload", "complete"]);
+        await graph.uploadCsvToTemp(graphName, CSV_FIXTURE);
         await expect(graph.loadCsvRunConfirm).toBeVisible();
+        expect(requests.map(({ action }) => action)).toEqual(["create", "upload", "complete"]);
         if (!isFirefox) expect(requests.map(({ httpVersion }) => httpVersion)).toEqual(["2.0", "2.0", "2.0"]);
         for (const request of requests) {
           expect(request.method).toBe("POST");
