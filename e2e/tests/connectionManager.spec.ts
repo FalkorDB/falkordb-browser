@@ -452,6 +452,10 @@ test.describe("Connection Manager Tests: own session", () => {
       const graphName = getRandomString("switchSelection");
       await apiCall.addGraph(graphName);
       try {
+        // The page may have loaded an empty list, which disables the selector: load it again.
+        const initialSync = manager.waitForSessionUpdate();
+        await manager.refreshPage();
+        await initialSync;
         // Both connections reach the same server, so the graph is in both lists.
         await graph.clickSelect();
         await graph.clickManage();
