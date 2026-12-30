@@ -871,7 +871,7 @@ export default function ForceGraph({
 
             const restoreViewport = () => {
                 if (superseded || getRequestedDimension() !== "2d"
-                    || !ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) return false;
+                    || !ownsCanvasSession(canvas, dimensionOperation.session)) return false;
                 return setActiveTwoDViewport(canvas, viewport);
             };
             if (!restoreViewport()) return;
