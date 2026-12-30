@@ -322,18 +322,24 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
         return result.ok;
     }, [toast, setIndicator, safeOptions, setOptions, setSelectedValue, selectedValue, sessionRole, buildMetricCells, canRecordHistory, renameOffloadedGraph, supersedeGraphRefreshes]);
 
+    // Graphs that stay in the list stay selected, or a refresh would take the target from an open
+    // dialog. A connection switch empties the list first, so no selection reaches another server.
     const handleSetRows = useCallback((opts: string[]) => {
-        setRows(opts.map((opt) => {
-            const baseCell = sessionRole === "Admin"
-                ? { value: opt, onChange: (value: string) => handleSetOption(value, opt), type: "text" as const }
-                : { value: opt, type: "readonly" as const };
+        setRows((prev) => {
+            const selected = new Set(prev.filter(row => row.checked).map(row => row.name));
 
-            return {
-                checked: false,
-                name: opt,
-                cells: [baseCell, ...buildMetricCells(opt)]
-            };
-        }));
+            return opts.map((opt) => {
+                const baseCell = sessionRole === "Admin"
+                    ? { value: opt, onChange: (value: string) => handleSetOption(value, opt), type: "text" as const }
+                    : { value: opt, type: "readonly" as const };
+
+                return {
+                    checked: selected.has(opt),
+                    name: opt,
+                    cells: [baseCell, ...buildMetricCells(opt)]
+                };
+            });
+        });
     }, [sessionRole, handleSetOption, buildMetricCells]);
 
     useEffect(() => {

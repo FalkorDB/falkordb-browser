@@ -2860,8 +2860,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // refresh for the same connection (a later switch/refresh owns it otherwise).
     if (!isCurrent()) return;
     if (res) {
-      // Manage Graphs rebuilds its rows, unselected, for every new array, so keep an unchanged list.
-      setGraphNames((prev) => (prev?.length === res.opts.length && prev.every((name, i) => name === res.opts[i]) ? prev : res.opts));
+      setGraphNames(res.opts);
       setGraphNamesUnknown(false);
     } else if (options?.clear) {
       setGraphNames([]);

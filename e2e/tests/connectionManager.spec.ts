@@ -446,6 +446,32 @@ test.describe("Connection Manager Tests: own session", () => {
       expect(await session.json()).toMatchObject({ activeConnectionId: secondaryId, user: { role: user.ReadWrite } });
     });
 
+    test(`@admin A graph selected in Manage Graphs is not selected after a connection switch`, async ({ page }) => {
+      const apiCall = new ApiCalls();
+      const graph = new GraphPage(page);
+      const graphName = getRandomString("switchSelection");
+      await apiCall.addGraph(graphName);
+      try {
+        // Both connections reach the same server, so the graph is in both lists.
+        await graph.clickSelect();
+        await graph.clickManage();
+        await graph.clickTableCheckboxByName(graphName);
+        await expect(graph.tableCheckboxByName(graphName)).toBeChecked();
+        await page.keyboard.press("Escape");
+        await expect(graph.tableCheckboxByName(graphName)).toHaveCount(0);
+        const sessionUpdate = manager.waitForSessionUpdate();
+        await manager.openDropdown();
+        await manager.selectConnection(ADMIN_USERNAME);
+        await sessionUpdate;
+        await graph.clickSelect();
+        await graph.clickManage();
+        await expect(graph.tableCheckboxByName(graphName)).toBeVisible();
+        await expect(graph.tableCheckboxByName(graphName)).not.toBeChecked();
+      } finally {
+        await apiCall.removeGraph(graphName, "admin");
+      }
+    });
+
     test(`@admin A connection removal interrupted by a network error can be retried`, async ({ page }) => {
       await manager.openDropdown();
       const inactiveId = await manager.getConnectionId(ADMIN_USERNAME);
