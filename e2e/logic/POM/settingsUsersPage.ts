@@ -418,6 +418,10 @@ export default class SettingsUsersPage extends BasePage {
     return interactWhenVisible(this.passwordField, (el) => el.inputValue(), "password input");
   }
 
+  async getEditPasswordFieldValue(): Promise<string> {
+    return interactWhenVisible(this.editNewPasswordField, (el) => el.inputValue(), "new password input");
+  }
+
   async getEditSelectedRole(): Promise<string | null> {
     return interactWhenVisible(this.editSelectRoleBtn, (el) => el.textContent(), "edit select role button");
   }
