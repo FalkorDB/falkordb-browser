@@ -31,7 +31,7 @@ Overlapping discovery runs that pin the already-active connection preserve the
 bootstrap marker and do not supersede its graph-list requests; session updates
 are still validated. `lib/active-connection.test.ts` covers the pin decisions.
 
-Every pin discovery makes is recorded in `discoveryPinRef` until React commits it. The effects
+Every discovery pin that changes the id is recorded in `discoveryPinRef` until React commits it. The effects
 of an earlier render can still run in that window; `isPinAwaitingCommit` stops them from writing
 the old id back, which would bump the epoch and make a rejected sync skip its rollback.
 

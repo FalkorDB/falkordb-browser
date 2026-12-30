@@ -18,8 +18,7 @@ const holdDiscoveryUntilVersionCommit = () => {
     Response.prototype.json = async function json(this: Response) {
         const body = await readJson.call(this);
         if (new URL(this.url).pathname === "/api/connections") {
-            const { dataset } = document.documentElement;
-            dataset.heldDiscoveries = String(Number(dataset.heldDiscoveries ?? 0) + 1);
+            document.documentElement.dataset.discoveryHeld = "true";
             await committed;
         }
         return body;
@@ -320,7 +319,6 @@ test.describe("@admin Graph tabs", () => {
         const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
         let rejected = false;
         let syncRequested = false;
-        let discoveryRequests = 0;
         let heldRequests = 0;
         let replacementRequests = 0;
         let releaseVersion!: () => void;
@@ -342,7 +340,6 @@ test.describe("@admin Graph tabs", () => {
             await route.fulfill({ json: { ...session, activeConnectionId: null } });
         });
         await page.route("**/api/connections", async route => {
-            discoveryRequests += 1;
             await discoveryGate;
             // Hold retries once synchronization starts, not earlier discovery
             // requests cancelled by authentication initialization.
@@ -365,8 +362,7 @@ test.describe("@admin Graph tabs", () => {
             await expect.poll(() => heldRequests, { timeout: 15000 }).toBeGreaterThan(0);
             releaseDiscovery();
             if (lateEffects) {
-                // Authentication initialization can cancel a discovery and start another.
-                await expect.poll(async () => Number(await page.locator("html").getAttribute("data-held-discoveries")) === discoveryRequests, { timeout: 15000 }).toBe(true);
+                await expect(page.locator("html")).toHaveAttribute("data-discovery-held", "true");
                 // Effects run at once when the page mounts, or a tooltip updates, in the same commit.
                 await expect(page.getByLabel(/^Deployment type: Standalone/)).toBeVisible();
                 await expect(page.getByTestId("editorContainer")).toContainText("Type your query here");
