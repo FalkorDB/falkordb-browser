@@ -34,6 +34,7 @@ test.describe("Upload Graph – Cypher batch", () => {
   let browser: BrowserWrapper;
   let apiCall: ApiCalls;
   let graphName: string | undefined;
+  let otherGraphName: string | undefined;
 
   test.beforeEach(async () => {
     browser = new BrowserWrapper();
@@ -41,17 +42,17 @@ test.describe("Upload Graph – Cypher batch", () => {
   });
 
   test.afterEach(async () => {
-    const graphToRemove = graphName;
+    const graphsToRemove = [graphName, otherGraphName].filter((name) => name !== undefined);
     graphName = undefined;
+    otherGraphName = undefined;
 
     // Close first: a live graph page polls graph info, and that poll
     // re-creates a graph deleted out from under it.
     try {
       await browser.closeBrowser();
     } finally {
-      if (graphToRemove) {
-        expect((await apiCall.removeGraph(graphToRemove, "admin")).message).toMatch(/deleted|empty key/i);
-      }
+      const removals = await Promise.all(graphsToRemove.map((name) => apiCall.removeGraph(name, "admin")));
+      removals.forEach(({ message }) => expect(message).toMatch(/deleted|empty key/i));
     }
   });
 
@@ -171,11 +172,11 @@ test.describe("Upload Graph – Cypher batch", () => {
   uncertainFailures.forEach(({ failure, fail }) => test(`@admin A ${failure} reuses the staged upload on retry`, async () => {
     graphName = getRandomString("uploadUncertain");
     await apiCall.addGraph(graphName);
-    const removedGraph = getRandomString("uploadRemoved");
-    await apiCall.addGraph(removedGraph);
+    otherGraphName = getRandomString("uploadOther");
+    await apiCall.addGraph(otherGraphName);
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     const page = await browser.getPage();
-    let graphNames = [removedGraph, graphName];
+    let graphNames = [otherGraphName, graphName];
     await page.route("**/api/graph", (route) => route.fulfill({ json: { opts: graphNames } }));
     await page.clock.install();
     await browser.navigateTo(urls.graphUrl);
@@ -201,10 +202,9 @@ test.describe("Upload Graph – Cypher batch", () => {
     await expect(graph.errorToast).toContainText("Upload state uncertain");
     // A 5xx answer disables the button until the next status check, and the graph list is refreshed
     // within a minute. The list has changed by then; the graph being uploaded to must stay selected.
-    await apiCall.removeGraph(removedGraph, "admin");
     graphNames = [graphName];
     await page.clock.fastForward(60_000);
-    await expect(graph.tableCheckboxByName(removedGraph)).toHaveCount(0);
+    await expect(graph.tableCheckboxByName(otherGraphName)).toHaveCount(0);
     await graph.clickUploadConfirm();
     await expect(graph.toast).toContainText("Retry accepted");
     await expect(graph.uploadConfirm).toBeHidden();
