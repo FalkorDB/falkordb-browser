@@ -1,7 +1,8 @@
 name: Desktop app
 
-# Builds the Electron app on every OS. On pull requests, pushes and manual runs
-# the installers are only uploaded as workflow artifacts. When a GitHub release
+# Builds the Electron app on every OS (on Linux only for a pull request). On
+# pull requests, pushes and manual runs the installers are only uploaded as
+# workflow artifacts. When a GitHub release
 # is published, they are also attached to that release, so its page lists a
 # download for each OS. The release notes, the Docker image release and the
 # Helm chart are left alone.
@@ -64,7 +65,10 @@ jobs:
       matrix:
         # macos-latest is Apple silicon (mac-arm64), macos-15-intel builds for
         # Intel Macs (mac-x64). Each runner builds its own architecture natively.
-        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+        # A pull request builds on Linux only (the job that lints and uploads
+        # coverage); pushes to main and staging, releases and manual runs build
+        # on every OS.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "macos-15-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
