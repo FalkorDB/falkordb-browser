@@ -206,7 +206,7 @@ test("a retry after a processed upload does not execute the batch again", async 
   assert.deepEqual(queries, ["RETURN 1"]);
 });
 
-test("a retry while the batch is still running does not execute it again", async t => {
+test("a retry while the batch is still running does not execute it again", { timeout: 30_000 }, async t => {
   const { fixture, queries } = configure(t);
   assert.ok(!(fixture.session instanceof NextResponse));
   const started = Promise.withResolvers<void>();
