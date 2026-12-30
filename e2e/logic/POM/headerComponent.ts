@@ -103,11 +103,11 @@ export default class HeaderComponent extends BasePage {
         return this.page.locator('//div[@id="about"]');
     }
 
-    private get graphsCountLoader(): Locator {
+    public get graphsCountLoader(): Locator {
         return this.page.getByTestId("graphsCountLoader");
     }
 
-    private get graphsCountValue(): Locator {
+    public get graphsCountValue(): Locator {
         return this.page.getByTestId("graphsCountValue");
     }
 

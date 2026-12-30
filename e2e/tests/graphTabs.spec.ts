@@ -6,6 +6,7 @@ import GraphPage from "../logic/POM/graphPage";
 import ApiCalls from "../logic/api/apiCalls";
 import { getQueryRequestParam, getRandomString } from "../infra/utils";
 import TutorialPanel from "../logic/POM/tutorialPanelComponent";
+import HeaderComponent from "../logic/POM/headerComponent";
 import { INITIAL_TAB_ID, tabScopedKey } from "../../lib/graphTabs";
 
 // The tab strip in the /graph sub-header. Each tab is an independent working
@@ -610,6 +611,75 @@ test.describe("@admin Graph tabs", () => {
             releaseSync();
         }
     });
+
+    for (const responseStatus of [200, 500]) {
+        test(`A ${responseStatus} graph list response after sign-out cannot update provider state`, async () => {
+            test.setTimeout(60_000);
+            await browser.createNewPage(GraphPage);
+            const page = await browser.getPage();
+            const header = new HeaderComponent(page);
+            await page.setViewportSize({ width: 1400, height: 900 });
+            await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+            const session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+            let signedOut = false;
+            let releaseDiscovery!: () => void;
+            const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+            let releaseLists!: () => void;
+            const listGate = new Promise<void>(resolve => { releaseLists = resolve; });
+            const heldLists: Request[] = [];
+            let fulfilledLists = 0;
+            await page.route("**/api/auth/session", route => route.fulfill({
+                json: signedOut ? null : { ...session, activeConnectionId: null },
+            }));
+            await page.route("**/api/connections", async route => {
+                await discoveryGate;
+                await route.fulfill({ json: { connections: [] } });
+            });
+            await page.route("**/api/graph", async route => {
+                heldLists.push(route.request());
+                await listGate;
+                await route.fulfill(responseStatus === 200
+                    ? { json: { opts: ["stale-after-signout"] } }
+                    : { status: 500, json: { error: "stale graph list error" } });
+                fulfilledLists += 1;
+            });
+            try {
+                await page.goto(urls.graphUrl);
+                await expect.poll(() => heldLists.length, { timeout: 15000 }).toBeGreaterThan(0);
+                await header.clickOnHelpBtn();
+                await header.clickOnApiDocumentationBtn();
+                await expect(page).toHaveURL(/\/docs/);
+                await expect(header.copyDeploymentButton).toBeVisible();
+                signedOut = true;
+                await page.evaluate(() => {
+                    const channel = new BroadcastChannel("next-auth");
+                    channel.postMessage({ event: "session", data: { trigger: "signout" } });
+                    channel.close();
+                });
+                await expect(header.copyDeploymentButton).toBeHidden();
+                await expect(header.graphsCountLoader).toBeVisible();
+                await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
+                await expect(page.getByTestId("toast-destructive")).toHaveCount(0);
+                releaseLists();
+                await expect.poll(() => fulfilledLists).toBe(heldLists.length);
+                for (const request of heldLists) {
+                    const response = await request.response();
+                    if (!response) throw new Error("Held graph list request did not receive a response");
+                    expect(await response.finished()).toBeNull();
+                }
+                await page.evaluate(() => new Promise<void>(resolve => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                }));
+                await expect(header.graphsCountLoader).toBeVisible();
+                await expect(header.graphsCountValue).toHaveCount(0);
+                await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
+                await expect(page.getByTestId("toast-destructive")).toHaveCount(0);
+            } finally {
+                releaseLists();
+                releaseDiscovery();
+            }
+        });
+    }
 
     test("Delayed same-connection discovery does not replay a restored query", async () => {
         test.setTimeout(90_000);
