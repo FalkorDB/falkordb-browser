@@ -170,6 +170,8 @@ connection ID until the active connection is loaded. A connection switch never
 restores tabs from a different connection's storage prefix.
 If timeout configuration does not respond within five seconds, restoration uses
 the 60-second fallback.
+A restored tab opens on its saved view while its query runs again. If you pick
+another view in the meantime, it stays when the results arrive.
 
 ## Tutorial samples
 
