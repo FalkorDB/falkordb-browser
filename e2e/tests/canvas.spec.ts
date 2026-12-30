@@ -959,7 +959,7 @@ test.describe('Canvas Tests', () => {
             ["connected", 1, 2],
             ["empty", 0, 1],
         ] as const) {
-            const response = await graph.runQueryAndExpandNode(graphName, `MATCH (hub:Hub {name:'${hub}'}) RETURN hub LIMIT 1`);
+            const response = await graph.queryAndExpandHub(graphName, hub);
             expect(response.ok()).toBe(true);
             const body = await response.json();
             expect(body.completeness).toBe("unknown");
@@ -1001,7 +1001,7 @@ test.describe('Canvas Tests', () => {
             ["at", 2, false],
             ["above", 2, true],
         ] as const) {
-            const response = await graph.runQueryAndExpandNode(graphName, `MATCH (hub:Hub {name:'${hub}'}) RETURN hub LIMIT 1`);
+            const response = await graph.queryAndExpandHub(graphName, hub);
             expect(response.ok()).toBe(true);
             expect((await response.json()).completeness).toBe(isTruncated ? "truncated" : "complete");
             if (isTruncated) {
@@ -1023,7 +1023,7 @@ test.describe('Canvas Tests', () => {
                 const response = await route.fetch();
                 await route.fulfill({ response, json: { ...await response.json(), completeness } });
             });
-            await graph.runQueryAndExpandNode(graphName, `MATCH (hub:Hub {name:'${hub}'}) RETURN hub LIMIT 1`);
+            await graph.queryAndExpandHub(graphName, hub);
             if (hub === "empty") await expect(graph.toast.filter({ hasText: "No neighbors found" })).toBeVisible();
             await graph.waitForCanvasNodeCount(expectedNodes);
             if (completeness === "possibly-truncated") {
@@ -1037,7 +1037,7 @@ test.describe('Canvas Tests', () => {
 
         // A canvas that refuses the drawing explains why. The warning must not take that message's place.
         await graph.failSwitchTo2DDuringExpansion(isExpansion);
-        await graph.runQueryAndExpandNode(graphName, "MATCH (hub:Hub {name:'above'}) RETURN hub LIMIT 1");
+        await graph.queryAndExpandHub(graphName, "above");
         await expect(graph.errorToast).toContainText("Could not switch to the 2D view");
         await expect(graph.expansionWarning).toHaveCount(0);
         await page.unroute(isExpansion);
@@ -1045,7 +1045,7 @@ test.describe('Canvas Tests', () => {
         await page.evaluate(() => localStorage.setItem("expansionLimit", "0"));
         await browser.navigateTo(page.url());
         await graph.waitForSelectedGraphInUrl(graphName);
-        const unlimited = await graph.runQueryAndExpandNode(graphName, "MATCH (hub:Hub {name:'above'}) RETURN hub LIMIT 1");
+        const unlimited = await graph.queryAndExpandHub(graphName, "above");
         expect(unlimited.ok()).toBe(true);
         expect(new URL(unlimited.url()).searchParams.get("expansionLimit")).toBe("0");
         expect((await unlimited.json()).completeness).toBe("complete");

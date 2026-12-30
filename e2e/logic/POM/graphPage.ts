@@ -707,11 +707,15 @@ export default class GraphPage extends BasePage {
     }, count);
   }
 
-  /** Runs `query`, which returns a single node, expands that node and returns the answer to its expansion. */
-  async runQueryAndExpandNode(graphName: string, query: string): Promise<Response> {
-    await this.insertQuery(query);
+  /** Shows only the `Hub` node called `name`, expands it and returns the answer to its expansion. */
+  async queryAndExpandHub(graphName: string, name: string): Promise<Response> {
+    await this.insertQuery(`MATCH (hub:Hub {name:'${name}'}) RETURN hub LIMIT 1`);
     await this.clickRunQuery(false);
-    await this.waitForCanvasNodeCount(1);
+    // By name: the canvas may still show the single node of the previous query.
+    await this.page.waitForFunction((hub) => {
+      const nodes = (window as unknown as { graph?: () => { nodes?: { data?: { name?: string } }[] } }).graph?.().nodes;
+      return nodes?.length === 1 && nodes[0].data?.name === hub;
+    }, name);
     await this.clickCenterControl();
     const [node] = await this.readNodesScreenPositions();
     const matchesExpansion = isNodeExpansionUrl(graphName);
