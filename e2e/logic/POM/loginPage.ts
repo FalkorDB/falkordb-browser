@@ -62,6 +62,10 @@ export default class LoginPage extends HeaderComponent {
     return this.page.getByTestId("loginAutoConnectError");
   }
 
+  public get autoConnectRetry(): Locator {
+    return this.page.getByTestId("loginAutoConnectRetry");
+  }
+
   public get preconfiguredError(): Locator {
     return this.page.getByTestId("loginPreconfiguredError");
   }
