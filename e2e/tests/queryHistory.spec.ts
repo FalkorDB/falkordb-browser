@@ -125,8 +125,7 @@ test.describe('Query history Tests', () => {
             // A click on the one-line view puts the caret at the end of the restored query.
             await graph.blurMainEditor();
             await expect(graph.editorContainer.locator(".view-line")).toHaveCount(1);
-            await graph.editorContainer.click({ position: { x: 60, y: 10 } });
-            await page.keyboard.type("0");
+            await graph.clickMainEditorLineAndType("0");
             await expect(graph.editorContainer).toHaveAttribute("data-value", `${edited}0`);
 
             const request = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/graph/${graphName}`);
@@ -147,14 +146,10 @@ test.describe('Query history Tests', () => {
             await graph.selectGraphByName(graphName);
             await graph.insertQuery(query);
             await expect(graph.editorContainer).toHaveAttribute("data-value", query);
-            await graph.editorMaximize.click();
-            const dialogEditor = page.getByRole("dialog").locator(".monaco-editor").first();
-            await expect(dialogEditor).toBeVisible();
-            await graph.editorMinimize.click();
-            await expect(dialogEditor).toBeHidden();
+            await graph.maximizeAndMinimizeEditor();
 
             await graph.clickEditorInput();
-            await page.keyboard.press("Shift+Enter");
+            await graph.pressEditorKey("Shift+Enter");
             await expect(graph.editorContainer).toHaveAttribute("data-value", new RegExp(`^${query}\\r?\\n$`));
             const request = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/graph/${graphName}`);
             await graph.pressMainEditorRunShortcut();
@@ -176,10 +171,7 @@ test.describe('Query history Tests', () => {
             await graph.setLoadCsvBody("RETURN count(row)");
             await graph.clickUploadCancel();
             await expect(graph.uploadConfirm).toBeHidden();
-            await expect(async () => {
-                await page.keyboard.press("Escape");
-                await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 500 });
-            }).toPass();
+            await graph.closeDialogs();
             await graph.selectGraphByName(graphName);
             await graph.insertQuery(query);
             await expect(graph.editorContainer).toHaveAttribute("data-value", query);
@@ -200,10 +192,8 @@ test.describe('Query history Tests', () => {
                 await browser.setPageToFullScreen();
                 await graph.selectGraphByName(graphName);
                 const typeAndRun = async () => {
-                    await page.keyboard.press("Control+End");
                     const request = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/graph/${graphName}`);
-                    await page.keyboard.type("0");
-                    await page.keyboard.press(key);
+                    await graph.typeAtEndAndPress("0", key);
                     return getQueryRequestParam(await request, "query");
                 };
 
@@ -217,7 +207,7 @@ test.describe('Query history Tests', () => {
                 // Both editors show the same shared query, so the main one tells when it was stored.
                 await expect(graph.editorContainer).toHaveAttribute("data-value", "RETURN 2 LIMIT 1");
                 await expect(graph.runQueryHistoryButton).toBeEnabled();
-                await graph.historyPanelEditor.click();
+                await graph.clickHistoryPanelEditor();
                 expect(await typeAndRun()).toBe("RETURN 2 LIMIT 10");
             });
         });

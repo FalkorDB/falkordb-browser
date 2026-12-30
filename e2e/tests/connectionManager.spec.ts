@@ -289,11 +289,13 @@ test.describe("Connection Manager Tests: own session", () => {
   });
 
   test(`@admin Escape still closes the connections menu when an error toast arrived after it opened`, async ({ page }) => {
+    // Worded so that the toast shows it as it is: an unknown message is replaced by a generic one.
+    const lateFailure = "You do not have permission to read the connection details.";
     let failLoad!: () => void;
     const loadFailed = new Promise<void>((resolve) => { failLoad = resolve; });
     await page.route("**/api/connection-info", async (route) => {
       await loadFailed;
-      await route.fulfill({ status: 400, json: { message: "Late failure" } });
+      await route.fulfill({ status: 400, json: { message: lateFailure } });
     });
     const requested = page.waitForRequest("**/api/connection-info");
     await page.goto(urls.graphUrl);
@@ -301,7 +303,7 @@ test.describe("Connection Manager Tests: own session", () => {
     await manager.openDropdown();
     failLoad();
     // The toast takes the first Escape, so the menu may need a second one.
-    await expect(page.getByTestId("toast-destructive")).toBeVisible();
+    await expect(manager.errorToast(lateFailure)).toBeVisible();
     await manager.closeDropdown();
   });
 

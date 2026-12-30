@@ -86,7 +86,7 @@ test.describe("@admin Leave & Save with an invalid 'Store latest interactions' v
         await settings.leaveUnsavedSettings(true);
 
         await expect(settings.invalidMaxSavedMessagesToast).toBeVisible();
-        expect(await tabs.getCurrentTabText()).toBe("> Browser");
+        await expect.poll(() => tabs.getCurrentTabText()).toBe("> Browser");
         expect(await settings.getMaxSavedMessagesValue()).toBe("3");
         expect(await page.evaluate(() => localStorage.getItem("maxSavedMessages"))).not.toBe("3");
     });
