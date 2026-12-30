@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server.js";
+import { BlobError, SimpleError } from "@redis/client";
 
 const rootRoute = new URL("./route.ts", import.meta.url).href;
 const userRoute = import.meta.resolve("./[user]/route.ts");
@@ -177,6 +178,126 @@ test("updates a user with and without a replacement password", async () => {
         ["configGet", "falkordbe.ldap_servers"],
         ["aclSetUser", "alice", ["on", "resetkeys", "~*", "clearselectors", "&*", "+@all"]],
     ]);
+});
+
+test("rejects a self-edit using an existing password without changing the user", async () => {
+    for (const hashes of [
+        ["5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"],
+        [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "5E884898DA28047151D0E56F8DC6292773603D0D6AABBDD62A11EF721D1542D8",
+        ],
+    ]) {
+        const calls: unknown[][] = [];
+        globalThis.__userRouteTestSession = async () => ({
+            user: { role: "Admin", username: "alice" },
+            client: { connection: Promise.resolve({
+                configGet: async (key: string) => { calls.push(["configGet", key]); return {}; },
+                sendCommand: async (args: string[]) => {
+                    calls.push(["sendCommand", args]);
+                    return ["flags", ["on"], "passwords", hashes];
+                },
+                aclSetUser: async () => { calls.push(["aclSetUser"]); },
+                aclSave: async () => { calls.push(["aclSave"]); },
+            }) },
+        });
+
+        const response = await single.PATCH(request("PATCH", json({
+            role: "Read-Only", keys: ["restricted:*"], password: "password",
+        })), params);
+
+        assert.equal(response.status, 400);
+        assert.deepEqual(await response.json(), { message: "New password must be different from the current password" });
+        assert.deepEqual(calls, [
+            ["configGet", "falkordbe.ldap_servers"],
+            ["sendCommand", ["ACL", "GETUSER", "alice"]],
+        ]);
+    }
+});
+
+test("updates a self-password when it differs from existing passwords", async () => {
+    const calls: unknown[][] = [];
+    globalThis.__userRouteTestSession = async () => ({
+        user: { id: "session", role: "Admin", username: "alice", host: "localhost", port: 6379, tls: false },
+        client: { connection: Promise.resolve({
+            configGet: async () => ({}),
+            sendCommand: async () => ["passwords", [
+                "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8",
+            ]],
+            aclSetUser: async (name: string, rules: string[]) => { calls.push(["aclSetUser", name, rules]); },
+            aclSave: async () => { calls.push(["aclSave"]); },
+        }) },
+    });
+
+    const response = await single.PATCH(request("PATCH", json({ role: "Admin", password: "new-password" })), params);
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+        message: "User role updated",
+        requiresReauthentication: true,
+        aclSaveStatus: "saved",
+        reauthenticationConnection: { host: "localhost", port: 6379, username: "alice", tls: false },
+    });
+    assert.deepEqual(calls, [
+        ["aclSetUser", "alice", ["on", "resetkeys", "~*", "clearselectors", "&*", "+@all", "resetpass", ">new-password"]],
+        ["aclSave"],
+    ]);
+});
+
+test("refuses a self-password edit when the existing passwords cannot be checked", async (t) => {
+    t.mock.method(console, "error", () => {});
+    for (const result of [null, ["flags", ["on"]], ["passwords", ["invalid"]], new Error("ACL read failed")]) {
+        const calls: string[] = [];
+        globalThis.__userRouteTestSession = async () => ({
+            user: { role: "Admin", username: "alice" },
+            client: { connection: Promise.resolve({
+                configGet: async () => ({}),
+                sendCommand: async () => {
+                    if (result instanceof Error) throw result;
+                    return result;
+                },
+                aclSetUser: async () => { calls.push("aclSetUser"); },
+                aclSave: async () => { calls.push("aclSave"); },
+            }) },
+        });
+
+        const response = await single.PATCH(request("PATCH", json({
+            role: "Admin", password: "new-password",
+        })), params);
+
+        assert.equal(response.status, 502);
+        assert.deepEqual(await response.json(), { message: "Unable to verify the current password. The user was not changed." });
+        assert.deepEqual(calls, []);
+    }
+});
+
+test("reports an unconfirmed self-password change without claiming it succeeded", async (t) => {
+    t.mock.method(console, "error", () => {});
+    for (const [failure, message] of [
+        [new Error("connection lost"), "Password change could not be confirmed. Your password may or may not have changed. If you need to sign in, try the new password, then the old password."],
+        [new SimpleError("ACL rejected"), "ACL rejected"],
+        [new BlobError("ACL rejected"), "ACL rejected"],
+    ] as const) {
+        let saved = false;
+        globalThis.__userRouteTestSession = async () => ({
+            user: { role: "Admin", username: "alice" },
+            client: { connection: Promise.resolve({
+                configGet: async () => ({}),
+                sendCommand: async () => ["passwords", []],
+                aclSetUser: async () => { throw failure; },
+                aclSave: async () => { saved = true; },
+            }) },
+        });
+
+        const response = await single.PATCH(request("PATCH", json({
+            role: "Admin", password: "new-password",
+        })), params);
+
+        assert.equal(response.status, 400);
+        assert.deepEqual(await response.json(), { message });
+        assert.deepEqual(response.cookies.getAll(), []);
+        assert.equal(saved, false);
+    }
 });
 
 test("deletes all requested users", async () => {

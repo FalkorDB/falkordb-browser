@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    clearSettledAutoConnectAttempt,
     consumePasswordChangeLogoutTarget,
     consumePasswordChangeNotice,
+    consumePasswordChangeRecovery,
     getPasswordChangeLogoutTarget,
     getPasswordChangePersistenceWarning,
     getPasswordChangeSignOutTarget,
     PASSWORD_CHANGE_LOGOUT_TARGET_KEY,
     PASSWORD_CHANGE_NOTICE_KEY,
+    queuePasswordChangeRecovery,
+    shouldApplyPasswordChangeRecovery,
     writePasswordChangeLogoutTarget,
     writePasswordChangeNotice,
 } from "./password-change-notice.ts";
@@ -28,6 +32,53 @@ class MemoryStorage {
         this.#values.delete(key);
     }
 }
+
+const recovery = {
+    connection: { host: "db.example.test", port: 6380, username: "alice", tls: true },
+    aclSaveStatus: "failed" as const,
+};
+
+test("delivers a confirmed password-change recovery once while its connection is still cleared", () => {
+    queuePasswordChangeRecovery(recovery, "session-a", () => true);
+    assert.deepEqual(consumePasswordChangeRecovery("unauthenticated", undefined), recovery);
+    assert.equal(consumePasswordChangeRecovery("unauthenticated", undefined), undefined);
+    queuePasswordChangeRecovery(recovery, "session-a", () => false);
+    assert.equal(consumePasswordChangeRecovery("unauthenticated", undefined), undefined);
+});
+
+test("keeps the recovery while the client still reports the ending session", () => {
+    queuePasswordChangeRecovery(recovery, "session-a", () => true);
+    assert.equal(consumePasswordChangeRecovery("loading", undefined), undefined);
+    assert.equal(consumePasswordChangeRecovery("authenticated", "session-a"), undefined);
+    assert.deepEqual(consumePasswordChangeRecovery("unauthenticated", undefined), recovery);
+});
+
+test("discards the recovery once a different session is signed in", () => {
+    queuePasswordChangeRecovery(recovery, "session-a", () => true);
+    assert.equal(consumePasswordChangeRecovery("authenticated", "session-b"), undefined);
+    assert.equal(consumePasswordChangeRecovery("unauthenticated", undefined), undefined);
+});
+
+test("does not apply a recovery over a login attempt, explicit target, or edited form", () => {
+    const eligible = { explicitTarget: false, interacted: false, signingIn: false };
+    assert.equal(shouldApplyPasswordChangeRecovery(eligible), true);
+    for (const change of [{ explicitTarget: true }, { interacted: true }, { signingIn: true }]) {
+        assert.equal(shouldApplyPasswordChangeRecovery({ ...eligible, ...change }), false);
+    }
+});
+
+test("clears only the matching settled automatic sign-in attempt", () => {
+    const firstAttempt = Promise.resolve({ ok: true });
+    const secondAttempt = Promise.resolve({ ok: true });
+    const ref: { current: Promise<{ ok: boolean }> | null } = { current: firstAttempt };
+
+    clearSettledAutoConnectAttempt(ref, firstAttempt);
+    assert.equal(ref.current, null);
+
+    ref.current = secondAttempt;
+    clearSettledAutoConnectAttempt(ref, firstAttempt);
+    assert.equal(ref.current, secondAttempt);
+});
 
 test("writes each supported ACL save status to the one-time notice key", () => {
     const storage = new MemoryStorage();

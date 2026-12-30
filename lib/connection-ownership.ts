@@ -11,3 +11,9 @@ export default function captureActiveConnection(): () => boolean {
   const epoch = getConnectionEpoch();
   return () => getActiveConnectionIdGlobal() === id && getConnectionEpoch() === epoch;
 }
+
+export function captureClearedConnection(): () => boolean {
+  const id = getActiveConnectionIdGlobal();
+  const epoch = getConnectionEpoch();
+  return () => id !== null && getActiveConnectionIdGlobal() === null && getConnectionEpoch() === epoch + 1;
+}
