@@ -17,6 +17,7 @@ import DuplicateGraph from "../components/graph/DuplicateGraph";
 import UploadGraph from "../components/graph/UploadGraph";
 import GraphLoadIndicator, { GraphLoadDot } from "../components/graph/GraphLoadIndicator";
 import { Graph } from "../api/graph/model";
+import keepSelectedGraphs from "./graphSelection";
 import ResizableBox from "@/components/ui/ResizableBox";
 import { useResizableSize } from "@/lib/useResizableSize";
 import useIsMobile from "@/lib/useIsMobile";
@@ -325,11 +326,9 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
     // For after a delete or a duplicate, so that the next action starts from a new selection.
     const clearSelection = () => setRows(prev => prev.map(row => ({ ...row, checked: false })));
 
-    // Graphs that stay in the list stay selected, or a refresh would take the target from an open
-    // dialog. A connection switch empties the list first, so no selection reaches another server.
     const handleSetRows = useCallback((opts: string[]) => {
         setRows((prev) => {
-            const selected = new Set(prev.filter(row => row.checked).map(row => row.name));
+            const selected = keepSelectedGraphs(prev, opts);
 
             return opts.map((opt) => {
                 const baseCell = sessionRole === "Admin"
