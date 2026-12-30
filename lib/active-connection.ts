@@ -26,6 +26,17 @@ export function classifyConnectionPin(
   return "changed";
 }
 
+/** A connection pinned by discovery, and the epoch right after it was pinned. */
+export type ConnectionPin = { id: string; epoch: number };
+
+/**
+ * Whether `pin` is still in force but React has not committed it: `committedId`
+ * comes from an older render, whose effects must not write it back over the pin.
+ */
+export function isPinAwaitingCommit(pin: ConnectionPin | null, committedId: string | null): boolean {
+  return pin !== null && committedId !== pin.id && pin.id === activeConnectionId && pin.epoch === connectionEpoch;
+}
+
 export function setActiveConnectionIdGlobal(id: string | null) {
   // Bump only when switching AWAY from an already-established connection (the old
   // id is non-null). The initial null→id establishment on every page load is not
