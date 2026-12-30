@@ -3,6 +3,7 @@ import urls from "../config/urls.json";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import { readOwnedTutorialGraphs } from "../infra/tutorialGraphs";
 import GraphPage from "../logic/POM/graphPage";
+import HeaderComponent from "../logic/POM/headerComponent";
 import ApiCalls from "../logic/api/apiCalls";
 import { getQueryRequestParam, getRandomString } from "../infra/utils";
 import TutorialPanel from "../logic/POM/tutorialPanelComponent";
@@ -306,7 +307,7 @@ test.describe("@admin Graph tabs", () => {
 
     for (const lateEffects of [false, true]) test(`A rejected bootstrap sync replaces pending graph lists using the session connection${lateEffects ? " when effects of an earlier render run after the pin" : ""}`, async () => {
         test.setTimeout(60_000);
-        await browser.createNewPage(GraphPage);
+        const graph = await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
         const session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
         const { connections } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
@@ -364,8 +365,8 @@ test.describe("@admin Graph tabs", () => {
             if (lateEffects) {
                 await expect(page.locator("html")).toHaveAttribute("data-discovery-held", "true");
                 // Effects run at once when the page mounts, or a tooltip updates, in the same commit.
-                await expect(page.getByLabel(/^Deployment type: Standalone/)).toBeVisible();
-                await expect(page.getByTestId("editorContainer")).toContainText("Type your query here");
+                await expect(new HeaderComponent(page).deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Standalone/);
+                await expect(graph.editorContainer).toContainText("Type your query here");
                 releaseVersion();
             }
             await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
@@ -1206,6 +1207,41 @@ test.describe("@admin Graph tabs", () => {
             }
         } finally {
             releaseConfig();
+        }
+    });
+
+    for (const picksView of [false, true]) test(`A restored query keeps the view ${picksView ? "picked while it runs" : "saved with its tab"}`, async () => {
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        const page = await browser.getPage();
+        await graph.selectGraphByName(graphOne);
+        await graph.insertQuery("RETURN 1 AS restored");
+        await graph.clickRunQuery();
+        await graph.waitForPageIdle();
+        await graph.clickSchemaTab();
+        await expect(graph.schemaTab).toHaveAttribute("data-state", "active");
+
+        let releaseQuery!: () => void;
+        const queryGate = new Promise<void>(resolve => { releaseQuery = resolve; });
+        let queryHeld = false;
+        await page.route(`**/api/graph/${graphOne}*`, async route => {
+            if (getQueryRequestParam(route.request(), "query")?.startsWith("RETURN 1 AS restored")) {
+                queryHeld = true;
+                await queryGate;
+            }
+            await route.continue();
+        });
+        try {
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await expect.poll(() => queryHeld, { timeout: 15000 }).toBe(true);
+            await expect(graph.schemaTab).toHaveAttribute("data-state", "active");
+            await expect(graph.tableTab).toBeDisabled();
+            if (picksView) await graph.clickGraphTab();
+            releaseQuery();
+            // The table opens up once the query's results are on the page.
+            await expect(graph.tableTab).toBeEnabled({ timeout: 15000 });
+            await expect(picksView ? graph.graphTab : graph.schemaTab).toHaveAttribute("data-state", "active");
+        } finally {
+            releaseQuery();
         }
     });
 

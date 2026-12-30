@@ -1524,7 +1524,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   /**
    * @param options.readOnly Force GRAPH.RO_QUERY regardless of the user's role.
-   * @param options.silent Swallow the failure: no toast, no diagnostics, no history entry.
+   * @param options.silent Rebuild a tab: keep the view, and swallow a failure (no toast, no diagnostics, no history entry).
    * @param options.allowTutorialCreation False for automatic loads that must not recreate tutorial samples.
    */
   const runQuery = useCallback(async (q: string, name?: string, options?: { readOnly?: boolean; silent?: boolean; allowTutorialCreation?: boolean }): Promise<void> => {
@@ -1653,7 +1653,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setGraphInfo(g.GraphInfo);
       setData({ ...g.Elements });
       fetchCount(n, { connectionId: cid, epoch, isCurrent });
-      if (!tutorialOpen) {
+      if (!tutorialOpen && !options?.silent) {
         setCurrentTab(g.getElements().length === 0 && g.Data.length !== 0 ? "Table" : "Graph");
       }
       setLastLimit(limit);
@@ -2027,11 +2027,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // whatever the role, so restoring a tab can never write (or create a graph),
     // and swallow the failure: a write query simply restores nothing.
     runQuery(tab.query, tab.graphName, { readOnly: true, silent: true }).then(() => {
-      // runQuery drops the viewport and picks its own view when the new results
-      // land, so both can only be restored afterwards.
+      // runQuery drops the viewport when the new results land, so it can only be
+      // restored afterwards. The view was set above, and the user may have changed it since.
       if (activationSeqRef.current !== seq) return;
       if (meta.viewport) setViewport(meta.viewport);
-      setCurrentTab(tab.view);
     });
   }, [handleSetGraphName, restoreGraphSession, runQuery, mirrorSchemaLayout]);
 

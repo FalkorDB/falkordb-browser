@@ -893,11 +893,11 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("graphTab");
   }
 
-  private get tableTab(): Locator {
+  public get tableTab(): Locator {
     return this.page.getByTestId("tableTab");
   }
 
-  protected get schemaTab(): Locator {
+  public get schemaTab(): Locator {
     return this.page.getByTestId("schemaTab");
   }
 
