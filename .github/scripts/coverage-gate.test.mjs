@@ -42,7 +42,7 @@ const legacyWorkflow = (file) => file.endsWith('/playwright.yml')
   ? LEGACY_PLAYWRIGHT : readFileSync(`${ROOT}${file}`, 'utf8');
 
 // A job as GitHub lists it, it and its steps each ending in `conclusion`.
-const job = (name, steps, conclusion = 'success') => ({ name, conclusion, steps: steps.map((step) => ({ name: step, conclusion })) });
+const job = (name, steps, conclusion = 'success') => ({ name, conclusion, run_attempt: 1, steps: steps.map((step) => ({ name: step, conclusion })) });
 // A coverage workflow's coverage jobs, as `jobs` names them.
 const coverageJobs = (workflow, conclusion = 'success') => Object.entries(COVERAGE_WORKFLOWS[workflow].jobs)
   .map(([name, { steps }]) => job(name, ['Checkout', ...steps], conclusion));
@@ -184,7 +184,7 @@ test('counts a coverage job that did not produce its coverage as incomplete cove
 
 test('judges a coverage job by the steps that make its coverage', () => {
   const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'failure' }];
-  const judge = (steps) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', conclusion: 'failure', steps }]]]));
+  const judge = (steps) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', run_attempt: 1, conclusion: 'failure', steps }]]]));
   const step = (name, conclusion = 'success') => ({ name, conclusion });
   // The APK failed to build (a Gradle download, say): the coverage is complete.
   assert.deepEqual(judge([step('Run tests'), step('Build debug APK', 'failure'), step('Build the mobile coverage report')]), []);
@@ -197,6 +197,32 @@ test('judges a coverage job by the steps that make its coverage', () => {
   // The job itself is missing from the run.
   assert.deepEqual(unsuccessful(['Mobile app'], runs, new Map([[1, []]])), ['Mobile app: android']);
   assert.deepEqual(unsuccessful(['Mobile app'], runs, new Map()), ['Mobile app: android']);
+});
+
+test('judges a job a partial re-run carried over by the attempt that ran it', () => {
+  const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'success' }];
+  const judge = (...jobs) => unsuccessful(['Mobile app'], runs, new Map([[1, jobs]]));
+  const android = coverageJobs('Mobile app')[0];
+  const ran = { ...android, run_attempt: 1 };
+  // GitHub lists a carried-over job without steps, in any order.
+  const carried = (attempt, conclusion = 'success') => ({ ...android, run_attempt: attempt, conclusion, steps: [] });
+  assert.deepEqual(judge(ran, carried(2)), []);
+  assert.deepEqual(judge(carried(3), carried(2), ran), []);
+  // The job succeeded, but a coverage step was skipped.
+  const skipped = { ...ran, steps: ran.steps.map((s, i) => i === 1 ? { ...s, conclusion: 'skipped' } : s) };
+  assert.deepEqual(judge(skipped, carried(2)), ['Mobile app: android']);
+  // Nothing shows the steps ran.
+  assert.deepEqual(judge(carried(1)), ['Mobile app: android']);
+  // A later attempt that did not succeed is not carried over.
+  for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
+    assert.deepEqual(judge(ran, carried(2, conclusion)), ['Mobile app: android']);
+  }
+  // A full re-run that failed before it made the job has other jobs only.
+  assert.deepEqual(judge(ran, { ...job('setup', ['Checkout'], 'failure'), run_attempt: 2 }), ['Mobile app: android']);
+  // A job that ran again counts by its latest attempt only.
+  const failing = { ...coverageJobs('Mobile app', 'failure')[0], run_attempt: 1 };
+  assert.deepEqual(judge(failing, { ...ran, run_attempt: 2 }), []);
+  assert.deepEqual(judge(ran, { ...failing, run_attempt: 2 }), ['Mobile app: android']);
 });
 
 test("finds a coverage job's upload missing though its flag was uploaded", () => {
@@ -654,6 +680,17 @@ const matrixWorld = (options = {}) => world({
   ...options,
 });
 
+test('gate: passes after a partial re-run, reading the steps from the earlier attempt', async () => {
+  const jobsOf = (r) => coverageJobs(r.name).flatMap((j) => [{ ...j, run_attempt: 2, steps: [] }, { ...j, run_attempt: 1 }]);
+  const { args, posted } = world({ runs: ALL_DONE, jobsOf });
+  const paths = [];
+  assert.equal(await gate({ ...args, gh: (path) => { paths.push(path); return args.gh(path); } }), true, posted.join());
+  const jobCalls = paths.filter((path) => path.includes('/jobs?'));
+  assert.ok(jobCalls.length > 0);
+  // GitHub returns only the latest attempt unless asked for all.
+  assert.ok(jobCalls.every((path) => path.includes('filter=all')));
+});
+
 test('matrix fixture check rejects missing matrix dimensions', () => {
   for (const id of ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests']) {
     const start = MATRIX_WORKFLOW.indexOf(`  ${id}:\n`);
@@ -685,6 +722,18 @@ test('choosesLines recognizes matrices that take the decide job\'s lines', () =>
   assert.equal(choosesLines(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8')), true);
   assert.equal(choosesLines(MATRIX_WORKFLOW), false);
   assert.deepEqual(Object.keys(MATRIX_PLAYWRIGHT_6X), Object.keys(MATRIX_PLAYWRIGHT).filter((n) => n.includes('(FalkorDB 6.x')));
+});
+
+test('gate: a full re-run that tests 6.x only does not need the 4.x jobs of an earlier attempt', async () => {
+  const failed4x = MATRIX_JOBS.filter((j) => j.name.includes('(FalkorDB 4.x')).map((j) => ({ ...j, conclusion: 'failure', steps: [] }));
+  const again = JOBS_6X.map((j) => ({ ...j, run_attempt: 2 }));
+  const rerun = linesWorld({ jobsOf: playwrightOnly([...failed4x, ...JOBS_6X, ...again]) });
+  assert.equal(await gate(rerun.args), true, rerun.posted.join());
+  // A partial re-run lists the 4.x jobs again, so they still count.
+  const carried4x = failed4x.map((j) => ({ ...j, run_attempt: 2 }));
+  const partial = linesWorld({ jobsOf: playwrightOnly([...failed4x, ...JOBS_6X, ...again, ...carried4x]) });
+  assert.equal(await gate(partial.args), false);
+  assert.match(partial.posted[0], /failure:.*FalkorDB 4\.x/);
 });
 
 test('gate: a pull request the line policy allows to test 6.x only passes on its own uploads', async () => {

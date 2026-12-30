@@ -8,7 +8,9 @@ import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, 
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
+import { createConnectionAnswers } from "@/lib/connectionAnswers";
 import { classifyConnectionPin } from "@/lib/active-connection";
+import { parseConnectionType } from "@/lib/connectionInfo";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -39,6 +41,7 @@ import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES, parseM
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
+import { DEFAULT_NODE_EXPANSION_LIMIT, parseStoredNodeExpansionLimit } from "@/lib/graphExpansion";
 import { reconcilePendingQueryHistoryProfileUpdates, updateQueryHistoryProfile, type QueryHistoryProfileUpdate } from "./graph/queryHistoryProfile";
 import { TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY, TUTORIAL_DEMO_GRAPH_TTL_SECONDS, TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, isTutorialShowing, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, refreshTutorialDemoGraphTtl, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
 
@@ -554,6 +557,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [limit, setLimit] = useState(0);
   const [lastLimit, setLastLimit] = useState(0);
   const [newLimit, setNewLimit] = useState(0);
+  const [expansionLimit, setExpansionLimit] = useState(DEFAULT_NODE_EXPANSION_LIMIT);
+  const [newExpansionLimit, setNewExpansionLimit] = useState(DEFAULT_NODE_EXPANSION_LIMIT);
   const [newTimeout, setNewTimeout] = useState(0);
   const [newRunDefaultQuery, setNewRunDefaultQuery] = useState(false);
   const [newDefaultQuery, setNewDefaultQuery] = useState("");
@@ -632,7 +637,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // "unknown" rather than as this server's offloaded graphs.
   const [offloadStubs, setOffloadStubs] = useState<{ connectionId: string | null; names: string[] } | null>(null);
   const [ldapProbe, setLdapProbe] = useState<{ connectionId: string | null; usesLdap: boolean } | null>(null);
-  const [connectionType, setConnectionType] = useState<ConnectionType>("Standalone");
+  const [connectionType, setConnectionType] = useState<ConnectionType>("Detecting");
   const [connectionInfo, setConnectionInfo] = useState<ConnectionInfo>({});
   const [additionalConnections, setAdditionalConnections] = useState<SessionConnection[]>([]);
   const tutorialRecoveryUser = sessionData?.user;
@@ -743,10 +748,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   const dataHash = useMemo(() => JSON.stringify(graph.Data), [graph.Data]);
 
+  const [draftsReady, setDraftsReady] = useState(false);
   // Derived while rendering, not in an effect, so it is never a render behind the drafts.
-  const hasChanges =
+  // Drafts not copied from the saved settings yet are not the user's changes.
+  const hasChanges = draftsReady && (
     newTimeout !== timeout ||
     newLimit !== limit ||
+    newExpansionLimit !== expansionLimit ||
     newDefaultQuery !== defaultQuery ||
     newRunDefaultQuery !== runDefaultQuery ||
     newRefreshInterval !== refreshInterval ||
@@ -763,7 +771,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     newChatModelSource !== chatModelSource ||
     newLocalLlmProvider !== localLlmProvider ||
     newLocalLlmEndpoint !== localLlmEndpoint ||
-    newModel !== model;
+    newModel !== model
+  );
 
   const browserSettingsContext = useMemo(() => ({
     newSettings: {
@@ -771,6 +780,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         limitSettings: {
           newLimit,
           setNewLimit,
+        },
+        expansionLimitSettings: {
+          newExpansionLimit,
+          setNewExpansionLimit,
         },
         newTimeout,
         setNewTimeout,
@@ -800,6 +813,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     settings: {
       querySettings: {
         limitSettings: { limit, setLimit, lastLimit, setLastLimit },
+        expansionLimitSettings: { expansionLimit, setExpansionLimit },
         timeout,
         setTimeout,
         runDefaultQuery,
@@ -821,10 +835,20 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       graphInfo: { showMemoryUsage, refreshInterval, setRefreshInterval, maxItemsForSearch, setMaxItemsForSearch },
     },
     hasChanges,
+    draftsReady,
+    setDraftsReady,
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
     saveSettings: () => {
+      if (parseStoredNodeExpansionLimit(newExpansionLimit.toString()).invalid) {
+        toast({
+          title: "Invalid Input",
+          description: "Please set Node Expansion Limit to a non-negative safe integer below 9007199254740991.",
+          variant: "destructive",
+        });
+        return false;
+      }
       if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
         toast({
           title: "Invalid Input",
@@ -839,6 +863,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       localStorage.setItem("timeout", newTimeout.toString());
       localStorage.setItem("defaultQuery", newDefaultQuery);
       localStorage.setItem("limit", newLimit.toString());
+      localStorage.setItem("expansionLimit", newExpansionLimit.toString());
       localStorage.setItem("refreshInterval", newRefreshInterval.toString());
       localStorage.setItem("maxTabs", clampMaxTabs(newMaxTabs).toString());
       localStorage.setItem("graphsSortOrder", newGraphsSortOrder);
@@ -857,6 +882,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setTimeout(newTimeout);
       setLimit(newLimit);
       setLastLimit(limit);
+      setExpansionLimit(newExpansionLimit);
       setRefreshInterval(newRefreshInterval);
       setMaxTabs(clampMaxTabs(newMaxTabs));
       setGraphsSortOrder(newGraphsSortOrder);
@@ -894,6 +920,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewDefaultQuery(defaultQuery);
       setNewTimeout(timeout);
       setNewLimit(limit);
+      setNewExpansionLimit(expansionLimit);
       setNewSecretKey(secretKey);
       setNewRefreshInterval(refreshInterval);
       setNewMaxTabs(maxTabs);
@@ -912,7 +939,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewModel(model);
     }
 
-  }), [defaultQuery, hasChanges, lastLimit, limit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
+  }), [defaultQuery, hasChanges, draftsReady, lastLimit, limit, expansionLimit, newExpansionLimit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
 
   const historyQueryContext = useMemo(() => ({
     historyQuery,
@@ -1194,6 +1221,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // on `supportsOffload`.
   const refreshOffloadedGraphs = useCallback(async (pinnedConnectionId?: string | null) => {
     if (!supportsOffload) return;
+    const tutorialActivationId = tutorialActivationRef.current.id;
 
     // `activeConnectionId` changes before the JWT catches up, so the request is
     // pinned to it by header the same way /api/DBVersion and /api/ldap are —
@@ -1218,6 +1246,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const seq = (stubsSeqRef.current += 1);
     const isCurrent = () => getActiveConnectionIdGlobal() === connectionId
       && getConnectionEpoch() === epoch
+      && tutorialActivationRef.current.id === tutorialActivationId
       && stubsSeqRef.current === seq;
 
     try {
@@ -2177,64 +2206,47 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     refreshOffloadedGraphs();
   }, [status, activeConnectionId, supportsOffload, refreshOffloadedGraphs, invalidateStubProbes]);
+  // Asked again on every session refresh, because a failover changes the replica role.
+  // The previous answers stay until newer ones arrive, unless the connection changed.
+  // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
+  const [deploymentAnswers] = useState(createConnectionAnswers);
   useEffect(() => {
-    if (status !== "authenticated") {
-      setConnectionType("Standalone");
-      return;
-    }
+    if (status === "loading") return;
 
-    let stale = false;
-    (async () => {
-      try {
-        const result = await securedFetch("/api/info", {
-          method: "GET",
-        }, toast, setIndicator);
-
-        if (!result.ok || stale) return;
-
-        const json = await result.json();
-
-        if (stale) return;
-        setConnectionType((() => {
-          switch (true) {
-            case json.result.includes("cluster_enabled:1"): return "Cluster";
-            case /role:(slave|replica)/.test(json.result): return "Sentinel";
-            case /connected_slaves:[1-9]/.test(json.result): return "Sentinel";
-            default: return "Standalone";
-          }
-        })());
-      } catch (err) {
-        console.error("Failed to fetch connection type:", err);
-      }
-    })();
-    return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
-
-  useEffect(() => {
-    if (status !== "authenticated") {
+    const connectionId = status === "authenticated" ? activeConnectionId ?? sessionData?.activeConnectionId ?? null : null;
+    if (deploymentAnswers.connect(connectionId)) {
+      setConnectionType("Detecting");
       setConnectionInfo({});
-      return;
     }
+    if (status !== "authenticated") return;
 
-    let stale = false;
-    (async () => {
-      try {
-        const result = await securedFetch("/api/connection-info", {
-          method: "GET",
-        }, toast, setIndicator);
+    const request = deploymentAnswers.start(getActiveConnectionIdGlobal());
+    if (!request) return;
+    // Not pinned to `connectionId`: the session can still name a removed connection
+    // here, and the server answers a request for that one by ending the session.
+    const load = async <T,>(url: string): Promise<T> => {
+      const response = await securedFetch(url, { method: "GET" }, toast, (value) => {
+        if (request.accept("indicator")) setIndicator(value);
+      });
+      if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+      return (await response.json()).result;
+    };
 
-        if (!result.ok || stale) return;
-
-        const json = await result.json();
-        if (!stale && json?.result) {
-          setConnectionInfo(json.result);
-        }
-      } catch (err) {
-        console.error("Failed to fetch connection info:", err);
-      }
-    })();
-    return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
+    load<string>("/api/info").then((info) => {
+      const type = parseConnectionType(info);
+      if (request.accept("type")) setConnectionType(type);
+    }).catch((err) => {
+      if (request.isCurrent()) setConnectionType((previous) => previous === "Detecting" ? "Unknown" : previous);
+      console.error("Failed to fetch connection type:", err);
+    });
+    load<ConnectionInfo>("/api/connection-info").then((info) => {
+      if (!request.accept("info")) return;
+      // The server leaves the nodes out when it could not list them.
+      setConnectionInfo((previous) => ({ ...info, clusterNodes: info.clusterNodes ?? previous.clusterNodes }));
+    }).catch((err) => {
+      console.error("Failed to fetch connection info:", err);
+    });
+  }, [status, sessionData, toast, activeConnectionId, deploymentAnswers]);
 
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {
@@ -2446,6 +2458,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const l = parseInt(localStorage.getItem("limit") || "300", 10);
       setLimit(l);
       setLastLimit(l);
+      const storedExpansionLimit = parseStoredNodeExpansionLimit(localStorage.getItem("expansionLimit"));
+      if (storedExpansionLimit.invalid) {
+        console.warn("Invalid saved node expansion limit; resetting it to the default.");
+        localStorage.setItem("expansionLimit", storedExpansionLimit.expansionLimit.toString());
+      }
+      setExpansionLimit(storedExpansionLimit.expansionLimit);
+      setNewExpansionLimit(storedExpansionLimit.expansionLimit);
       setDefaultQuery(getDefaultQuery(localStorage.getItem("defaultQuery") || undefined));
       setRunDefaultQuery(localStorage.getItem("runDefaultQuery") !== "false");
       setRefreshInterval(Number(localStorage.getItem("refreshInterval") || 30));
@@ -2785,10 +2804,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const ctx = contextGenRef.current;
     const cid = getActiveConnectionIdGlobal();
     const epoch = getConnectionEpoch();
+    const tutorialActivation = tutorialActivationRef.current;
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => getConnectionEpoch() === epoch
+    const isCurrent = () => tutorialActivationRef.current === tutorialActivation
+      && getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
       && optionsSeqRef.current === oseq;
     const gToast = ((...a: Parameters<typeof toast>) => { if (isCurrent()) toast(...a); }) as typeof toast;

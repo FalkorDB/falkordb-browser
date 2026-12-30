@@ -232,7 +232,7 @@ const swaggerSpec = {
       post: {
         tags: ["Authentication"],
   summary: "Generate JWT Token with Credentials",
-  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`.",
+  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`. `expiresAt` must be a valid ISO 8601 date-time no more than 366 days after creation. If `expiresAt` is absent or `null`, `ttlSeconds` determines expiration when provided; a token is non-expiring only when both are omitted.",
         requestBody: {
           required: true,
           content: {
@@ -258,7 +258,8 @@ const swaggerSpec = {
                   expiresAt: {
                     type: "string",
                     format: "date-time",
-                    description: "Token expiration date in ISO 8601 format",
+                    nullable: true,
+                    description: "Valid ISO 8601 date-time, at most 366 days after creation. When omitted or null, `ttlSeconds` determines expiration if provided; otherwise the token does not expire.",
                     example: null
                   },
                   ttlSeconds: {
@@ -311,7 +312,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - Invalid JSON, validation error, expiration date in the past, or invalid TTL value",
+            description: "Bad request - Invalid JSON, validation error, expiration date in the past or more than 366 days in the future, or invalid TTL value",
             content: {
               "application/json": {
                 schema: {
@@ -755,6 +756,35 @@ const swaggerSpec = {
         },
       },
     },
+    "/api/upload/{filename}": {
+      parameters: [
+        { in: "path", name: "filename", required: true, schema: { type: "string" }, description: "Owner-scoped staged upload ID" },
+      ],
+      get: {
+        tags: ["Graph"],
+        summary: "Download a staged upload",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        responses: {
+          "200": { description: "Staged file downloaded" },
+          "401": { description: "Authentication failed" },
+          "404": { description: "Staged upload not found" },
+          "413": { description: "File exceeds the download size limit" },
+          "500": { description: "Failed to download the staged upload" },
+        },
+      },
+      delete: {
+        tags: ["Graph"],
+        summary: "Delete an abandoned staged upload",
+        description: "Deletes a staged upload owned by the authenticated user.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        responses: {
+          "204": { description: "Staged upload deleted" },
+          "401": { description: "Authentication failed" },
+          "404": { description: "Staged upload not found" },
+          "500": { description: "Failed to delete the staged upload" },
+        },
+      },
+    },
     "/api/graph": {
       get: {
         tags: ["Graph"],
@@ -914,7 +944,7 @@ const swaggerSpec = {
             description: "Query returns a Server-Sent Events stream; graph checks return JSON",
             content: {
               "text/event-stream": {
-                schema: { type: "string" },
+                schema: { type: "string", description: "Query errors use an error event with {message,status}." },
                 example: 'event: result\ndata: {"data":[{"value":1}]}\n\n'
               },
               "application/json": {
@@ -1391,6 +1421,38 @@ const swaggerSpec = {
         }
       }
     },
+    "/api/graph/{graph}/upload": {
+      post: {
+        tags: ["Graph"],
+        summary: "Execute a staged Cypher batch",
+        description: "Executes a staged .txt or .cypher file against the graph and removes the staged file afterward.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }, { sessionCookieSecure: [] }],
+        parameters: [
+          { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["fileId"],
+                properties: { fileId: { type: "string", description: "ID of a staged upload owned by the current user" } }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "Cypher batch executed" },
+          "400": { description: "Invalid request or unsupported file extension" },
+          "401": { description: "Authentication required" },
+          "403": { description: "Connection is read-only" },
+          "404": { description: "Staged upload not found. If the file was already processed or expired, the response has code STAGED_UPLOAD_MISSING; check the graph before uploading again." },
+          "422": { description: "Cypher batch execution failed" },
+          "500": { description: "Failed to process the upload" }
+        }
+      }
+    },
     "/api/graph/{graph}/export": {
       get: {
         tags: ["Graph"],
@@ -1516,7 +1578,7 @@ const swaggerSpec = {
             }
           },
           "400": {
-            description: "Bad request - malformed body, invalid ttl, the name is not a tutorial demo graph, or the server refused the command (for example an ACL without PEXPIRE)"
+            description: "Bad request - malformed body, invalid ttl, the name is not a tutorial demo graph, or the server refused the PEXPIRE command"
           },
           "403": {
             description: "Read-only users cannot change a graph's expiry"
@@ -1525,7 +1587,22 @@ const swaggerSpec = {
             description: "The graph does not exist (for example it already expired)"
           },
           "409": {
-            description: "The graph has no expiry to renew (it never had one, or the key is not a graph)"
+            description: "The graph has no expiry to renew.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message"],
+                  properties: { message: { type: "string" } }
+                },
+                examples: {
+                  noExpiry: {
+                    summary: "Graph has no expiry",
+                    value: { message: "tutorial-social-demo-1a2b graph has no expiry to renew" }
+                  }
+                }
+              }
+            }
           },
           "500": {
             description: "Internal server error, including a lost connection to the database"
@@ -1557,6 +1634,17 @@ const swaggerSpec = {
               type: "string"
             },
             description: "Element ID"
+          },
+          {
+            in: "query",
+            name: "expansionLimit",
+            required: false,
+            schema: {
+              type: "integer",
+              minimum: 0,
+              default: 300
+            },
+            description: "Maximum neighbor rows added during node expansion. Defaults to 300; zero disables the browser-added limit. The database RESULTSET_SIZE may still cap results."
           }
         ],
         responses: {
@@ -1569,6 +1657,11 @@ const swaggerSpec = {
                   properties: {
                     result: {
                       description: "Query result with node neighbors and relationships"
+                    },
+                    completeness: {
+                      type: "string",
+                      enum: ["complete", "truncated", "possibly-truncated", "unknown"],
+                      description: "Whether the returned expansion is known complete under matching RESULTSET_SIZE readings (including -1 for unlimited), confirmed truncated, may have hit the server cap, or could not be verified (including missing GRAPH.CONFIG permission or an unidentified query node in a cluster). Unknown completeness does not rule out truncation."
                     }
                   }
                 }
@@ -1581,6 +1674,53 @@ const swaggerSpec = {
           "500": {
             description: "Internal server error"
           }
+        }
+      },
+      post: {
+        tags: ["Graph"],
+        summary: "Create a node or relationship",
+        description: "Create a graph element. The element path parameter is required but is not used for creation.",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { in: "path", name: "graph", required: true, schema: { type: "string" }, description: "Graph name" },
+          { in: "path", name: "element", required: true, schema: { type: "string" }, description: "Unused for creation" }
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["type", "label", "attributes"],
+                properties: {
+                  type: { type: "boolean", description: "true creates a node; false creates a relationship" },
+                  label: { type: "array", items: { type: "string" } },
+                  attributes: {
+                    type: "array",
+                    items: {
+                      type: "array",
+                      minItems: 2,
+                      maxItems: 2,
+                      description: "Attribute name and value",
+                      items: { oneOf: [{ type: "string", minLength: 1 }, { type: "number" }, { type: "boolean" }] }
+                    }
+                  },
+                  selectedNodes: {
+                    type: "array",
+                    description: "Two endpoint nodes, required for relationships",
+                    items: { type: "object", required: ["id"], properties: { id: { type: "number" } } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "Graph element created" },
+          "400": { description: "Invalid request or graph query failed" },
+          "401": { description: "Authentication required" },
+          "403": { description: "Connection is read-only" },
+          "500": { description: "Internal server error" }
         }
       },
       delete: {

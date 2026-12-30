@@ -1,3 +1,6 @@
+/** "Detecting" until the server has answered, "Unknown" when it could not. */
+export type ConnectionType = "Standalone" | "Cluster" | "Sentinel" | "Detecting" | "Unknown";
+
 export interface ClusterNode {
     host: string;
     port: number;
@@ -13,6 +16,13 @@ export function parseInfoField(info: string, field: string): string | undefined 
 // Redis (FalkorDB 4.x) reports `redis_mode`; Valkey (FalkorDB 6.x) reports `server_mode`.
 export function parseServerMode(info: string): string {
     return parseInfoField(info, "redis_mode") ?? parseInfoField(info, "server_mode") ?? "standalone";
+}
+
+export function parseConnectionType(info: string): ConnectionType {
+    if (parseInfoField(info, "cluster_enabled") === "1") return "Cluster";
+    const role = parseInfoField(info, "role");
+    if (role === "slave" || role === "replica" || Number(parseInfoField(info, "connected_slaves") ?? "0") > 0) return "Sentinel";
+    return "Standalone";
 }
 
 function parseClusterNode(line: string): ClusterNode | null {

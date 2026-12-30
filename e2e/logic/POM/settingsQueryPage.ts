@@ -19,6 +19,10 @@ export default class SettingsQueryPage extends GraphPage {
     return this.page.locator("#limitInput");
   }
 
+  public get expansionLimitInput(): Locator {
+    return this.page.locator("#expansionLimitInput");
+  }
+
   public get timeoutInput(): Locator {
     return this.page.locator("#timeoutInput");
   }
@@ -109,6 +113,14 @@ export default class SettingsQueryPage extends GraphPage {
 
   async fillLimit(limit: number): Promise<void> {
     await this.fillLimitInput(limit.toString());
+  }
+
+  async fillExpansionLimit(limit: number): Promise<void> {
+    await interactWhenVisible(
+      this.expansionLimitInput,
+      (el) => el.fill(limit.toString()),
+      "node expansion limit input"
+    );
   }
 
   async fillTimeout(timeout: number): Promise<void> {

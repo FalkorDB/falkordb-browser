@@ -22,7 +22,9 @@ env:
   ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY || 'a3f5d8c2b7e4f1a0c9d6e8b2f5a7c3d1e9f2a4b8c6d3e7f1a5b9c2d8e4f0a6b3' }}
   # Pinned server images for steps that start containers. Job `services` cannot
   # read `env`, so the smoke and shard services repeat these tags as literals
-  # (as do drift-canary.yml for 4.x and nix.yml for 6.x): bump every copy together.
+  # (as do drift-canary.yml for 4.x and nix.yml for 6.x); the expansion CI
+  # service guard also pins these tags in graph-expansion-ci-check.ts.
+  # Bump every copy together.
   FALKORDB_4X_IMAGE: falkordb/falkordb:v4.22.5
   FALKORDB_6X_IMAGE: falkordb/falkordb:6.4.0
 
@@ -89,6 +91,12 @@ jobs:
           FALKORDB_URL: redis://localhost:6379
           FALKORDB_LINE: ${{ matrix.falkordb }}
           NODE_V8_COVERAGE: coverage/raw/smoke
+      - name: Verify expansion against disposable FalkorDB
+        run: node --test .github/scripts/graph-expansion-ci-check.ts
+        env:
+          FALKORDB_LINE: ${{ matrix.falkordb }}
+          FALKORDB_SERVICE_ID: ${{ job.services.falkordb.id }}
+          NODE_V8_COVERAGE: coverage/raw/smoke
       - name: Build the smoke coverage report
         if: ${{ !cancelled() }}
         run: node .github/scripts/coverage-report.mjs smoke coverage/raw/smoke
@@ -125,12 +133,13 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
+      # ~/.npm is left out: setup-node's `cache: npm` already caches it. The path list must
+      # match the restore steps below, as it is part of the cache's identity.
       - name: Cache node modules
         id: cache-npm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -222,7 +231,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -438,7 +446,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -560,7 +567,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -802,7 +808,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -950,7 +955,6 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.npm
             node_modules
             ~/.cache/ms-playwright
           key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}-${{ hashFiles('**/playwright.config.ts') }}
@@ -970,7 +974,8 @@ jobs:
           tags: falkordb-browser:smoke
           no-cache-filters: base,runner
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Pull requests only read the layer cache: no other branch can use what they write.
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
       - name: Start FalkorDB core container
         run: |
           docker run -d --name falkordb-core -p 6379:6379 \

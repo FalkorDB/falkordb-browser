@@ -355,7 +355,7 @@ export type UserFriendlyMessage = {
   syntaxError?: SyntaxErrorInfo;
 };
 
-export type ConnectionType = "Standalone" | "Cluster" | "Sentinel";
+export type { ConnectionType } from "./connectionInfo.ts";
 
 export interface ClusterNodeInfo {
   host: string;
@@ -759,6 +759,7 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^malformed multipart body\b/i,
   /^expected multipart\/form-data with a boundary\.?$/i,
   /^uploaded file not found\b/i,
+  /^the staged upload was already processed or expired\./i,
   /^mode and fileId are required\b/i,
   /^you do not have permission\b/i,
   /\bmust be a single cypher statement\b/i,
