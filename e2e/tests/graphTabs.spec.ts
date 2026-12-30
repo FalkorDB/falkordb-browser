@@ -8,6 +8,34 @@ import { getQueryRequestParam, getRandomString } from "../infra/utils";
 import TutorialPanel from "../logic/POM/tutorialPanelComponent";
 import { INITIAL_TAB_ID, tabScopedKey } from "../../lib/graphTabs";
 
+// Runs in the page. Hands the connection list to discovery right after React commits
+// the server version, before that render's effects run: React yields to the browser
+// once a commit has used up its 5 ms time slice, and discovery resumes in the gap.
+const holdDiscoveryUntilVersionCommit = () => {
+    let release!: () => void;
+    const committed = new Promise<void>(resolve => { release = resolve; });
+    const readJson = Response.prototype.json;
+    Response.prototype.json = async function json(this: Response) {
+        const body = await readJson.call(this);
+        if (new URL(this.url).pathname === "/api/connections") {
+            const { dataset } = document.documentElement;
+            dataset.heldDiscoveries = String(Number(dataset.heldDiscoveries ?? 0) + 1);
+            await committed;
+        }
+        return body;
+    };
+    const { insertBefore } = Node.prototype;
+    Node.prototype.insertBefore = function insert<T extends Node>(this: Node, node: T, child: Node | null): T {
+        const inserted = insertBefore.call(this, node, child) as T;
+        if (node.textContent?.startsWith("FalkorDB:")) {
+            const end = performance.now() + 20;
+            while (performance.now() < end);
+            release();
+        }
+        return inserted;
+    };
+};
+
 // The tab strip in the /graph sub-header. Each tab is an independent working
 // context (graph, query, view, canvas state), so these tests assert both the
 // strip mechanics and the isolation between contexts.
@@ -277,7 +305,7 @@ test.describe("@admin Graph tabs", () => {
         await expect(graph.stripTab(graphOne)).toBeVisible();
     });
 
-    test("A rejected bootstrap sync replaces pending graph lists using the session connection", async () => {
+    for (const lateEffects of [false, true]) test(`A rejected bootstrap sync replaces pending graph lists using the session connection${lateEffects ? " when effects of an earlier render run after the pin" : ""}`, async () => {
         test.setTimeout(60_000);
         await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
@@ -292,8 +320,19 @@ test.describe("@admin Graph tabs", () => {
         const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
         let rejected = false;
         let syncRequested = false;
+        let discoveryRequests = 0;
         let heldRequests = 0;
         let replacementRequests = 0;
+        let releaseVersion!: () => void;
+        const versionGate = new Promise<void>(resolve => { releaseVersion = resolve; });
+        if (lateEffects) {
+            await page.route("**/api/DBVersion", async route => {
+                await versionGate;
+                // Too old to report memory usage, which has a tooltip.
+                await route.fulfill({ json: { result: ["graph", 40000] } });
+            });
+            await page.addInitScript(holdDiscoveryUntilVersionCommit);
+        }
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") {
                 syncRequested = true;
@@ -303,6 +342,7 @@ test.describe("@admin Graph tabs", () => {
             await route.fulfill({ json: { ...session, activeConnectionId: null } });
         });
         await page.route("**/api/connections", async route => {
+            discoveryRequests += 1;
             await discoveryGate;
             // Hold retries once synchronization starts, not earlier discovery
             // requests cancelled by authentication initialization.
@@ -324,6 +364,14 @@ test.describe("@admin Graph tabs", () => {
             await page.goto(urls.graphUrl);
             await expect.poll(() => heldRequests, { timeout: 15000 }).toBeGreaterThan(0);
             releaseDiscovery();
+            if (lateEffects) {
+                // Authentication initialization can cancel a discovery and start another.
+                await expect.poll(async () => Number(await page.locator("html").getAttribute("data-held-discoveries")) === discoveryRequests, { timeout: 15000 }).toBe(true);
+                // Effects run at once when the page mounts, or a tooltip updates, in the same commit.
+                await expect(page.getByLabel(/^Deployment type: Standalone/)).toBeVisible();
+                await expect(page.getByTestId("editorContainer")).toContainText("Type your query here");
+                releaseVersion();
+            }
             await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
             await expect(page.getByTestId("graphTabAdd")).toBeDisabled();
             releaseSync();
@@ -335,6 +383,7 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByText(graphOne, { exact: true })).toBeVisible();
             await expect(page.getByText("stale-bootstrap-list", { exact: true })).toBeHidden();
         } finally {
+            releaseVersion();
             releaseDiscovery();
             releaseSync();
             releaseLists();

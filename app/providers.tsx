@@ -9,7 +9,7 @@ import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSel
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
 import { createConnectionAnswers } from "@/lib/connectionAnswers";
-import { classifyConnectionPin } from "@/lib/active-connection";
+import { classifyConnectionPin, isPinAwaitingCommit, type ConnectionPin } from "@/lib/active-connection";
 import { parseConnectionType } from "@/lib/connectionInfo";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
@@ -675,7 +675,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const sessionSyncedRef = useRef(false);
   const sessionSyncRef = useRef<Promise<void> | null>(null);
   const prevActiveConnectionIdRef = useRef<string | null>(null);
-  const sameConnectionBootstrapRef = useRef<{ id: string; epoch: number } | null>(null);
+  const discoveryPinRef = useRef<ConnectionPin & { sameConnection: boolean } | null>(null);
 
   // ── Graph-operation ownership guards (see docs/design/idea-6-connection-epoch-pinning-plan.md) ──────────────────────
   // contextGen: "what connection + graph the UI represents" — bumped on a
@@ -2099,11 +2099,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   useEffect(() => {
     if (pendingSwitchesRef.current > 0) return;
-    const bootstrap = sameConnectionBootstrapRef.current;
-    // A previous null-state commit can flush after discovery has pinned the
-    // session's connection but before React commits that id.
-    if (activeConnectionId === null && bootstrap?.id === getActiveConnectionIdGlobal()
-      && bootstrap.epoch === getConnectionEpoch()) return;
+    // The effects of an earlier render can run after discovery has pinned an id but
+    // before React commits it. Undoing the pin here would also bump the epoch, and
+    // a rejected sync would then never roll the id back.
+    if (isPinAwaitingCommit(discoveryPinRef.current, activeConnectionId)) return;
     setActiveConnectionIdGlobal(activeConnectionId);
     if (switchOriginRef.current === undefined) return;
     const rolledBack = switchOriginRef.current === activeConnectionId;
@@ -2286,9 +2285,9 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setActiveConnectionIdGlobal(id);
       const pinnedEpoch = getConnectionEpoch();
       // Capture the JWT identity before updateSession can adopt a different id.
-      // Repeated discovery must not erase a bootstrap waiting for its React commit.
+      // Repeated discovery must not replace a pin waiting for its React commit.
       if (pin !== "already-pinned") {
-        sameConnectionBootstrapRef.current = pin === "same-session-bootstrap" ? { id, epoch: pinnedEpoch } : null;
+        discoveryPinRef.current = { id, epoch: pinnedEpoch, sameConnection: pin === "same-session-bootstrap" };
       }
       try {
         await switchSessionConnection(updateSessionRef.current, id);
@@ -2887,9 +2886,9 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const prev = prevActiveConnectionIdRef.current;
     prevActiveConnectionIdRef.current = activeConnectionId;
     if (prev === activeConnectionId) return;
-    const bootstrap = sameConnectionBootstrapRef.current;
-    sameConnectionBootstrapRef.current = null;
-    if (prev === null && activeConnectionId === bootstrap?.id && getConnectionEpoch() === bootstrap.epoch) return;
+    const pin = discoveryPinRef.current;
+    discoveryPinRef.current = null;
+    if (prev === null && pin?.sameConnection && activeConnectionId === pin.id && getConnectionEpoch() === pin.epoch) return;
     setGraphNamesLoaded(false);
     graphNamesLoadedRef.current = false;
     graphNamesPublishedRef.current = false;

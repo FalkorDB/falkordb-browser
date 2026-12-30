@@ -31,6 +31,10 @@ Overlapping discovery runs that pin the already-active connection preserve the
 bootstrap marker and do not supersede its graph-list requests; session updates
 are still validated. `lib/active-connection.test.ts` covers the pin decisions.
 
+Every pin discovery makes is recorded in `discoveryPinRef` until React commits it. The effects
+of an earlier render can still run in that window; `isPinAwaitingCommit` stops them from writing
+the old id back, which would bump the epoch and make a rejected sync skip its rollback.
+
 `lib/utils.ts`
 - `_activeConnectionId` — injected as `X-Connection-Id` by `securedFetch`, `uploadFileWithProgress`,
   `getSSEGraphResult`, `getMetaStats`, `getMemoryUsage`. A request **snapshots** it **synchronously
@@ -239,7 +243,7 @@ held and never run.
 restored tabs and the editor wait on it.
 
 The reset effect skips the **same‑connection bootstrap** (`null → A` where discovery confirmed the
-session's existing connection, recorded in `sameConnectionBootstrapRef` with the epoch): the loaded list
+session's existing connection, recorded in `discoveryPinRef` with the epoch): the loaded list
 and restored tabs are kept, and a later epoch bump invalidates the record. When discovery instead adopts a
 different connection, `pinAndSync` bumps `contextGen` and supersedes in-flight graph lists
 (`supersedeGraphLists`) first: `null → B` bumps no epoch, so a tab query restored, or a graph list read,
