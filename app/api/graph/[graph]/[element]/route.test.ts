@@ -23,6 +23,7 @@ registerHooks({
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "@/lib/cypher") return nextResolve(new URL("../../../../../lib/cypher.ts", import.meta.url).href, context);
             if (specifier === "@/lib/graphValues") return nextResolve(new URL("../../../../../lib/graphValues.ts", import.meta.url).href, context);
+            if (specifier === "@/lib/graphExpansion") return nextResolve(new URL("../../../../../lib/graphExpansion.ts", import.meta.url).href, context);
             if (["../../../validate-body", "../../../utils", "../../../../validate-body", "../../../../utils"].includes(specifier)) return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -56,6 +57,10 @@ function session(role = "Admin", failure?: Error): QueryCall[] {
     globalThis.__elementRouteSession = async () => ({
         user: { role },
         client: {
+            connection: {
+                info: async () => "redis_mode:standalone",
+                falkordb: { configGet: async () => ["RESULTSET_SIZE", "10000"] },
+            },
             selectGraph(graph: string) {
                 const execute = async (mode: "read" | "write", query: string, options: { params: Record<string, unknown> }) => {
                     calls.push({ graph, mode, query, params: options.params });
@@ -76,13 +81,142 @@ test("reads neighbors with a bound element ID and respects read-only requests", 
     const calls = session();
     const normal = await route.GET(request("GET"), params);
     const readonly = await route.GET(request("GET", undefined, "?readOnly=true"), params);
-    assert.deepEqual(await normal.json(), { result: { data: ["result"] } });
+    assert.deepEqual(await normal.json(), { result: { data: ["result"] }, completeness: "complete" });
     assert.equal(readonly.status, 200);
     assert.deepEqual(calls.map(({ graph, mode, params: queryParams }) => ({ graph, mode, params: queryParams })), [
         { graph: "graph-one", mode: "write", params: { id: 42 } },
         { graph: "graph-one", mode: "read", params: { id: 42 } },
     ]);
     assert.match(calls[0].query, /WHERE ID\(n\) = \$id/);
+});
+
+test("bounds expansion results and reports a returned sentinel", async () => {
+    const calls: string[] = [];
+    const connection = {
+        info: async () => "redis_mode:standalone",
+        falkordb: { configGet: async () => ["RESULTSET_SIZE", "100"] },
+    };
+    globalThis.__elementRouteSession = async () => ({
+        user: { role: "Admin" },
+        client: {
+            connection,
+            selectGraph: () => ({
+                query: async (query: string) => {
+                    calls.push(query);
+                    return { data: [1, 2, 3] };
+                },
+            }),
+        },
+    });
+
+    const response = await route.GET(request("GET", undefined, "?expansionLimit=2"), params);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { result: { data: [1, 2] }, completeness: "truncated" });
+    assert.match(calls[0], /LIMIT 3$/);
+});
+
+test("reports a reached cap or unreliable topology and cap readings", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "error", () => {});
+    const connection = (mode: string, caps: (string | Error)[]) => ({
+        info: async () => `redis_mode:${mode}`,
+        falkordb: {
+            configGet: async () => {
+                const cap = caps.shift();
+                if (cap instanceof Error) throw cap;
+                return ["RESULTSET_SIZE", cap];
+            },
+        },
+    });
+    const cases = [
+        { connections: [connection("standalone", ["1", "1"])], completeness: "possibly-truncated" },
+        { connections: [connection("cluster", ["100", "100"])], completeness: "unknown" },
+        { connections: [connection("standalone", ["100"]), connection("standalone", ["100"])], completeness: "unknown" },
+        { connections: [connection("standalone", ["100", "200"])], completeness: "unknown" },
+        { connections: [connection("standalone", [new Error("unavailable"), new Error("unavailable")])], completeness: "unknown" },
+    ] as const;
+
+    for (const { connections, completeness } of cases) {
+        let read = 0;
+        globalThis.__elementRouteSession = async () => ({
+            user: { role: "Admin" },
+            client: {
+                get connection() {
+                    return connections[Math.min(read++, connections.length - 1)];
+                },
+                selectGraph: () => ({ query: async () => ({ data: [1] }) }),
+            },
+        });
+        const response = await route.GET(request("GET", undefined, "?expansionLimit=2"), params);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { result: { data: [1] }, completeness });
+    }
+});
+
+test("keeps completeness unknown when non-admin users cannot read RESULTSET_SIZE", async (t) => {
+    t.mock.method(console, "warn", () => {});
+
+    for (const [role, expectedMode] of [
+        ["Read-Write", "write"],
+        ["Read-Only", "read"],
+    ] as const) {
+        let configReads = 0;
+        let queryMode = "";
+        globalThis.__elementRouteSession = async () => ({
+            user: { role },
+            client: {
+                connection: {
+                    info: async () => "redis_mode:standalone",
+                    falkordb: {
+                        configGet: async () => {
+                            configReads++;
+                            throw new Error("NOPERM");
+                        },
+                    },
+                },
+                selectGraph: () => ({
+                    query: async () => {
+                        queryMode = "write";
+                        return { data: [] };
+                    },
+                    roQuery: async () => {
+                        queryMode = "read";
+                        return { data: [] };
+                    },
+                }),
+            },
+        });
+
+        const response = await route.GET(request("GET"), params);
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), {
+            result: { data: [] },
+            completeness: "unknown",
+        });
+        assert.equal(configReads, 1);
+        assert.equal(queryMode, expectedMode);
+    }
+});
+
+test("uses RESULTSET_SIZE when a non-admin user has graph.config permission", async () => {
+    globalThis.__elementRouteSession = async () => ({
+        user: { role: "Read-Only" },
+        client: {
+            connection: {
+                info: async () => "redis_mode:standalone",
+                falkordb: { configGet: async () => ["RESULTSET_SIZE", "1"] },
+            },
+            selectGraph: () => ({ roQuery: async () => ({ data: [1] }) }),
+        },
+    });
+
+    const response = await route.GET(request("GET"), params);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+        result: { data: [1] },
+        completeness: "possibly-truncated",
+    });
 });
 
 test("creates nodes and relationships with quoted identifiers and bound values", async () => {

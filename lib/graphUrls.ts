@@ -4,8 +4,17 @@ export function getProfileUrl(graphName: string): string {
   return `/api/graph/${encodeURIComponent(graphName)}/profile`;
 }
 
-export function getNodeUrl(graphName: string, nodeId: number | string, readOnly = false): string {
-  return `/api/graph/${encodeURIComponent(graphName)}/${encodeURIComponent(String(nodeId))}${readOnly ? "?readOnly=true" : ""}`;
+export function getNodeUrl(
+  graphName: string,
+  nodeId: number | string,
+  readOnly = false,
+  expansionLimit?: number
+): string {
+  const search = new URLSearchParams();
+  if (readOnly) search.set("readOnly", "true");
+  if (expansionLimit !== undefined) search.set("expansionLimit", String(expansionLimit));
+  const query = search.size > 0 ? `?${search}` : "";
+  return `/api/graph/${encodeURIComponent(graphName)}/${encodeURIComponent(String(nodeId))}${query}`;
 }
 
 // The property key travels as a query value: Next.js strips _NEXTSEP_ from and

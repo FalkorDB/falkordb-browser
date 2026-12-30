@@ -216,7 +216,8 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
-  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/clipboard.ts`, …).
+  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/graphExpansion.ts`,
+  `lib/clipboard.ts`, …).
 * **Codebase coverage** (the Codecov badges): measured over **every source file** — `app/`,
   `lib/`, `components/`, `auth.ts`, `proxy.ts` and the desktop and mobile shells, without
   tests, type declarations or the generated grammar — by every kind of test: unit, smoke,
@@ -320,6 +321,9 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   pushes to `main` and `staging` test both, and a pull request tests 6.x only unless it
   changes server-sensitive code (Cypher handling, the query routes, e2e or smoke tests,
   the driver, Docker files; the list is in `.github/scripts/falkordb-lines.mjs`).
+  After the parallel smoke suite succeeds, a separate CI-only expansion check changes the
+  disposable service's `RESULTSET_SIZE` and restores and verifies it during cleanup; it is
+  not part of local smoke-test discovery.
   Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
   Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
   drift canary** tests floating releases and a pinned 4.x image.
