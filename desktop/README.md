@@ -24,7 +24,9 @@ NixOS anyway.
 
 Installers are built for the OS you run on (AppImage, dmg/zip, or nsis exe),
 because the server's native modules (`@falkordb/text-to-cypher`) are traced
-for the build machine. CI builds all three: `.github/workflows/desktop.yml`.
+for the build machine. CI (`.github/workflows/desktop.yml`) builds all three on
+pushes to `main` and `staging`, releases and manual runs, and only the Linux one
+on pull requests.
 
 ## At runtime
 
