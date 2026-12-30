@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
 import { Download, Locator, expect } from "@playwright/test";
+import type { FalkorDBCanvas, ViewportState } from "@falkordb/canvas";
 import {
   pollForElementContent,
   waitForElementToBeVisible,
@@ -1391,6 +1392,37 @@ export default class GraphPage extends BasePage {
       const drawn = canvas.getGraph() === undefined ? "3d" : "2d";
       return canvas.getDimension() === drawn ? drawn : null;
     });
+  }
+
+  private get graphCanvas(): Locator {
+    return this.graphCanvasWrapper.locator("falkordb-canvas");
+  }
+
+  async getCanvasNodesCount(): Promise<number> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getGraphData().nodes.length);
+  }
+
+  async getCanvasViewport(): Promise<ViewportState> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getViewport());
+  }
+
+  async setCanvasViewport(viewport: ViewportState): Promise<void> {
+    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).setViewport(target), viewport);
+  }
+
+  /** Records the rounded `centerX` of every viewport the app applies from now on; returns a reader for them. */
+  async recordCanvasViewports(): Promise<() => Promise<number[]>> {
+    const applied = await this.graphCanvas.evaluateHandle((element) => {
+      const canvas = element as FalkorDBCanvas;
+      const setViewport = canvas.setViewport.bind(canvas);
+      const centers: number[] = [];
+      canvas.setViewport = (viewport) => {
+        if (viewport) centers.push(Math.round(viewport.centerX));
+        setViewport(viewport);
+      };
+      return centers;
+    });
+    return () => applied.jsonValue();
   }
 
   /**
