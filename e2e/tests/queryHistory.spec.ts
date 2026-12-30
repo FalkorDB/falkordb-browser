@@ -610,15 +610,23 @@ test.describe('Query history Tests', () => {
 
             try {
                 const sourceQuery = "CREATE (n:HistorySource { sourceOnly: 1 }) RETURN n";
-                const activeQuery = "CREATE (n:HistoryActive { activeOnly: 1 })-[:HistoryActs]->(:`historyns.Dotted`) RETURN n";
+                const activeQuery = "CREATE (n:HistoryActive { activeOnly: 1 })-[:HistoryActs]->(:`historyns.Dotted`), (:`db.labelsFaux`) RETURN n";
                 await graph.selectGraphByName(sourceGraph);
                 await graph.runQueries([sourceQuery]);
                 await graph.selectGraphByName(activeGraph);
                 await graph.runQueries([activeQuery]);
                 await expect(graph.graphInfoLabel("HistoryActive")).toBeVisible();
+                await expect(graph.graphInfoLabel("db.labelsFaux")).toBeVisible();
+                const suggestion = (text: string) => graph.monacoSuggestRows.filter({ hasText: text });
+
+                await graph.insertQuery("");
+                await graph.focusMainEditorAndType("CALL db.la");
+                await graph.triggerSuggestions();
+                await expect(suggestion("labels()")).toBeVisible();
+                await expect(suggestion("labelsFaux")).toHaveCount(0);
+
                 await graph.clickQueryHistoryButton();
                 await graph.clickHistoryGraphFilter(sourceGraph);
-                const suggestion = (text: string) => graph.monacoSuggestRows.filter({ hasText: text });
                 // The variable matches the typed prefix in every graph, so its row proves the list is ready.
                 const prefixQuery = "MATCH (HistoryActVariable) RETURN HistoryAct";
 
@@ -638,6 +646,10 @@ test.describe('Query history Tests', () => {
 
                 await graph.typeInHistoryPanelEditor("CALL db.");
                 await expect(graph.monacoSuggestRows.first()).toBeVisible();
+                await graph.typeInHistoryPanelEditor("CALL db.la");
+                await graph.triggerSuggestions();
+                await expect(suggestion("labels()")).toBeVisible();
+                await expect(suggestion("labelsFaux")).toHaveCount(0);
                 await graph.typeInHistoryPanelEditor("MATCH (n) RETURN n.");
                 await expect(suggestion("activeOnly")).toBeVisible();
                 await expect(suggestion("sourceOnly")).toHaveCount(0);
