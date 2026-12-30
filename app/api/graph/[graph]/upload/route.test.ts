@@ -1,7 +1,7 @@
 import test, { after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import nodeFs, { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { registerHooks } from "node:module";
 import path from "node:path";
@@ -239,5 +239,21 @@ test("of requests for the same staged file sent together, only one executes it",
   const responses = await Promise.all([1, 2, 3].map(() => POST(request(body), params)));
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 404, 404]);
   assert.deepEqual(queries, ["CREATE (:Person)"]);
+  await assert.rejects(fs.access(`${file}.tmp`), { code: "ENOENT" });
+});
+
+test("a processed file that cannot be deleted is deleted when it expires", async t => {
+  const { queries } = configure(t);
+  const { id, file } = await createUpload(t, ".cypher", "RETURN 1;");
+  t.after(() => fs.rm(`${file}.tmp`, { force: true }));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const unlink = t.mock.method(nodeFs.promises, "unlink");
+  unlink.mock.mockImplementationOnce(async () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); });
+  const response = await POST(request(JSON.stringify({ fileId: id })), params);
+  assert.equal(response.status, 200);
+  assert.deepEqual(queries, ["RETURN 1"]);
+  await fs.access(`${file}.tmp`);
+  t.mock.timers.tick(60 * 60 * 1000);
+  await unlink.mock.calls[1].result;
   await assert.rejects(fs.access(`${file}.tmp`), { code: "ENOENT" });
 });

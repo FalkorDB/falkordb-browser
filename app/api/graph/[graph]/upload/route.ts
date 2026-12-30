@@ -1,5 +1,5 @@
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
-import { getStoredUpload } from "@/app/api/upload/file-validation";
+import { expireUpload, getStoredUpload } from "@/app/api/upload/file-validation";
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
@@ -24,7 +24,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ graph: string }> }
 ) {
-  let filePathToDelete: string | null = null;
+  let filePathToDelete = "";
 
   try {
     const session = await getClient(request);
@@ -129,7 +129,10 @@ export async function POST(
     );
   } finally {
     if (filePathToDelete) {
-      await fs.promises.unlink(filePathToDelete).catch(() => undefined);
+      await fs.promises.unlink(filePathToDelete).catch((error: NodeJS.ErrnoException) => {
+        // The timer set at upload does not know the claimed name.
+        if (error.code !== "ENOENT") expireUpload(filePathToDelete);
+      });
     }
   }
 }
