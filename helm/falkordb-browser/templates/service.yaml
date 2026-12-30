@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "falkordb-browser.fullname" . }}
+  namespace: {{ include "falkordb-browser.namespace" . | quote }}
   labels:
     {{- include "falkordb-browser.labels" . | nindent 4 }}
 spec:
