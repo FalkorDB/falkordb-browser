@@ -113,8 +113,9 @@ Verified: the server writes nothing under its store directory at runtime.
 `npm ci` stays the one workflow shared with non-Nix developers. Prebuilt addons from `npm ci`
 load under Nix's node without `LD_LIBRARY_PATH`.
 
-`apps.e2e` is a `buildFHSEnv` with the libraries Chromium and Firefox need; its run script
-opens `bash` or runs the given command. `npx playwright install` inside it downloads exactly
+`apps.e2e` is a `buildFHSEnv` with the libraries Chromium and Firefox need and OpenSSL for
+the upload tests' temporary certificates; its run script opens `bash` or runs the given
+command. `npx playwright install` inside it downloads exactly
 the browser revisions `@playwright/test` expects. It is an app, not a dev shell, because
 `buildFHSEnv`'s `.env` always starts an interactive shell and ignores `nix develop -c`.
 nixpkgs' `playwright-driver.browsers` is not used: it must match `@playwright/test` exactly

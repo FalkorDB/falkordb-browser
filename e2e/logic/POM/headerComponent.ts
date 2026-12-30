@@ -67,6 +67,10 @@ export default class HeaderComponent extends BasePage {
         return this.page.getByRole("button", { name: "Help" })
     }
 
+    public get helpMenu(): Locator {
+        return this.page.getByRole("menu", { name: "Help" });
+    }
+
     public get releasesButton(): Locator {
         return this.page.getByTestId("releasesButton");
     }

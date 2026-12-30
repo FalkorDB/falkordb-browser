@@ -657,10 +657,67 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
+    test("A graph list can complete while the same connection's session is refreshing", async () => {
+        await browser.createNewPage(GraphPage);
+        const page = await browser.getPage();
+        const header = new HeaderComponent(page);
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+        const originalSession = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+        const { connections } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
+        const connection = connections.find((candidate: { host: string; port: number; username: string }) =>
+            candidate.host === originalSession.user.host && candidate.port === originalSession.user.port
+            && candidate.username === originalSession.user.username,
+        );
+        expect(connection).toBeTruthy();
+        const session = { ...originalSession, activeConnectionId: connection.id };
+        let releaseDiscovery!: () => void;
+        const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+        let releaseSync!: () => void;
+        const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
+        let releaseLists!: () => void;
+        const listGate = new Promise<void>(resolve => { releaseLists = resolve; });
+        let syncRequested = false;
+        let listRequested = false;
+        await page.route("**/api/connections", async route => {
+            await discoveryGate;
+            await route.fulfill({ json: { connections: [connection] } });
+        });
+        await page.route("**/api/auth/session", async route => {
+            if (route.request().method() === "POST") {
+                syncRequested = true;
+                await syncGate;
+            }
+            await route.fulfill({ json: session });
+        });
+        await page.route("**/api/graph/stubs", route => route.fulfill({ json: { stubs: [] } }));
+        await page.route("**/api/graph", async route => {
+            listRequested = true;
+            await listGate;
+            await route.fulfill({ json: { opts: [graphOne, graphTwo] } });
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            await expect.poll(() => listRequested, { timeout: 15000 }).toBe(true);
+            await expect(header.graphsCountLoader).toBeVisible();
+            releaseDiscovery();
+            await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
+            await page.evaluate(() => new Promise<void>(resolve => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }));
+            releaseLists();
+            await expect(header.graphsCountValue).toHaveText("2", { timeout: 15000 });
+        } finally {
+            releaseLists();
+            releaseSync();
+            releaseDiscovery();
+        }
+    });
+
     for (const responseStatus of [200, 500]) {
         test(`A ${responseStatus} graph list response after sign-out cannot update provider state`, async () => {
             test.setTimeout(60_000);
-            await browser.createNewPage(GraphPage);
+            const graph = await browser.createNewPage(GraphPage);
             const page = await browser.getPage();
             const header = new HeaderComponent(page);
             await page.setViewportSize({ width: 1400, height: 900 });
@@ -703,7 +760,7 @@ test.describe("@admin Graph tabs", () => {
                 await header.clickOnApiDocumentationBtn();
                 await expect(page).toHaveURL(/\/docs/);
                 await page.keyboard.press("Escape");
-                await expect(page.getByRole("menu", { name: "Help" })).toBeHidden();
+                await expect(header.helpMenu).toBeHidden();
                 await expect(header.copyDeploymentButton).toBeVisible();
                 signedOut = true;
                 await page.evaluate(() => {
@@ -714,7 +771,7 @@ test.describe("@admin Graph tabs", () => {
                 await expect(header.copyDeploymentButton).toBeHidden();
                 await expect(header.graphsCountLoader).toBeVisible();
                 await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
-                await expect(page.getByTestId("toast-destructive")).toHaveCount(0);
+                await expect(graph.errorToast).toHaveCount(0);
                 releaseLists();
                 await expect.poll(() => fulfilledLists).toBe(heldLists.length);
                 for (const request of heldLists) {
@@ -728,7 +785,7 @@ test.describe("@admin Graph tabs", () => {
                 await expect(header.graphsCountLoader).toBeVisible();
                 await expect(header.graphsCountValue).toHaveCount(0);
                 await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
-                await expect(page.getByTestId("toast-destructive")).toHaveCount(0);
+                await expect(graph.errorToast).toHaveCount(0);
                 expect(signOutRequests).toBe(0);
             } finally {
                 releaseLists();
