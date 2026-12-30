@@ -212,6 +212,8 @@ test("a retry while the batch is still running does not execute it again", { tim
   const started = Promise.withResolvers<void>();
   const executedAgain = Promise.withResolvers<null>();
   const finish = Promise.withResolvers<void>();
+  // On a timeout the race below never settles, so release the first request here.
+  t.signal.addEventListener("abort", () => finish.resolve());
   fixture.session.client.selectGraph = () => ({
     query: async query => {
       queries.push(query);
