@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { FalkorDBCanvas, TwoDViewportState } from "@falkordb/canvas";
-import { applyCanvasLayout, captureCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, type CanvasLayout } from "./utils.ts";
+import { applyCanvasLayout, captureCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, setActiveTwoDViewport, type CanvasLayout } from "./utils.ts";
 
 // The canvas is a web component we cannot instantiate here, and only a few of
 // its methods matter to these helpers, so a stub stands in for it. `getData()`
@@ -47,8 +47,9 @@ const stubCanvas = (nodes: StubNode[], dimension: "2d" | "3d" = "2d") => {
 const stubTwoDGetters = (
     getGraph: () => unknown,
     getViewport: () => TwoDViewportState,
+    setViewport: (viewport: TwoDViewportState) => void = () => undefined,
 ): FalkorDBCanvas => ({
-    twoD: { getGraph, getViewport },
+    twoD: { getGraph, getViewport, setViewport },
 } as unknown as FalkorDBCanvas);
 
 test("getActiveTwoDGraph returns the active graph", () => {
@@ -81,6 +82,27 @@ test("getActiveTwoDViewport returns undefined only for the inactive 2D renderer 
     );
 
     assert.equal(getActiveTwoDViewport(canvas), undefined);
+});
+
+test("setActiveTwoDViewport leaves the saved viewport pending while 2D is inactive", () => {
+    const viewport: TwoDViewportState = { zoom: 2.25, centerX: 123, centerY: -87 };
+    const setViewport = () => { throw new Error("setViewport must not run while 2D is inactive"); };
+    const canvas = stubTwoDGetters(
+        () => { throw new Error("[FalkorDBCanvas] 2D renderer is not active (current renderer: 3D)"); },
+        () => undefined,
+        setViewport,
+    );
+
+    assert.equal(setActiveTwoDViewport(canvas, viewport), false);
+});
+
+test("setActiveTwoDViewport applies a saved viewport while 2D is active", () => {
+    const viewport: TwoDViewportState = { zoom: 2.25, centerX: 123, centerY: -87 };
+    let restored: TwoDViewportState | undefined;
+    const canvas = stubTwoDGetters(() => ({}), () => undefined, value => { restored = value; });
+
+    assert.equal(setActiveTwoDViewport(canvas, viewport), true);
+    assert.equal(restored, viewport);
 });
 
 test("2D getters propagate unrelated errors and non-Error throws unchanged", () => {

@@ -8,7 +8,7 @@ import { type ClassValue, clsx } from "clsx";
 import { protectTutorialGraphRead } from "./tutorialDemoGraphs.ts";
 import { twMerge } from "tailwind-merge";
 import React, { type RefObject } from "react";
-import type { FalkorDBCanvas, Data as CanvasData, NodeShape } from "@falkordb/canvas";
+import type { FalkorDBCanvas, Data as CanvasData, NodeShape, TwoDViewportState } from "@falkordb/canvas";
 import { signOut } from "next-auth/react";
 import { getCypherErrorHint, SYNTAX_ERROR_HINT, parseSyntaxError, enrichSyntaxMessage, type SyntaxErrorInfo, type HintLink, type CypherErrorHint } from "./cypherErrors.ts";
 import { suggestForError, findFuncArgTypo } from "./cypherSuggestions.ts";
@@ -2208,6 +2208,12 @@ export const getActiveTwoDGraph = (canvas: FalkorDBCanvas) => {
         if (isInactiveRendererError(error, "2D")) return undefined;
         throw error;
     }
+};
+
+export const setActiveTwoDViewport = (canvas: FalkorDBCanvas, viewport: TwoDViewportState): boolean => {
+    if (!getActiveTwoDGraph(canvas)) return false;
+    canvas.twoD.setViewport(viewport);
+    return true;
 };
 
 export const getActiveTwoDViewport = (canvas: FalkorDBCanvas) => {

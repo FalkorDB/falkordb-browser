@@ -6,7 +6,7 @@
 import { Dispatch, SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import type { CanvasDimension, Data, GraphLink, GraphNode, TwoDViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
-import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
+import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, setActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
@@ -309,7 +309,9 @@ export default function ForceGraph({
         const canvas = canvasRef.current;
         const session = { ...sessionRef.current, epoch: getConnectionEpoch() };
         const apply = () => {
-            if (ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() })) canvas.twoD.setViewport(viewport);
+            if (ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() })) {
+                setActiveTwoDViewport(canvas, viewport);
+            }
         };
         apply();
         // A viewport that arrives alongside fresh results (a tab rebuilt from its
@@ -869,10 +871,10 @@ export default function ForceGraph({
 
             const restoreViewport = () => {
                 if (superseded || getRequestedDimension() !== "2d"
-                    || !ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) return;
-                canvas.twoD.setViewport(viewport);
+                    || !ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) return false;
+                return setActiveTwoDViewport(canvas, viewport);
             };
-            restoreViewport();
+            if (!restoreViewport()) return;
             pendingViewportRestoreRef.current = false;
             clearTimeout(viewportRestoreTimerRef.current);
             viewportRestoreTimerRef.current = setTimeout(restoreViewport, CANVAS_AUTO_ZOOM_DELAY);
