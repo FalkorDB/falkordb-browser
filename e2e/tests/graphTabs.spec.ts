@@ -621,7 +621,11 @@ test.describe("@admin Graph tabs", () => {
             await page.setViewportSize({ width: 1400, height: 900 });
             await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
             const session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+            const { connections } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
+            expect(session.user).toBeTruthy();
+            expect(connections[0]?.id).toBeTruthy();
             let signedOut = false;
+            let signOutRequests = 0;
             let releaseDiscovery!: () => void;
             const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
             let releaseLists!: () => void;
@@ -631,9 +635,13 @@ test.describe("@admin Graph tabs", () => {
             await page.route("**/api/auth/session", route => route.fulfill({
                 json: signedOut ? null : { ...session, activeConnectionId: null },
             }));
+            await page.route("**/api/auth/signout", route => {
+                signOutRequests += 1;
+                return route.abort();
+            });
             await page.route("**/api/connections", async route => {
                 await discoveryGate;
-                await route.fulfill({ json: { connections: [] } });
+                await route.fulfill({ json: { connections } });
             });
             await page.route("**/api/graph", async route => {
                 heldLists.push(route.request());
@@ -674,6 +682,7 @@ test.describe("@admin Graph tabs", () => {
                 await expect(header.graphsCountValue).toHaveCount(0);
                 await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
                 await expect(page.getByTestId("toast-destructive")).toHaveCount(0);
+                expect(signOutRequests).toBe(0);
             } finally {
                 releaseLists();
                 releaseDiscovery();
