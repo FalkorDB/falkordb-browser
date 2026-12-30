@@ -540,6 +540,8 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                 setIndicator,
                 cid
             );
+            // A proxy can answer 502 or 504 while the batch runs, so keep the staged file as for a lost response.
+            if (processResult.status >= 500) throw new Error(`Cypher batch processing answered ${processResult.status}`);
             if (!processResult.ok) {
                 if (processResult.status === 404) {
                     const errorBody: unknown = await processResult.json();

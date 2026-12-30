@@ -1,4 +1,4 @@
-import { expect, test, type Request } from "@playwright/test";
+import { expect, test, type Request, type Route } from "@playwright/test";
 import path from "path";
 import fs from "fs";
 import os from "os";
@@ -164,7 +164,11 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingPayloads).toEqual([{ fileId: "retry-file" }]);
   });
 
-  test(`@admin An uncertain failure reuses staged upload on retry`, async () => {
+  const uncertainFailures = [
+    { failure: "lost connection", fail: (route: Route) => route.abort("connectionreset") },
+    { failure: "gateway timeout", fail: (route: Route) => route.fulfill({ status: 504, body: "Gateway Timeout" }) },
+  ];
+  uncertainFailures.forEach(({ failure, fail }) => test(`@admin A ${failure} reuses the staged upload on retry`, async () => {
     graphName = getRandomString("uploadUncertain");
     await apiCall.addGraph(graphName);
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
@@ -180,7 +184,7 @@ test.describe("Upload Graph – Cypher batch", () => {
       processingPayloads.push(route.request().postDataJSON() as { fileId: string });
       processingCalls += 1;
       if (processingCalls === 1) {
-        await route.abort("connectionreset");
+        await fail(route);
         return;
       }
       await route.fulfill({ json: { message: "Retry accepted" } });
@@ -194,7 +198,7 @@ test.describe("Upload Graph – Cypher batch", () => {
     await expect(graph.uploadConfirm).toBeHidden();
     expect(uploadCalls).toBe(1);
     expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
-  });
+  }));
 
   test(`@admin An unreadable processing response does not restage the batch on retry`, async () => {
     graphName = getRandomString("uploadUnreadableResponse");
