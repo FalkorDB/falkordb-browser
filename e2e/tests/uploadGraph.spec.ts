@@ -173,6 +173,10 @@ test.describe("Upload Graph – Cypher batch", () => {
     await apiCall.addGraph(graphName);
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     const page = await browser.getPage();
+    // The list also holds other tests' graphs, and any change to it clears the selected graph.
+    await page.route("**/api/graph", (route) => route.fulfill({ json: { opts: [graphName] } }));
+    await page.clock.install();
+    await browser.navigateTo(urls.graphUrl);
     const processingPayloads: Array<{ fileId: string }> = [];
     let uploadCalls = 0;
     let processingCalls = 0;
@@ -193,6 +197,8 @@ test.describe("Upload Graph – Cypher batch", () => {
     await graph.setUploadFile(CYPHER_FIXTURE);
     await graph.submitUpload();
     await expect(graph.errorToast).toContainText("Upload state uncertain");
+    // A 5xx answer disables the button until the next status check, which runs every 30 seconds.
+    await page.clock.fastForward(30_000);
     await graph.clickUploadConfirm();
     await expect(graph.toast).toContainText("Retry accepted");
     await expect(graph.uploadConfirm).toBeHidden();
