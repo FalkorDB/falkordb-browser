@@ -2,8 +2,55 @@ import type { AclSaveStatus } from "../app/api/user/model.ts";
 
 export const PASSWORD_CHANGE_NOTICE_KEY = "passwordChangeNotice";
 export const PASSWORD_CHANGE_LOGOUT_TARGET_KEY = "passwordChangeLogoutTarget";
+export const PASSWORD_CHANGE_RECOVERY_EVENT = "password-change-recovery";
+
+export type PasswordChangeRecovery = {
+    connection: { host: string; port: number; username: string; tls: boolean };
+    aclSaveStatus: AclSaveStatus;
+};
 
 let passwordChangeLogoutTarget: string | undefined;
+let passwordChangeRecovery: {
+    details: PasswordChangeRecovery;
+    sessionId: string | undefined;
+    stillApplicable: () => boolean;
+} | undefined;
+
+export function queuePasswordChangeRecovery(
+    details: PasswordChangeRecovery,
+    sessionId: string | undefined,
+    stillApplicable: () => boolean,
+): void {
+    passwordChangeRecovery = { details, sessionId, stillApplicable };
+}
+
+/** Hands the result over once the tab is signed out; a different sign-in discards it. */
+export function consumePasswordChangeRecovery(
+    status: "loading" | "authenticated" | "unauthenticated",
+    sessionId: string | undefined,
+): PasswordChangeRecovery | undefined {
+    const pending = passwordChangeRecovery;
+    // The client can still report the session that is ending after it was signed out.
+    if (!pending || status === "loading" || (status === "authenticated" && sessionId === pending.sessionId)) {
+        return undefined;
+    }
+    passwordChangeRecovery = undefined;
+    return status === "unauthenticated" && pending.stillApplicable() ? pending.details : undefined;
+}
+
+export function shouldApplyPasswordChangeRecovery(options: {
+    explicitTarget: boolean;
+    interacted: boolean;
+    signingIn: boolean;
+}): boolean {
+    return !options.explicitTarget
+        && !options.interacted
+        && !options.signingIn;
+}
+
+export function clearSettledAutoConnectAttempt<T>(ref: { current: T | null }, attempt: T): void {
+    if (ref.current === attempt) ref.current = null;
+}
 
 export function getPasswordChangeSignOutTarget(
     responseUrl: string | null | undefined,

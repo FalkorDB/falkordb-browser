@@ -149,6 +149,21 @@ it("preserves predefined login messages through the toast error sanitizer", () =
   }
 });
 
+it("shows the reason a same-password edit was rejected", () => {
+  const message = "New password must be different from the current password";
+  assert.equal(toUserFriendlyMessage(message, 400).description, message);
+});
+
+it("shows the warning when a password change cannot be confirmed", () => {
+  const message = "Password change could not be confirmed. Your password may or may not have changed. If you need to sign in, try the new password, then the old password.";
+  assert.equal(toUserFriendlyMessage(message, 400).description, message);
+});
+
+it("shows why a self-password edit could not be verified", () => {
+  const message = "Unable to verify the current password. The user was not changed.";
+  assert.equal(toUserFriendlyMessage(message, 502).description, message);
+});
+
 it("preserves the missing staged upload warning", () => {
   const message = "The staged upload was already processed or expired. Check the graph before uploading again.";
   assert.equal(toUserFriendlyMessage(message, 404).description, message);
