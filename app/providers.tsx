@@ -3,12 +3,13 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { areCaptionKeysEqual, fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, normalizeCaptionKeys, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, normalizeCaptionKeys, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import switchSessionConnection from "@/lib/connection-switch";
 import { createConnectionAnswers } from "@/lib/connectionAnswers";
+import { haveSettingsChanged } from "@/lib/settingsChanges";
 import { classifyConnectionPin } from "@/lib/active-connection";
 import { parseConnectionType } from "@/lib/connectionInfo";
 import { usePathname } from "next/navigation";
@@ -751,28 +752,49 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [draftsReady, setDraftsReady] = useState(false);
   // Derived while rendering, not in an effect, so it is never a render behind the drafts.
   // Drafts not copied from the saved settings yet are not the user's changes.
-  const hasChanges = draftsReady && (
-    newTimeout !== timeout ||
-    newLimit !== limit ||
-    newExpansionLimit !== expansionLimit ||
-    newDefaultQuery !== defaultQuery ||
-    newRunDefaultQuery !== runDefaultQuery ||
-    newRefreshInterval !== refreshInterval ||
-    newMaxTabs !== maxTabs ||
-    newGraphsSortOrder !== graphsSortOrder ||
-    newMaxSavedMessages !== maxSavedMessages ||
-    !areCaptionKeysEqual(newCaptionsKeys, captionsKeys) ||
-    newShowPropertyKeyPrefix !== showPropertyKeyPrefix ||
-    newCypherOnly !== cypherOnly ||
-    newColumnWidth !== columnWidth ||
-    newRowHeight !== rowHeight ||
-    newRowHeightExpandMultiple !== rowHeightExpandMultiple ||
-    newMaxItemsForSearch !== maxItemsForSearch ||
-    newChatModelSource !== chatModelSource ||
-    newLocalLlmProvider !== localLlmProvider ||
-    newLocalLlmEndpoint !== localLlmEndpoint ||
-    newModel !== model
-  );
+  const hasChanges = draftsReady && haveSettingsChanged({
+    timeout: newTimeout,
+    limit: newLimit,
+    expansionLimit: newExpansionLimit,
+    defaultQuery: newDefaultQuery,
+    runDefaultQuery: newRunDefaultQuery,
+    refreshInterval: newRefreshInterval,
+    maxTabs: newMaxTabs,
+    graphsSortOrder: newGraphsSortOrder,
+    maxSavedMessages: newMaxSavedMessages,
+    captionsKeys: newCaptionsKeys,
+    showPropertyKeyPrefix: newShowPropertyKeyPrefix,
+    cypherOnly: newCypherOnly,
+    columnWidth: newColumnWidth,
+    rowHeight: newRowHeight,
+    rowHeightExpandMultiple: newRowHeightExpandMultiple,
+    maxItemsForSearch: newMaxItemsForSearch,
+    chatModelSource: newChatModelSource,
+    localLlmProvider: newLocalLlmProvider,
+    localLlmEndpoint: newLocalLlmEndpoint,
+    model: newModel,
+  }, {
+    timeout,
+    limit,
+    expansionLimit,
+    defaultQuery,
+    runDefaultQuery,
+    refreshInterval,
+    maxTabs,
+    graphsSortOrder,
+    maxSavedMessages,
+    captionsKeys,
+    showPropertyKeyPrefix,
+    cypherOnly,
+    columnWidth,
+    rowHeight,
+    rowHeightExpandMultiple,
+    maxItemsForSearch,
+    chatModelSource,
+    localLlmProvider,
+    localLlmEndpoint,
+    model,
+  });
 
   const browserSettingsContext = useMemo(() => ({
     newSettings: {
@@ -2210,6 +2232,9 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // The previous answers stay until newer ones arrive, unless the connection changed.
   // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
   const [deploymentAnswers] = useState(createConnectionAnswers);
+  // Forgets the connection on unmount only: answers to older questions stay valid across refreshes.
+  // Before the effect that asks, so a remount connects again after this has run.
+  useEffect(() => () => { deploymentAnswers.connect(null); }, [deploymentAnswers]);
   useEffect(() => {
     if (status === "loading") return;
 

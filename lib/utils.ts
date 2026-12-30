@@ -2236,9 +2236,6 @@ export function normalizeCaptionKeys(raw: unknown): [string, boolean][] {
   });
 }
 
-export const areCaptionKeysEqual = (left: [string, boolean][], right: [string, boolean][]) =>
-  left.length === right.length && left.every((key, index) => key[0] === right[index][0] && key[1] === right[index][1]);
-
 export function getTheme(theme: string | undefined) {
   let currentTheme = theme;
 
