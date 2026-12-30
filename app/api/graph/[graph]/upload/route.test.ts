@@ -174,7 +174,7 @@ test("reports a missing stored file without executing queries", async t => {
   assert.equal(response.status, 404);
   const body = await response.json();
   assert.equal(body.code, "STAGED_UPLOAD_MISSING");
-  assert.match(body.message, /already processed or expired.*check the graph/i);
+  assert.match(body.message, /already submitted or has expired.*check the graph/i);
   assert.equal(response.headers.get("vary"), "Origin");
   assert.deepEqual(queries, []);
 });
@@ -185,7 +185,8 @@ test("logs unexpected file read failures and returns 500", async t => {
   const id = `${randomUUID()}.cypher`;
   const file = path.join(directory, id);
   await fs.mkdir(file);
-  t.after(() => fs.rmdir(file));
+  // The request claims the entry by renaming it before it reads it.
+  t.after(() => fs.rmdir(`${file}.tmp`));
   const response = await POST(request(JSON.stringify({ fileId: id })), params);
   assert.equal(response.status, 500);
   assert.equal((await response.json()).message, "Failed to upload graph data.");
@@ -201,6 +202,42 @@ test("a retry after a processed upload does not execute the batch again", async 
   assert.equal((await POST(request(body), params)).status, 200);
   const retry = await POST(request(body), params);
   assert.equal(retry.status, 404);
-  assert.match((await retry.json()).message, /already processed or expired.*check the graph/i);
+  assert.match((await retry.json()).message, /already submitted or has expired.*check the graph/i);
   assert.deepEqual(queries, ["RETURN 1"]);
+});
+
+test("a retry while the batch is still running does not execute it again", async t => {
+  const { fixture, queries } = configure(t);
+  assert.ok(!(fixture.session instanceof NextResponse));
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  fixture.session.client.selectGraph = () => ({
+    query: async query => {
+      queries.push(query);
+      started.resolve();
+      await finish.promise;
+    },
+  });
+  const { id } = await createUpload(t, ".cypher", "CREATE (:Person);");
+  const body = JSON.stringify({ fileId: id });
+  const first = POST(request(body), params);
+  await started.promise;
+  const retry = POST(request(body), params);
+  // Without the claim the retry would run the batch too and wait here, so do not await it first.
+  const answered = await Promise.race([retry, new Promise<null>(resolve => { setTimeout(resolve, 200, null); })]);
+  finish.resolve();
+  assert.equal((await first).status, 200);
+  assert.equal(answered?.status, 404);
+  assert.equal((await answered?.json()).code, "STAGED_UPLOAD_MISSING");
+  assert.deepEqual(queries, ["CREATE (:Person)"]);
+});
+
+test("of requests for the same staged file sent together, only one executes it", async t => {
+  const { queries } = configure(t);
+  const { id, file } = await createUpload(t, ".cypher", "CREATE (:Person);");
+  const body = JSON.stringify({ fileId: id });
+  const responses = await Promise.all([1, 2, 3].map(() => POST(request(body), params)));
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 404, 404]);
+  assert.deepEqual(queries, ["CREATE (:Person)"]);
+  await assert.rejects(fs.access(`${file}.tmp`), { code: "ENOENT" });
 });

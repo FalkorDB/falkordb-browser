@@ -136,7 +136,7 @@ it("preserves predefined login messages through the toast error sanitizer", () =
 });
 
 it("preserves the missing staged upload warning", () => {
-  const message = "The staged upload was already processed or expired. Check the graph before uploading again.";
+  const message = "The staged upload was already submitted or has expired. Check the graph before uploading again.";
   assert.equal(toUserFriendlyMessage(message, 404).description, message);
 });
 

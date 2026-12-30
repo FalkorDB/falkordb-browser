@@ -213,7 +213,7 @@ test.describe("Upload Graph – Cypher batch", () => {
         await route.fulfill({ status: 200, contentType: "application/json", body: "{" });
         return;
       }
-      await route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." } });
+      await route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already submitted or has expired. Check the graph before uploading again." } });
     });
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);
@@ -264,7 +264,7 @@ test.describe("Upload Graph – Cypher batch", () => {
       if (processingPayloads.length === 2) {
         return route.fulfill({ status: 404, contentType: "application/json", body: "{" });
       }
-      return route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." } });
+      return route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already submitted or has expired. Check the graph before uploading again." } });
     });
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);
