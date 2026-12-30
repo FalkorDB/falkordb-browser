@@ -2026,10 +2026,15 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // storage, and a ?tab= link can hand it to someone else. Force it read-only
     // whatever the role, so restoring a tab can never write (or create a graph),
     // and swallow the failure: a write query simply restores nothing.
-    runQuery(tab.query, tab.graphName, { readOnly: true, silent: true }).then(() => {
+    const rebuild = runQuery(tab.query, tab.graphName, { readOnly: true, silent: true });
+    const querySeq = querySeqRef.current;
+    const ctx = contextGenRef.current;
+    rebuild.then(() => {
       // runQuery drops the viewport when the new results land, so it can only be
       // restored afterwards. The view was set above, and the user may have changed it since.
       if (activationSeqRef.current !== seq) return;
+      // Another graph or a newer query took over: the camera is theirs now.
+      if (querySeqRef.current !== querySeq || contextGenRef.current !== ctx) return;
       if (meta.viewport) setViewport(meta.viewport);
     });
   }, [handleSetGraphName, restoreGraphSession, runQuery, mirrorSchemaLayout]);

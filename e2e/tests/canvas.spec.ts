@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-syntax */
 /* eslint-disable no-plusplus */
 /* eslint-disable no-await-in-loop */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Request } from "@playwright/test";
 import type { FalkorDBCanvas } from "@falkordb/canvas";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
@@ -10,7 +10,7 @@ import CreateElementComponent from "../logic/POM/createElementComponent";
 import DataPanel from "../logic/POM/dataPanelComponent";
 import urls from '../config/urls.json';
 import { BATCH_CREATE_PERSONS, CREATE_TEN_CONNECTED_NODES } from "../config/constants";
-import { CREATE_NODE_QUERY, CREATE_QUERY, CREATE_TWO_NODES_QUERY, getRandomString, simulateCanvasFingerprintNoise } from "../infra/utils";
+import { CREATE_NODE_QUERY, CREATE_QUERY, CREATE_TWO_NODES_QUERY, getQueryRequestParam, getRandomString, simulateCanvasFingerprintNoise } from "../infra/utils";
 
 test.describe('Canvas Tests', () => {
     let browser: BrowserWrapper;
@@ -203,6 +203,69 @@ test.describe('Canvas Tests', () => {
             })).toEqual({ zoom: 175, centerX: 123, centerY: -87 });
         } finally {
             await apicalls.removeGraph(graphName);
+        }
+    });
+
+    test("@admin a restored query that lands late does not move the camera of the graph picked meanwhile", async () => {
+        test.setTimeout(90000);
+        const restoredGraph = getRandomString("late-viewport");
+        const pickedGraph = getRandomString("picked-viewport");
+        const savedViewport = { zoom: 1.75, centerX: 123, centerY: -87 };
+        await apicalls.addGraph(restoredGraph);
+        await apicalls.addGraph(pickedGraph);
+        try {
+            await apicalls.runQuery(restoredGraph, "UNWIND range(1, 15) AS i CREATE (:LateViewport {id: i})");
+            await apicalls.runQuery(pickedGraph, "UNWIND range(1, 3) AS i CREATE (:PickedViewport {id: i})");
+            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            const page = await browser.getPage();
+            const canvas = () => page.getByTestId("graphCanvasWrapper").locator("falkordb-canvas");
+            const nodesCount = () => canvas().evaluate(element => (element as FalkorDBCanvas).getGraphData().nodes.length);
+            const centerX = () => canvas().evaluate(element => Math.round((element as FalkorDBCanvas).getViewport()?.centerX ?? 0) || 0);
+
+            await graph.selectGraphByName(restoredGraph);
+            await graph.insertQuery("MATCH (n:LateViewport) RETURN n");
+            await graph.clickRunQuery();
+            await expect.poll(nodesCount).toBe(15);
+            await graph.waitForCanvasAnimationToEnd();
+            await canvas().evaluate((element, viewport) => (element as FalkorDBCanvas).setViewport(viewport), savedViewport);
+            await expect.poll(centerX).toBe(savedViewport.centerX);
+
+            let releaseQuery!: () => void;
+            const queryGate = new Promise<void>(resolve => { releaseQuery = resolve; });
+            const isRestoredQuery = (request: Request) => getQueryRequestParam(request, "query")?.startsWith("MATCH (n:LateViewport)") ?? false;
+            let queryHeld = false;
+            await page.route(`**/api/graph/${restoredGraph}*`, async route => {
+                if (isRestoredQuery(route.request())) {
+                    queryHeld = true;
+                    await queryGate;
+                }
+                await route.continue();
+            });
+            try {
+                await page.reload({ waitUntil: "domcontentloaded" });
+                await expect.poll(() => queryHeld, { timeout: 15000 }).toBe(true);
+                await graph.selectGraphByName(pickedGraph);
+                await graph.insertQuery("MATCH (n:PickedViewport) RETURN n");
+                await graph.clickRunQuery();
+                await expect.poll(nodesCount, { timeout: 15000 }).toBe(3);
+                await graph.waitForCanvasAnimationToEnd();
+                const pickedCenter = await centerX();
+                expect(pickedCenter).not.toBe(savedViewport.centerX);
+
+                const lateResponse = page.waitForResponse(response => isRestoredQuery(response.request()));
+                releaseQuery();
+                await (await lateResponse).finished();
+                // A stale restore would move the camera as soon as the page has read the response.
+                await page.evaluate(() => new Promise<void>(resolve => {
+                    setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+                }));
+                expect(await centerX()).toBe(pickedCenter);
+            } finally {
+                releaseQuery();
+            }
+        } finally {
+            await apicalls.removeGraph(restoredGraph);
+            await apicalls.removeGraph(pickedGraph);
         }
     });
 
