@@ -210,10 +210,12 @@ test("a retry while the batch is still running does not execute it again", async
   const { fixture, queries } = configure(t);
   assert.ok(!(fixture.session instanceof NextResponse));
   const started = Promise.withResolvers<void>();
+  const executedAgain = Promise.withResolvers<null>();
   const finish = Promise.withResolvers<void>();
   fixture.session.client.selectGraph = () => ({
     query: async query => {
       queries.push(query);
+      if (queries.length > 1) executedAgain.resolve(null);
       started.resolve();
       await finish.promise;
     },
@@ -222,10 +224,8 @@ test("a retry while the batch is still running does not execute it again", async
   const body = JSON.stringify({ fileId: id });
   const first = POST(request(body), params);
   await started.promise;
-  const retry = POST(request(body), params);
-  // Without the claim the retry would run the batch too and wait here, so do not await it first.
-  const answered = await Promise.race([retry, new Promise<null>(resolve => { setTimeout(resolve, 200, null); })]);
-  finish.resolve();
+  // Without the claim the retry would run the batch too and wait for `finish`, so do not await it alone.
+  const answered = await Promise.race([POST(request(body), params), executedAgain.promise]).finally(finish.resolve);
   assert.equal((await first).status, 200);
   assert.equal(answered?.status, 404);
   assert.equal((await answered?.json()).code, "STAGED_UPLOAD_MISSING");
