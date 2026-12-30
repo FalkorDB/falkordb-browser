@@ -260,10 +260,11 @@ test.describe('Canvas Tests', () => {
             const lateResponse = page.waitForResponse(response => isRestoredQuery(response.request()));
             releaseQuery();
             await (await lateResponse).finished();
-            // A stale restore would apply its viewport as soon as the page has read the response.
-            await page.evaluate(() => new Promise<void>(resolve => {
-                setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-            }));
+            // Discarding the restore leaves no trace to wait for. A query started after its response
+            // takes the same path with more round trips, so once it is drawn the restore has had its turn.
+            await graph.insertQuery("MATCH (n:PickedViewport) RETURN n LIMIT 2");
+            await graph.clickRunQuery();
+            await expect.poll(nodesCount, { timeout: 15000 }).toBe(2);
             expect(await appliedCenters()).not.toContain(savedViewport.centerX);
         } finally {
             releaseQuery();
