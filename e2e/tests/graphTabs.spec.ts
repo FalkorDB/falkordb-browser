@@ -657,6 +657,8 @@ test.describe("@admin Graph tabs", () => {
                 await header.clickOnHelpBtn();
                 await header.clickOnApiDocumentationBtn();
                 await expect(page).toHaveURL(/\/docs/);
+                await page.keyboard.press("Escape");
+                await expect(page.getByRole("menu", { name: "Help" })).toBeHidden();
                 await expect(header.copyDeploymentButton).toBeVisible();
                 signedOut = true;
                 await page.evaluate(() => {
