@@ -399,6 +399,7 @@ test.describe("@admin Mobile layout", () => {
         await graph.insertQuery("MATCH (n) RETURN n");
         await graph.clickRunQuery();
 
+        await graph.closeChatSheetIfOpen();
         await graph.tapFirstNodeOnCanvas();
         await expect.poll(() => graph.isSheetOpen(graph.dataSheet)).toBe(true);
 
@@ -438,6 +439,7 @@ test.describe("@admin Mobile layout", () => {
         await graph.insertQuery("MATCH (n) RETURN n");
         await graph.clickRunQuery();
 
+        await graph.closeChatSheetIfOpen();
         await graph.tapFirstNodeOnCanvas();
         await expect.poll(() => graph.isSheetOpen(graph.dataSheet)).toBe(true);
 

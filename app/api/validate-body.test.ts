@@ -6,6 +6,7 @@ import {
   addGraphElementLabel,
   authCredentials,
   chatRequest,
+  createToken,
   createUser,
   deleteGraphElementAttribute,
   deleteUdf,
@@ -13,6 +14,7 @@ import {
   fixRequest,
   loadUdf,
   login,
+  MAX_TOKEN_TTL_SECONDS,
   optimizeRequest,
   removeGraphElementLabel,
   renameGraph,
@@ -345,6 +347,107 @@ describe("expireTutorialGraph (#2387)", () => {
   it("rejects a missing, non-numeric or out-of-range ttl", () => {
     for (const body of [{}, { ttl: "1800" }, { ttl: 59 }, { ttl: 86_401 }, { ttl: 90.5 }]) {
       assert.equal(expireTutorialGraph.safeParse(body).success, false);
+    }
+  });
+});
+
+describe("createToken", () => {
+  it("rejects an unparsable expiration date", () => {
+    const result = createToken.safeParse({ name: "x", expiresAt: "not-a-date" });
+    assert.equal(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.issues[0].message, /invalid expiration date/i);
+    }
+  });
+
+  it("rejects an expiration date more than 1 year in the future", () => {
+    const result = createToken.safeParse({ name: "x", expiresAt: "9999-01-01T00:00:00Z" });
+    assert.equal(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.issues[0].message, /1 year/i);
+    }
+  });
+
+  it("accepts a valid future expiration date within 1 year and a null expiration", () => {
+    const soon = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: soon }).success, true);
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: null }).success, true);
+    assert.equal(createToken.safeParse({ name: "x", ttlSeconds: 60 }).success, true);
+  });
+});
+
+describe("token expiration date validation", () => {
+  it("rejects an invalid expiration date on both token creation routes", () => {
+    for (const result of [
+      createToken.safeParse({ name: "x", expiresAt: "not-a-date" }),
+      login.safeParse({ expiresAt: "not-a-date" }),
+    ]) {
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.deepEqual(
+          result.error.issues.map(({ message }) => message),
+          ["Invalid expiration date"],
+        );
+      }
+    }
+  });
+
+  it("rejects impossible calendar dates while accepting valid leap and non-leap dates", (t) => {
+    t.mock.timers.enable({
+      apis: ["Date"],
+      now: Date.parse("2028-01-01T00:00:00.000Z"),
+    });
+
+    const schemas = [
+      { schema: createToken, body: { name: "x" } },
+      { schema: login, body: {} },
+    ];
+
+    for (const { schema, body } of schemas) {
+      for (const expiresAt of [
+        "2000-02-29T12:00:00Z",
+        "2027-02-28T12:00:00Z",
+        "2028-02-29T12:00:00Z",
+      ]) {
+        assert.equal(schema.safeParse({ ...body, expiresAt }).success, true);
+      }
+      for (const expiresAt of [
+        "2027-02-29T12:00:00Z",
+        "2028-02-30T12:00:00Z",
+        "2100-02-29T12:00:00Z",
+      ]) {
+        const result = schema.safeParse({ ...body, expiresAt });
+        assert.equal(result.success, false);
+        if (!result.success) {
+          assert.deepEqual(
+            result.error.issues.map(({ message }) => message),
+            ["Invalid expiration date"],
+          );
+        }
+      }
+    }
+  });
+
+  it("accepts the maximum lifetime and rejects one millisecond beyond it on both routes", (t) => {
+    t.mock.timers.enable({
+      apis: ["Date"],
+      now: Date.parse("2025-01-01T00:00:00.000Z"),
+    });
+
+    const maximumExpiration = new Date(Date.now() + MAX_TOKEN_TTL_SECONDS * 1000).toISOString();
+    const overMaximumExpiration = new Date(Date.parse(maximumExpiration) + 1).toISOString();
+    const schemas = [
+      { schema: createToken, body: { name: "x" } },
+      { schema: login, body: {} },
+    ];
+
+    for (const { schema, body } of schemas) {
+      assert.equal(schema.safeParse({ ...body, expiresAt: maximumExpiration }).success, true);
+      const result = schema.safeParse({ ...body, expiresAt: overMaximumExpiration });
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.match(result.error.issues[0].message, /1 year/i);
+      }
     }
   });
 });

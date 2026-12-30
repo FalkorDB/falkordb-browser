@@ -41,6 +41,7 @@ import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES, parseM
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
+import { DEFAULT_NODE_EXPANSION_LIMIT, parseStoredNodeExpansionLimit } from "@/lib/graphExpansion";
 import { reconcilePendingQueryHistoryProfileUpdates, updateQueryHistoryProfile, type QueryHistoryProfileUpdate } from "./graph/queryHistoryProfile";
 import { TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY, TUTORIAL_DEMO_GRAPH_TTL_SECONDS, TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, isTutorialShowing, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, refreshTutorialDemoGraphTtl, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
 
@@ -556,6 +557,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [limit, setLimit] = useState(0);
   const [lastLimit, setLastLimit] = useState(0);
   const [newLimit, setNewLimit] = useState(0);
+  const [expansionLimit, setExpansionLimit] = useState(DEFAULT_NODE_EXPANSION_LIMIT);
+  const [newExpansionLimit, setNewExpansionLimit] = useState(DEFAULT_NODE_EXPANSION_LIMIT);
   const [newTimeout, setNewTimeout] = useState(0);
   const [newRunDefaultQuery, setNewRunDefaultQuery] = useState(false);
   const [newDefaultQuery, setNewDefaultQuery] = useState("");
@@ -751,6 +754,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const hasChanges = draftsReady && (
     newTimeout !== timeout ||
     newLimit !== limit ||
+    newExpansionLimit !== expansionLimit ||
     newDefaultQuery !== defaultQuery ||
     newRunDefaultQuery !== runDefaultQuery ||
     newRefreshInterval !== refreshInterval ||
@@ -776,6 +780,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         limitSettings: {
           newLimit,
           setNewLimit,
+        },
+        expansionLimitSettings: {
+          newExpansionLimit,
+          setNewExpansionLimit,
         },
         newTimeout,
         setNewTimeout,
@@ -805,6 +813,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     settings: {
       querySettings: {
         limitSettings: { limit, setLimit, lastLimit, setLastLimit },
+        expansionLimitSettings: { expansionLimit, setExpansionLimit },
         timeout,
         setTimeout,
         runDefaultQuery,
@@ -832,6 +841,14 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
     saveSettings: () => {
+      if (parseStoredNodeExpansionLimit(newExpansionLimit.toString()).invalid) {
+        toast({
+          title: "Invalid Input",
+          description: "Please set Node Expansion Limit to a non-negative safe integer below 9007199254740991.",
+          variant: "destructive",
+        });
+        return false;
+      }
       if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
         toast({
           title: "Invalid Input",
@@ -846,6 +863,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       localStorage.setItem("timeout", newTimeout.toString());
       localStorage.setItem("defaultQuery", newDefaultQuery);
       localStorage.setItem("limit", newLimit.toString());
+      localStorage.setItem("expansionLimit", newExpansionLimit.toString());
       localStorage.setItem("refreshInterval", newRefreshInterval.toString());
       localStorage.setItem("maxTabs", clampMaxTabs(newMaxTabs).toString());
       localStorage.setItem("graphsSortOrder", newGraphsSortOrder);
@@ -864,6 +882,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setTimeout(newTimeout);
       setLimit(newLimit);
       setLastLimit(limit);
+      setExpansionLimit(newExpansionLimit);
       setRefreshInterval(newRefreshInterval);
       setMaxTabs(clampMaxTabs(newMaxTabs));
       setGraphsSortOrder(newGraphsSortOrder);
@@ -901,6 +920,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewDefaultQuery(defaultQuery);
       setNewTimeout(timeout);
       setNewLimit(limit);
+      setNewExpansionLimit(expansionLimit);
       setNewSecretKey(secretKey);
       setNewRefreshInterval(refreshInterval);
       setNewMaxTabs(maxTabs);
@@ -919,7 +939,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewModel(model);
     }
 
-  }), [defaultQuery, hasChanges, draftsReady, lastLimit, limit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
+  }), [defaultQuery, hasChanges, draftsReady, lastLimit, limit, expansionLimit, newExpansionLimit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
 
   const historyQueryContext = useMemo(() => ({
     historyQuery,
@@ -2438,6 +2458,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const l = parseInt(localStorage.getItem("limit") || "300", 10);
       setLimit(l);
       setLastLimit(l);
+      const storedExpansionLimit = parseStoredNodeExpansionLimit(localStorage.getItem("expansionLimit"));
+      if (storedExpansionLimit.invalid) {
+        console.warn("Invalid saved node expansion limit; resetting it to the default.");
+        localStorage.setItem("expansionLimit", storedExpansionLimit.expansionLimit.toString());
+      }
+      setExpansionLimit(storedExpansionLimit.expansionLimit);
+      setNewExpansionLimit(storedExpansionLimit.expansionLimit);
       setDefaultQuery(getDefaultQuery(localStorage.getItem("defaultQuery") || undefined));
       setRunDefaultQuery(localStorage.getItem("runDefaultQuery") !== "false");
       setRefreshInterval(Number(localStorage.getItem("refreshInterval") || 30));
