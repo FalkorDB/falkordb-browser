@@ -1225,6 +1225,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                         const partial = typedPath.slice(dotIdx + 1);           // 'sp'
 
                         const items = fullSug.filter(s => {
+                            if (isGraphMetadata(s)) return false;
                             const lbl = typeof s.label === 'string' ? s.label : s.label.label;
                             if (!lbl.toLowerCase().startsWith(namespacePart.toLowerCase())) return false;
                             // Also require the remainder to start with the typed partial so
