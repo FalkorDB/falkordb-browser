@@ -930,6 +930,25 @@ describe("API URL normalization", () => {
     }
   });
 
+  it("discards a response from before a connection hold even after recovery", async () => {
+    const gate = Reflect.get(activeConnection, "connectionWorkGate");
+    assert.ok(gate, "Expected the shared connection work gate");
+    const originalFetch = globalThis.fetch;
+    const response = Promise.withResolvers<Response>();
+    globalThis.fetch = () => response.promise;
+
+    try {
+      const request = securedFetch("/api/graph/demo", {}, noopToast, noopIndicator);
+      gate.block();
+      gate.release();
+      response.resolve(Response.json({ result: "stale" }));
+      await assert.rejects(request, isAbortError);
+    } finally {
+      gate.reset();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("shows a clear offline message for structured database status errors", async () => {
     const originalFetch = globalThis.fetch;
     const toasts: string[] = [];
