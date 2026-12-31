@@ -49,7 +49,7 @@ async function readLockRecord(lockPath: string): Promise<LockRecord | null> {
 
 /**
  * Removes one lock instance: its uniquely named owner record, then the lock directory only if
- * it is empty. A lock is never empty, so a replacement installed meanwhile is left alone.
+ * it is empty. Writers must never manually remove a lock while another writer is running.
  * True when this call freed the lock path.
  */
 async function removeLock(lockPath: string, record?: string): Promise<boolean> {
@@ -70,34 +70,38 @@ async function removeLock(lockPath: string, record?: string): Promise<boolean> {
 }
 
 /**
- * Takes the lock by renaming a staged directory that already holds this acquisition's owner
- * record onto the lock path, so a lock never exists without its owner. The rename fails while
- * another lock holds the path (Windows refuses even an empty directory, hence EPERM).
+ * Takes the lock by exclusively creating its directory before writing the owner record.
+ * Even an empty directory blocks other writers while the owner record is being written.
  * Returns the owner record's name, which identifies this lock instance.
  */
 async function acquireLock(lockPath: string): Promise<string> {
   const record = `owner-${crypto.randomUUID()}.json`;
-  const staging = `${lockPath}.${uniqueSuffix()}.pending`;
   const owner: LockOwner = { pid: process.pid, hostname: os.hostname(), instance: PROCESS_INSTANCE, acquiredAt: Date.now() };
   const deadline = owner.acquiredAt + LOCK_WAIT_MS;
-  await fs.mkdir(staging, { mode: 0o700 });
-  try {
-    await fs.writeFile(path.join(staging, record), JSON.stringify(owner), { mode: 0o600, flag: 'wx' });
-    while (true) {
-      try {
-        await fs.rename(staging, lockPath);
-        return record;
-      } catch (error) {
-        if (!hasErrorCode(error, 'EEXIST', 'ENOTEMPTY', 'EPERM')) throw error;
-      }
-      if (!await readLockRecord(lockPath)) continue;
-      if (Date.now() >= deadline) {
-        throw new Error(`Timed out acquiring token storage lock: ${lockPath}. Stop all writers before removing an abandoned lock.`);
-      }
-      await new Promise(resolve => { setTimeout(resolve, 50); });
+  while (true) {
+    try {
+      await fs.mkdir(lockPath, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if (!hasErrorCode(error, 'EEXIST', 'ENOTEMPTY', 'EPERM')) throw error;
     }
+    const existing = await readLockRecord(lockPath);
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out acquiring token storage lock: ${lockPath}. Stop all writers before removing an abandoned lock.`);
+    }
+    if (!existing) continue;
+    await new Promise(resolve => { setTimeout(resolve, 50); });
+  }
+
+  try {
+    await fs.writeFile(path.join(lockPath, record), JSON.stringify(owner), { mode: 0o600, flag: 'wx' });
+    return record;
   } catch (error) {
-    await fs.rm(staging, { recursive: true, force: true });
+    try {
+      await removeLock(lockPath, record);
+    } catch (cleanupError) {
+      console.error('Failed to clean up token storage lock after owner write failed:', { lockPath, cleanupError });
+    }
     throw error;
   }
 }

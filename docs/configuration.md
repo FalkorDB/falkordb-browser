@@ -133,8 +133,9 @@ snapshot), atomic replacements, and an exclusive
 `<token-file>.lock` directory (the full configured token path with `.lock`
 appended; by default `.data/api_tokens.json.lock`) to serialize
 writers. A writer waits up to 10 seconds for the lock, then fails explicitly.
-Each acquisition is published atomically together with its own uniquely named
-holder record, and a writer only ever removes its own lock instance. Locks are
+Each writer exclusively creates the lock directory before writing its uniquely
+named holder record. An empty lock directory still blocks other writers, and a
+writer only ever removes its own lock instance. Locks are
 not recovered automatically: a paused writer or a process in a different
 namespace can appear to be gone and could otherwise overwrite a newer snapshot.
 A holder record that cannot be read (for example, permission denied) keeps the
