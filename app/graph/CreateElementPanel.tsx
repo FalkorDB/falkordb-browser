@@ -7,7 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useToast } from "@/components/ui/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { cn, Node, Value } from "@/lib/utils";
-import { normalizeAttributeKey } from "@/lib/attributeKey";
+import { hasAttributeKey, normalizeAttributeKey } from "@/lib/attributeKey";
 import { getNodeDisplayText } from "@falkordb/canvas";
 import useIsMobile from "@/lib/useIsMobile";
 import Button from "../components/ui/Button";
@@ -243,7 +243,7 @@ export default function CreateElementPanel(props: Props) {
             return;
         }
 
-        if (attributes.some(([key]) => normalizeAttributeKey(key) === normalizedKey)) {
+        if (hasAttributeKey(attributes.map(([key]) => key), normalizedKey)) {
             toast({
                 title: "Error",
                 description: "An attribute with this key already exists",

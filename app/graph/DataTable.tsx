@@ -2,7 +2,7 @@
 
 import { Asterisk, Check, CirclePlus, Fingerprint, Info, LucideIcon, Pencil, Trash2, X } from "lucide-react";
 import { getPropertyUrl } from "@/lib/graphUrls";
-import { normalizeAttributeKey } from "@/lib/attributeKey";
+import { hasAttributeKey, normalizeAttributeKey } from "@/lib/attributeKey";
 import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, isSchemaReservedKey, securedFetch, GraphRef, Link, Node, SchemaPropertyRules, SchemaPropertyRulesMap, SCHEMA_RULES_KEY, Value } from "@/lib/utils";
 import { formatValue, getDefaultValue, inferValueType, isGeoPoint, parseValue, VALUE_PLACEHOLDERS, VALUE_TYPES, type ValueType } from "@/lib/graphValues";
 import { useToast } from "@/components/ui/use-toast";
@@ -402,7 +402,7 @@ export default function DataTable({ object, type, lastObjKey, canvasRef, classNa
             });
             return;
         }
-        if (Object.keys(object.data).some(existingKey => normalizeAttributeKey(existingKey) === normalizedKey)) {
+        if (hasAttributeKey(Object.keys(object.data), normalizedKey)) {
             toast({
                 title: "Error",
                 description: "An attribute with this key already exists",
