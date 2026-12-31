@@ -267,7 +267,7 @@ test("manual selections share a pending update and publish only after confirmati
     assert.equal(remembered, "b");
 });
 
-test("a failed selection rolls back without remembering the rejected target", async () => {
+test("an authoritative rejection rolls back without remembering the rejected target", async () => {
     const gate = connectionSwitch.createConnectionSwitchGate();
     const update = Promise.withResolvers<void>();
     let active: string | null = "a";
@@ -284,8 +284,8 @@ test("a failed selection rolls back without remembering the rejected target", as
         update: () => update.promise,
     });
     const result = selector.select("b");
-    const rejected = assert.rejects(result, /denied/);
-    update.reject(new Error("denied"));
+    const rejected = assert.rejects(result, ConnectionSwitchRejectedError);
+    update.reject(new ConnectionSwitchRejectedError("b", "a", true));
     await rejected;
     assert.equal(active, "a");
     assert.equal(pinned, "a");
@@ -293,8 +293,13 @@ test("a failed selection rolls back without remembering the rejected target", as
     assert.equal(gate.pending, 0);
 });
 
-for (const retryId of ["a", "b"]) {
-    test(`an unconfirmed switch blocks graph reads until a confirmed retry to ${retryId}`, async () => {
+for (const { failure, retryId } of [
+    { failure: "missing acknowledgement", retryId: "a" },
+    { failure: "missing acknowledgement", retryId: "b" },
+    { failure: "network failure", retryId: "a" },
+    { failure: "network failure", retryId: "b" },
+] as const) {
+    test(`a switch with ${failure} blocks graph reads until a confirmed retry to ${retryId}`, async () => {
         const switchGate = connectionSwitch.createConnectionSwitchGate();
         const graphReads = createConnectionGraphReadGate();
         let active: string | null = "a";
@@ -315,14 +320,16 @@ for (const retryId of ["a", "b"]) {
             holdUnconfirmed: () => { graphReads.block(); },
             update: (id: string) => switchSessionConnection(async () => {
                 updates += 1;
-                return updates === 1
-                    ? { activeConnectionId: id }
-                    : { activeConnectionId: id, connectionUpdateAccepted: true };
+                if (updates === 1) {
+                    if (failure === "network failure") throw new Error("network down");
+                    return { activeConnectionId: id };
+                }
+                return { activeConnectionId: id, connectionUpdateAccepted: true };
             }, id),
         };
         const selector = connectionSwitch.createConnectionSelector(environment);
 
-        await assert.rejects(selector.select("b"), ConnectionSwitchRejectedError);
+        await assert.rejects(selector.select("b"), failure === "network failure" ? /network down/ : ConnectionSwitchRejectedError);
         assert.equal(pinned, null);
         assert.equal(graphReads.capture(), null);
         assert.equal(active, "a");
