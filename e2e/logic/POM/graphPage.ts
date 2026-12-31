@@ -1518,7 +1518,7 @@ export default class GraphPage extends BasePage {
    * Click the `index`th node while the canvas is in 3D, at its projected
    * screen position. Returns the node's id.
    */
-  async clickNodeIn3D(index = 0): Promise<number> {
+  async clickNodeIn3D(index = 0, clickCount: 1 | 2 = 1): Promise<number> {
     let target = { id: -1, x: 0, y: 0, label: "" };
     // The library resolves what is under the pointer on a throttled frame, and a
     // click lands on whatever that last resolved, so the click waits for the
@@ -1547,7 +1547,7 @@ export default class GraphPage extends BasePage {
       await this.page.mouse.move(target.x, target.y);
       await expect(this.nodeCanvasToolTip).toHaveText(target.label, { timeout: 1000 });
     }).toPass({ timeout: 15000 });
-    await this.page.mouse.click(target.x, target.y);
+    await this.page.mouse.click(target.x, target.y, { clickCount });
     return target.id;
   }
 

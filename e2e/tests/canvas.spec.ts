@@ -38,6 +38,48 @@ test.describe('Canvas Tests', () => {
         }
     });
 
+    test("@admin A stale 3D camera is refit after changing the 2D layout", async () => {
+        test.setTimeout(120000);
+        const graphName = getRandomString("canvas-3d-camera-refit");
+        try {
+            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.addGraph(graphName);
+            await graph.insertQuery("UNWIND range(1, 30) AS i CREATE (n:Person {name: 'Person ' + i, id: i}) RETURN n");
+            await graph.clickRunQuery();
+            await graph.insertQuery("MATCH (a:Person), (b:Person) WHERE b.id = a.id + 1 CREATE (a)-[:LINK]->(b) RETURN a, b");
+            await graph.clickRunQuery();
+            await expect.poll(() => graph.getNodesCount()).toBe("30");
+
+            const canvas = graph.graphCanvasWrapper.locator("falkordb-canvas");
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await canvas.evaluate(element => {
+                const c = element as FalkorDBCanvas;
+                const camera = c.threeD.getCameraState();
+                const offset = 1_000_000;
+                c.threeD.setCameraState({
+                    position: { x: camera.position.x + offset, y: camera.position.y + offset, z: camera.position.z + offset },
+                    target: { x: camera.target.x + offset, y: camera.target.y + offset, z: camera.target.z + offset },
+                    up: camera.up,
+                });
+            });
+
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await graph.selectLayout("Tree");
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await expect.poll(() => canvas.evaluate(element => {
+                const c = element as FalkorDBCanvas;
+                const stats = c.threeD.getCullingStats();
+                return stats.totalNodeBodies > 0 && stats.frustumVisibleNodeBodies === stats.totalNodeBodies;
+            }), { timeout: 30000 }).toBe(true);
+        } finally {
+            await apicalls.removeGraph(graphName);
+        }
+    });
+
     test("@admin Warn before rendering a large graph in 3D and honor fallback or approval", async () => {
         test.setTimeout(90000);
         const graph = await browser.createNewPage(GraphPage);
@@ -217,10 +259,9 @@ test.describe('Canvas Tests', () => {
         }
     });
 
-    test("@admin a same-session dimension switch preserves the 2D camera when layout is unchanged", async () => {
+    test("@admin a same-session dimension switch preserves the settled 2D camera for an unchanged non-Force layout", async () => {
         test.setTimeout(90000);
         const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
-        const page = await browser.getPage();
         const graphName = getRandomString("dimension-camera");
         const viewport = { zoom: 2.25, centerX: -45, centerY: 87 };
         const canvas = () => graph.graphCanvasWrapper.locator("falkordb-canvas");
@@ -230,6 +271,7 @@ test.describe('Canvas Tests', () => {
             await graph.clickRunQuery();
             await expect.poll(() => canvas().evaluate(element =>
                 (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(15);
+            await graph.selectLayout("Tree");
             await expect.poll(() => canvas().evaluate(element =>
                 element.shadowRoot?.querySelector("canvas")?.getAttribute("data-engine-status")))
                 .toBe("stopped");
@@ -243,7 +285,6 @@ test.describe('Canvas Tests', () => {
             await expect.poll(() => canvas().evaluate(element =>
                 element.shadowRoot?.querySelector("canvas")?.getAttribute("data-engine-status")))
                 .toBe("stopped");
-            await page.waitForTimeout(200);
             await expect.poll(() => canvas().evaluate(element => {
                 const current = (element as FalkorDBCanvas).twoD.getViewport();
                 return current && {
@@ -252,6 +293,9 @@ test.describe('Canvas Tests', () => {
                     centerY: Math.round(current.centerY),
                 };
             })).toEqual({ zoom: 225, centerX: -45, centerY: 87 });
+            await expect.poll(async () =>
+                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
+            ).toBe(15);
         } finally {
             await apicalls.removeGraph(graphName);
         }
@@ -1429,7 +1473,6 @@ test.describe('Canvas Tests', () => {
             await graph.clickDimensionControl("2d");
             expect(await graph.isDimensionSelected("2d")).toBe(true);
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
-            await page.waitForTimeout(200);
             await expect.poll(readViewport).toEqual(viewportBeforeSwitch);
         } finally {
             await apicalls.removeGraph(graphName);
@@ -1452,8 +1495,6 @@ test.describe('Canvas Tests', () => {
 
             await graph.clickDimensionControl("3d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
-            await graph.selectLayout("Tree");
-            await graph.selectLayout("Force");
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
             await expect.poll(async () =>
@@ -1465,7 +1506,7 @@ test.describe('Canvas Tests', () => {
         }
     });
 
-    test("@admin The 2D fit runs after returning from 3D while Force animation is enabled", async () => {
+    test("@admin The 2D fit runs after returning from 3D with Force animation enabled and Pin on", async () => {
         test.setTimeout(120000);
         const graphName = getRandomString("canvas-force-animation-refit");
         try {
@@ -1482,6 +1523,9 @@ test.describe('Canvas Tests', () => {
             const animation = graph.animationControl;
             if (await animation.getAttribute("data-state") !== "checked") await graph.clickAnimationControl();
             await expect(animation).toHaveAttribute("data-state", "checked");
+            const pin = graph.pinControl;
+            if (await pin.getAttribute("data-state") !== "checked") await pin.click();
+            await expect(pin).toHaveAttribute("data-state", "checked");
             await graph.clickDimensionControl("3d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
             await graph.selectLayout("Tree");
@@ -1500,10 +1544,9 @@ test.describe('Canvas Tests', () => {
             });
             await graph.clickDimensionControl("2d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
-            await expect.poll(() => canvas.evaluate(element =>
-                element.shadowRoot?.querySelector("canvas")?.getAttribute("data-engine-status") ?? null,
-            )).toBe("running");
             await expect.poll(async () => Number(await canvas.getAttribute("data-animation-fit-count"))).toBeGreaterThan(0);
+            await expect(animation).toHaveAttribute("data-state", "checked");
+            await expect(pin).toHaveAttribute("data-state", "checked");
         } finally {
             await apicalls.removeGraph(graphName);
         }
@@ -1884,8 +1927,37 @@ test.describe('Canvas Tests', () => {
         }
     });
 
-    test(`@admin The 3D view is remembered across a reload`, async () => {
-        // Two query runs and a reload, each waiting out the canvas.
+    test("@admin The 2D fit follows a node expansion performed in 3D", async () => {
+        test.setTimeout(120000);
+        const graphName = getRandomString("canvas-3d-expand-refit");
+        try {
+            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.addGraph(graphName);
+            await graph.insertQuery("CREATE (:Hub {name: 'connected'})-[:HAS]->(:Neighbor {name: 'neighbor'})");
+            await graph.clickRunQuery();
+            await graph.insertQuery("MATCH (hub:Hub {name: 'connected'}) RETURN hub LIMIT 1");
+            await graph.clickRunQuery();
+            await expect.poll(() => graph.getNodesCount()).toBe("1");
+
+            const canvas = graph.graphCanvasWrapper.locator("falkordb-canvas");
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.clickNodeIn3D(0, 2);
+            await expect.poll(() => canvas.evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length)).toBe(2);
+
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(async () =>
+                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
+            ).toBe(2);
+        } finally {
+            await apicalls.removeGraph(graphName);
+        }
+    });
+
+    test(`@admin The 3D graph is visible after leaving and returning to Graph`, async () => {
         test.setTimeout(120000);
         const graphName = getRandomString('canvas');
         try {
@@ -1897,15 +1969,31 @@ test.describe('Canvas Tests', () => {
             await graph.clickDimensionControl("3d");
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
 
-            // The tab is written to storage as the page goes away. It comes back
-            // without results, so the query is run again to bring the canvas back.
-            await graph.refreshPage();
+            await browser.navigateTo(urls.settingsUrl);
+            await browser.navigateTo(urls.graphUrl);
+            await browser.setPageToFullScreen();
             await graph.waitForPageIdle();
             await graph.insertQuery(CREATE_QUERY);
             await graph.clickRunQuery();
 
             await expect.poll(() => graph.isDimensionSelected("3d"), { timeout: 15000 }).toBe(true);
             await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            const canvas = graph.graphCanvasWrapper.locator("falkordb-canvas");
+            await expect.poll(() => canvas.evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length,
+            )).toBeGreaterThan(0);
+            const expectedNodeCount = await canvas.evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length);
+            await expect.poll(() => canvas.evaluate(element => {
+                const canvas = element as FalkorDBCanvas;
+                const stats = canvas.threeD.getCullingStats();
+                return stats.totalNodeBodies > 0 && stats.frustumVisibleNodeBodies === stats.totalNodeBodies;
+            }), { timeout: 30000 }).toBe(true);
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(async () =>
+                (await graph.getNodesScreenPositions()).filter(node => node.isVisible).length,
+            ).toBe(expectedNodeCount);
         } finally {
             await apicalls.removeGraph(graphName);
         }

@@ -3,7 +3,7 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { areCaptionKeysEqual, fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, normalizeCaptionKeys, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, getActiveTwoDViewport, ToastFn } from "@/lib/utils";
+import { areCaptionKeysEqual, fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, normalizeCaptionKeys, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
@@ -1872,11 +1872,14 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       epoch: getConnectionEpoch(), restore: state.graphData,
     });
     const layout = ownsCanvas ? captureCanvasLayout(canvas) : undefined;
+    const activeTwoD = ownsCanvas && getActiveTwoDGraph(canvas);
 
     return {
       ...state,
       graphData: layout ?? state.graphData,
-      viewport: layout && canvas ? getActiveTwoDViewport(canvas) ?? state.viewport : state.viewport,
+      viewport: activeTwoD
+        ? layout ? getActiveTwoDViewport(canvas!) ?? state.viewport : state.viewport
+        : ownsCanvas || layoutRef.current.dimension === "3d" ? undefined : state.viewport,
     };
   }, [canvasRef]);
 
@@ -1887,16 +1890,20 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const canvas = canvasRef.current;
     // An empty canvas reports whatever zoom it happens to sit at, which would
     // overwrite a good viewport with a meaningless one.
-    const hasNodes = canvas && ownsCanvasSession(canvas, {
+    const ownsCanvas = canvas && ownsCanvasSession(canvas, {
       graph: state.graph, data: state.data, tabId: activeCanvasTabRef.current,
       epoch: getConnectionEpoch(), restore: state.graphData,
-    }) && canvas.getGraphData().nodes.length > 0;
+    });
+    const activeTwoD = ownsCanvas && getActiveTwoDGraph(canvas);
+    const hasNodes = ownsCanvas && canvas.getGraphData().nodes.length > 0;
     const panelView = state.view === "Schema" ? "schema" : "graph";
     if (panelRef.current) panelOpenRef.current[panelView] = !panelRef.current.isCollapsed();
 
     return {
       graph: {
-        viewport: hasNodes ? getActiveTwoDViewport(canvas!) ?? state.viewport : state.viewport,
+        viewport: activeTwoD
+          ? hasNodes ? getActiveTwoDViewport(canvas!) ?? state.viewport : state.viewport
+          : ownsCanvas || layoutRef.current.dimension === "3d" ? undefined : state.viewport,
         selected: state.selectedParam || undefined,
         layout: layoutRef.current.layout,
         direction: layoutRef.current.direction,
