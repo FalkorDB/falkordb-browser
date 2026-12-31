@@ -61,6 +61,20 @@ test("rejects a same-ID response without an accepted update result", async () =>
     }
 });
 
+test("a contradictory acceptance is not an authoritative rejection", async () => {
+    await assert.rejects(
+        () => switchSessionConnection(async () => ({
+            activeConnectionId: "a",
+            connectionUpdateAccepted: true,
+        }), "b"),
+        (error: unknown) => {
+            assert.ok(error instanceof ConnectionSwitchRejectedError);
+            assert.equal(error.authoritative, false);
+            return true;
+        }
+    );
+});
+
 test("overlapping same-owner selections share one session update and retry after failure", async () => {
     assert.equal(typeof connectionSwitch.createConnectionUpdateCoordinator, "function");
     const coordinator = connectionSwitch.createConnectionUpdateCoordinator();
