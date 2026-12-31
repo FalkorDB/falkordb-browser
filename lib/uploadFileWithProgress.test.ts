@@ -78,6 +78,39 @@ describe("uploadFileWithProgress", () => {
     }
   });
 
+  for (const outcome of ["success", "session-invalid", "network-error", "timeout"] as const) {
+    it(`ignores stale upload ${outcome} after a connection hold`, async () => {
+      const originalSignOut = globalThis.__uploadTestSignOut;
+      let signOuts = 0;
+      globalThis.__uploadTestSignOut = async () => { signOuts += 1; };
+      const toasts: Parameters<ToastFn>[0][] = [];
+      const indicators: string[] = [];
+      const progress: number[] = [];
+      try {
+        const request = uploadFileWithProgress("/api/upload", file(), toast => { toasts.push(toast); },
+          value => { indicators.push(value); }, value => { progress.push(value); });
+        const xhr = FakeXMLHttpRequest.latest;
+        connectionWorkGate.block();
+        connectionWorkGate.release();
+        xhr.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 2 });
+        if (outcome === "network-error") xhr.onerror?.();
+        else if (outcome === "timeout") xhr.ontimeout?.();
+        else {
+          xhr.status = outcome === "success" ? 200 : 401;
+          if (outcome === "session-invalid") xhr.responseHeaders.set("X-Session-Invalid", "1");
+          xhr.onload?.();
+        }
+        assert.deepEqual(await request, { ok: false, status: 0, body: "" });
+        assert.deepEqual({ toasts, indicators, progress, signOuts }, {
+          toasts: [], indicators: [], progress: [], signOuts: 0,
+        });
+      } finally {
+        connectionWorkGate.reset();
+        globalThis.__uploadTestSignOut = originalSignOut;
+      }
+    });
+  }
+
   it("pins the connection, sends the file and reports computable progress", async () => {
     setActiveConnectionIdGlobal("connection-1");
     const indicators: string[] = [];
