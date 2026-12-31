@@ -206,7 +206,6 @@ export default function ForceGraph({
         }
         if (previousDimension !== "3d") return;
 
-        threeDCameraSessionRef.current = rendererSnapshot;
         pendingThreeDFitRef.current = false;
         const twoDSession = twoDSessionRef.current;
         twoDSessionRef.current = undefined;

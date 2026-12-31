@@ -157,20 +157,20 @@ test.describe("Graph operation race conditions", () => {
         const element = document.querySelector("falkordb-canvas");
         if (!element) throw new Error("Missing graph canvas");
         if (!(button instanceof HTMLButtonElement)) throw new Error("Missing graph tab button");
-        button.addEventListener("click", () => {
+        const tab = button.closest("[data-tab-label]");
+        if (!tab) throw new Error("Missing graph tab");
+        const observer = new MutationObserver(() => {
+          if (tab.getAttribute("data-active") !== "true") return;
+          observer.disconnect();
+          element.setAttribute("data-selected-tab-at-release", "true");
+          element.dispatchEvent(new Event("release-stale-3d-fit"));
           queueMicrotask(() => {
-            element.setAttribute(
-              "data-selected-tab-at-release",
-              button.closest("[data-tab-label]")?.getAttribute("data-active") ?? "",
-            );
-            element.dispatchEvent(new Event("release-stale-3d-fit"));
             queueMicrotask(() => {
-              queueMicrotask(() => {
-                element.setAttribute("data-fit-count-after-release", element.getAttribute("data-fit-count") ?? "0");
-              });
+              element.setAttribute("data-fit-count-after-release", element.getAttribute("data-fit-count") ?? "0");
             });
           });
-        }, { once: true });
+        });
+        observer.observe(tab, { attributes: true, attributeFilter: ["data-active"] });
         button.click();
       });
 
