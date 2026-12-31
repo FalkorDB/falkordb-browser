@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
 import { captureGraphSessionOwner, createConnectionGraphReadGate } from "./active-connection.ts";
+import * as activeConnection from "./active-connection.ts";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
 import { consumePasswordChangeLogoutTarget, PASSWORD_CHANGE_LOGOUT_TARGET_KEY, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
@@ -899,6 +900,32 @@ describe("API URL normalization", () => {
       );
       assert.equal(requests, 0);
     } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("blocks database requests while the shared connection gate is held but allows connection recovery", async () => {
+    const gate = Reflect.get(activeConnection, "connectionWorkGate");
+    assert.ok(gate, "Expected the shared connection work gate");
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = async input => {
+      requests.push(String(input));
+      return Response.json({});
+    };
+
+    try {
+      gate.block();
+      await assert.rejects(securedFetch("/api/graph/demo", {}, noopToast, noopIndicator), /connection.*confirm/i);
+      await assert.rejects(getSSEGraphResult("/api/graph/demo", noopToast, noopIndicator), /connection.*confirm/i);
+      assert.deepEqual(requests, []);
+      assert.equal((await securedFetch("/api/connections", { method: "POST" }, noopToast, noopIndicator)).ok, true);
+      assert.deepEqual(requests, ["/api/connections"]);
+      gate.release();
+      assert.equal((await securedFetch("/api/graph/demo", {}, noopToast, noopIndicator)).ok, true);
+      assert.deepEqual(requests, ["/api/connections", "/api/graph/demo"]);
+    } finally {
+      gate.reset();
       globalThis.fetch = originalFetch;
     }
   });
