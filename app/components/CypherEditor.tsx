@@ -28,7 +28,7 @@ import { isQueryOptimization, removeLegacyOptimizeConsent } from "@/lib/aiOptimi
 import Button from "./ui/Button";
 import CloseDialog from "./CloseDialog";
 import EditorComponent, { LINE_HEIGHT, LanguageConfig } from "./EditorComponent";
-import { BrowserSettingsContext, IndicatorContext, UDFContext, ConnectionContext, GraphContext, GraphTabsContext, DiagnosticsContext, AiFixContext, type ChatModelSource, type LocalLlmProvider } from "./provider";
+import { BrowserSettingsContext, IndicatorContext, UDFContext, ConnectionContext, GraphContext, GraphInfoContext, GraphTabsContext, DiagnosticsContext, AiFixContext, type ChatModelSource, type LocalLlmProvider } from "./provider";
 import useQueryPreflight from "./useQueryPreflight";
 import { Graph } from "../api/graph/model";
 import ToastButton from "./ToastButton";
@@ -204,6 +204,9 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
     const { isReadOnly, activeConnectionId } = useContext(ConnectionContext);
     const { activeTabId, tabsReady, graphNamesReady } = useContext(GraphTabsContext);
     const { graphNames, graphNamesUnknown } = useContext(GraphContext);
+    // `graph.GraphInfo` is replaced in place, so without this subscription the editor can
+    // first see the new one in a render React bails out of, which drops the effects below.
+    useContext(GraphInfoContext);
     // The procedure lookup goes through GRAPH.QUERY on writable connections,
     // which would re-create a dropped graph — same hold as the page's polls.
     const graphUnconfirmed = isGraphUnconfirmed(graph.Id, graphNames, graphNamesUnknown, graphNamesReady);

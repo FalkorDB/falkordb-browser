@@ -72,6 +72,38 @@ test.describe("Cypher procedure autocomplete", () => {
     await expect(graph.querySuggestion("SPpaths()")).toBeVisible();
   });
 
+  test("@admin label autocomplete refreshes when label metadata arrives after procedures", async () => {
+    const label = "Label2514";
+    await api.runQuery(graphName, `CREATE (:${label} {name: 'seed'})`);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const graph = await browser.createNewPage(GraphPage);
+    const page = await browser.getPage();
+    await page.route("**/api/graph/**", async (route) => {
+      if (new URL(route.request().url()).searchParams.get("query")?.includes("db.meta.stats")) await gate;
+      await route.continue();
+    });
+    try {
+      await browser.setPageToFullScreen();
+      await page.goto(`${urls.graphUrl}?graph=${encodeURIComponent(graphName)}&query=MATCH%20(n)%20RETURN%20n`);
+      await expect(page.getByTestId("editorContainer")).toBeVisible();
+      await graph.waitForProcedureCatalog();
+
+      await graph.insertQuery("MATCH (n:Label25");
+      await graph.openQuerySuggestions();
+      await expect(page.locator(".suggest-widget.visible")).toBeVisible();
+      await expect(graph.querySuggestion(label)).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      release();
+      await expect(page.getByTestId(`graphInfo${label}Node`)).toBeVisible();
+      await graph.openQuerySuggestions();
+      await expect(graph.querySuggestion(label)).toBeVisible();
+    } finally {
+      release();
+    }
+  });
+
   test("@admin procedure autocomplete waits for a delayed procedure catalog", async () => {
     let release!: () => void;
     let arrived!: () => void;
