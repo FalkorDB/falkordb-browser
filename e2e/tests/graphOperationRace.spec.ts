@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Route } from "@playwright/test";
-import type { FalkorDBCanvas, ForceGraphConfig } from "@falkordb/canvas";
+import type { CanvasConfig, FalkorDBCanvas } from "@falkordb/canvas";
 import type { SessionConnection } from "@/app/components/provider";
 import { getRandomString } from "../infra/utils";
 import BrowserWrapper from "../infra/ui/browserWrapper";
@@ -12,7 +12,7 @@ import urls from "../config/urls.json";
 // Await the real async React handler, not just delivery of its network response.
 const doubleClickNode = (canvas: Locator, name: string) => canvas.evaluate(async (element, target) => {
   const c = element as FalkorDBCanvas;
-  const config: ForceGraphConfig = Reflect.get(c, "config");
+  const config: CanvasConfig = Reflect.get(c, "config");
   const click = config.eventHandlers?.onNodeClick;
   if (!click) throw new Error("Missing node click handler");
   const node = c.getGraphData().nodes.find(n => n.data.name === target);
@@ -73,7 +73,7 @@ test.describe("Graph operation race conditions", () => {
       // Await the real async React handler, not just delivery of its network response.
       const doubleClickFirstNode = () => canvas.evaluate(async element => {
         const c = element as FalkorDBCanvas;
-        const config: ForceGraphConfig = Reflect.get(c, "config");
+        const config: CanvasConfig = Reflect.get(c, "config");
         const click = config.eventHandlers?.onNodeClick;
         if (!click) throw new Error("Missing node click handler");
         const node = c.getGraphData().nodes[0];
@@ -99,6 +99,89 @@ test.describe("Graph operation race conditions", () => {
     } finally {
       release.resolve();
       await apiCall.removeGraph(graphName);
+    }
+  });
+
+  test("@admin a resumed 3D fit cannot act on a different tab", async () => {
+    test.setTimeout(90000);
+    const graphA = getRandomString("dimension-fit-a");
+    const graphB = getRandomString("dimension-fit-b");
+    const tabB = getRandomString("dimension-fit-tab");
+    let canvas: Locator | undefined;
+    let releasePendingFit = false;
+    try {
+      const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+      const page = await browser.getPage();
+      await browser.setPageToFullScreen();
+      await graph.addGraph(graphA);
+      await graph.insertQuery("CREATE (a:DimensionFitA {name:'a'}), (b:DimensionFitA {name:'b'}) RETURN a,b");
+      await graph.clickRunQuery();
+      await graph.addStripTab();
+      await graph.renameStripTab("New tab", tabB);
+      await graph.addGraph(graphB);
+      await graph.insertQuery("CREATE (a:DimensionFitB {name:'a'}), (b:DimensionFitB {name:'b'}) RETURN a,b");
+      await graph.clickRunQuery();
+      await graph.selectStripTab(graphA);
+
+      const graphCanvas = page.locator("falkordb-canvas");
+      canvas = graphCanvas;
+      await expect.poll(() => nodeCount(graphCanvas)).toBe(2);
+      await graph.getNodesScreenPositions();
+      await graphCanvas.evaluate(element => {
+        const c = element as FalkorDBCanvas;
+        const setDimension = c.setDimension.bind(c);
+        const zoomToFit = c.zoomToFit.bind(c);
+        let fitCount = 0;
+        let holdNext3DFit = true;
+        c.setAttribute("data-fit-count", "0");
+        c.zoomToFit = () => {
+          c.setAttribute("data-fit-count", String(++fitCount));
+          zoomToFit();
+        };
+        c.setDimension = async dimension => {
+          await setDimension(dimension);
+          if (dimension !== "3d" || !holdNext3DFit) return;
+          holdNext3DFit = false;
+          c.setAttribute("data-awaiting-3d-fit", "true");
+          c.setAttribute("data-fit-count-before-release", String(fitCount));
+          await new Promise<void>(resolve => {
+            c.addEventListener("release-stale-3d-fit", () => resolve(), { once: true });
+          });
+        };
+      });
+
+      await graph.clickDimensionControl("3d");
+      releasePendingFit = true;
+      await expect(graphCanvas).toHaveAttribute("data-awaiting-3d-fit", "true");
+      await graph.stripTab(tabB).locator('[data-testid^="graphTabSelect-"]').evaluate(button => {
+        const element = document.querySelector("falkordb-canvas");
+        if (!element) throw new Error("Missing graph canvas");
+        if (!(button instanceof HTMLButtonElement)) throw new Error("Missing graph tab button");
+        const tab = button.closest("[data-tab-label]");
+        if (!tab) throw new Error("Missing graph tab");
+        const observer = new MutationObserver(() => {
+          if (tab.getAttribute("data-active") !== "true") return;
+          observer.disconnect();
+          element.setAttribute("data-selected-tab-at-release", "true");
+          element.dispatchEvent(new Event("release-stale-3d-fit"));
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              element.setAttribute("data-fit-count-after-release", element.getAttribute("data-fit-count") ?? "0");
+            });
+          });
+        });
+        observer.observe(tab, { attributes: true, attributeFilter: ["data-active"] });
+        button.click();
+      });
+
+      await expect.poll(() => graphCanvas.getAttribute("data-fit-count-after-release")).not.toBeNull();
+      await expect(graphCanvas).toHaveAttribute("data-selected-tab-at-release", "true");
+      expect(await graphCanvas.getAttribute("data-fit-count-after-release"))
+        .toBe(await graphCanvas.getAttribute("data-fit-count-before-release"));
+    } finally {
+      if (releasePendingFit && canvas) await canvas.dispatchEvent("release-stale-3d-fit");
+      await apiCall.removeGraph(graphA);
+      await apiCall.removeGraph(graphB);
     }
   });
 
@@ -468,7 +551,7 @@ test.describe("Graph operation race conditions", () => {
       if (preserved === "graph canvas") {
         await canvas.evaluate(async element => {
           const c = element as FalkorDBCanvas;
-          const config: ForceGraphConfig = Reflect.get(c, "config");
+          const config: CanvasConfig = Reflect.get(c, "config");
           const click = config.eventHandlers?.onNodeClick;
           if (!click) throw new Error("Missing node click handler");
           const node = c.getGraphData().nodes.find(n => n.data.id === 1);

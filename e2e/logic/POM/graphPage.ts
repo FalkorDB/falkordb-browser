@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
 import { Download, Locator, Response, expect } from "@playwright/test";
-import type { FalkorDBCanvas, ViewportState } from "@falkordb/canvas";
+import type { FalkorDBCanvas, TwoDViewportState } from "@falkordb/canvas";
 import {
   pollForElementContent,
   waitForElementToBeVisible,
@@ -634,7 +634,15 @@ export default class GraphPage extends BasePage {
     const caption = await this.page.evaluate((nodeId) => {
       const canvas = document.querySelector("falkordb-canvas");
       const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
-      const label = canvas?.getGraph()?.nodeLabel();
+      const label = (() => {
+        if (!canvas) return undefined;
+        try {
+          return canvas.twoD.getGraph().nodeLabel();
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.startsWith("[FalkorDBCanvas] 2D renderer is not active")) throw error;
+          return canvas.threeD.getGraph().nodeLabel();
+        }
+      })();
       if (!node || typeof label !== "function") {
         throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
       }
@@ -1429,6 +1437,26 @@ export default class GraphPage extends BasePage {
     );
   }
 
+  async selectLayout(layout: "Force" | "Tree"): Promise<void> {
+    const layoutControl = this.page.getByTestId("layoutControl");
+    await layoutControl.click();
+    if (layout === "Tree") {
+      await this.page.getByTestId("layoutTreeSub").click();
+      await this.page.getByTestId("layoutTreeDirection-td").click();
+    } else {
+      await this.page.getByRole("menuitemradio", { name: "Force", exact: true }).click();
+    }
+    await expect(layoutControl).toHaveText(layout);
+  }
+
+  async selectTreeDirection(direction: "td" | "bu" | "lr" | "rl"): Promise<void> {
+    const layoutControl = this.page.getByTestId("layoutControl");
+    await layoutControl.click();
+    await this.page.getByTestId("layoutTreeSub").click();
+    await this.page.getByTestId(`layoutTreeDirection-${direction}`).click();
+    await expect(layoutControl).toHaveText("Tree");
+  }
+
   async isDimensionSelected(dimension: "2d" | "3d"): Promise<boolean> {
     await waitForElementToBeVisible(this.dimensionControl(dimension));
     return (await this.dimensionControl(dimension).getAttribute("aria-checked")) === "true";
@@ -1440,12 +1468,18 @@ export default class GraphPage extends BasePage {
    */
   async getCanvasDimension(): Promise<"2d" | "3d" | null> {
     return this.page.evaluate(() => {
-      const canvas = document.querySelector("falkordb-canvas") as (HTMLElement & { getDimension(): "2d" | "3d"; getGraph(): unknown }) | null;
+      const canvas = document.querySelector("falkordb-canvas");
       if (!canvas) return null;
-      // getDimension reports a switch as soon as it is asked for; the renderer
-      // in place is what shows it has happened.
-      const drawn = canvas.getGraph() === undefined ? "3d" : "2d";
-      return canvas.getDimension() === drawn ? drawn : null;
+      const dimension = canvas.getDimension();
+      try {
+        if (dimension === "2d") canvas.twoD.getGraph();
+        else canvas.threeD.getGraph();
+        return dimension;
+      } catch (error) {
+        const renderer = dimension === "2d" ? "2D" : "3D";
+        if (error instanceof Error && error.message.startsWith(`[FalkorDBCanvas] ${renderer} renderer is not active`)) return null;
+        throw error;
+      }
     });
   }
 
@@ -1457,21 +1491,21 @@ export default class GraphPage extends BasePage {
     return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getGraphData().nodes.length);
   }
 
-  async getCanvasViewport(): Promise<ViewportState> {
-    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getViewport());
+  async getCanvasViewport(): Promise<TwoDViewportState> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).twoD.getViewport());
   }
 
-  async setCanvasViewport(viewport: ViewportState): Promise<void> {
-    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).setViewport(target), viewport);
+  async setCanvasViewport(viewport: TwoDViewportState): Promise<void> {
+    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).twoD.setViewport(target), viewport);
   }
 
   /** Records the rounded `centerX` of every viewport the app applies from now on; returns a reader for them. */
   async recordCanvasViewports(): Promise<() => Promise<number[]>> {
     const applied = await this.graphCanvas.evaluateHandle((element) => {
       const canvas = element as FalkorDBCanvas;
-      const setViewport = canvas.setViewport.bind(canvas);
+      const setViewport = canvas.twoD.setViewport.bind(canvas.twoD);
       const centers: number[] = [];
-      canvas.setViewport = (viewport) => {
+      canvas.twoD.setViewport = (viewport) => {
         if (viewport) centers.push(Math.round(viewport.centerX));
         setViewport(viewport);
       };
@@ -1484,7 +1518,7 @@ export default class GraphPage extends BasePage {
    * Click the `index`th node while the canvas is in 3D, at its projected
    * screen position. Returns the node's id.
    */
-  async clickNodeIn3D(index = 0): Promise<number> {
+  async clickNodeIn3D(index = 0, clickCount: 1 | 2 = 1): Promise<number> {
     let target = { id: -1, x: 0, y: 0, label: "" };
     // The library resolves what is under the pointer on a throttled frame, and a
     // click lands on whatever that last resolved, so the click waits for the
@@ -1513,7 +1547,7 @@ export default class GraphPage extends BasePage {
       await this.page.mouse.move(target.x, target.y);
       await expect(this.nodeCanvasToolTip).toHaveText(target.label, { timeout: 1000 });
     }).toPass({ timeout: 15000 });
-    await this.page.mouse.click(target.x, target.y);
+    await this.page.mouse.click(target.x, target.y, { clickCount });
     return target.id;
   }
 
@@ -1568,11 +1602,11 @@ export default class GraphPage extends BasePage {
     await this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, offset) => {
       const canvas = element as FalkorDBCanvas;
       const node = canvas.getGraphData().nodes.find(item => item.id === offset.id);
-      const viewport = canvas.getViewport();
+      const viewport = canvas.twoD.getViewport();
       if (!node || node.x === undefined || node.y === undefined || !viewport) {
         throw new Error("Cannot position viewport without a rendered node");
       }
-      canvas.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
+      canvas.twoD.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
     }, { id, x, y });
   }
 
@@ -1582,7 +1616,7 @@ export default class GraphPage extends BasePage {
     return this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, nodeId) => {
       const canvas = element as FalkorDBCanvas;
       const node = canvas.getGraphData().nodes.find(item => item.id === nodeId);
-      const viewport = canvas.getViewport();
+      const viewport = canvas.twoD.getViewport();
       if (!node || node.x === undefined || node.y === undefined || !viewport) return null;
       return { ...viewport, nodeX: node.x, nodeY: node.y };
     }, id);

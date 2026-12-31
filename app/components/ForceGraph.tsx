@@ -5,14 +5,15 @@
 
 import { Dispatch, SetStateAction, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
-import type { Data, GraphLink, GraphNode, ViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
-import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
+import type { CanvasDimension, Data, GraphLink, GraphNode, TwoDViewportState, LayoutMode, HierarchyDirection, RadialDirection, NodeShape } from "@falkordb/canvas";
+import { getActiveConnectionIdGlobal, getConnectionEpoch, securedFetch, getTheme, GraphRef, GraphData, Node, Relationship, Link, convertToCanvasData, CanvasLayout, captureCanvasLayout, applyCanvasLayout, getActiveTwoDGraph, getActiveTwoDViewport, setActiveTwoDViewport, CANVAS_AUTO_ZOOM_DELAY } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
 import { holdCanvasCamera, isCanvasCameraSettled } from "@/lib/canvasCamera";
+import type { CanvasSession } from "@/lib/canvasSession";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
 import { getNodeExpansionWarning } from "@/lib/graphExpansion";
 import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
@@ -21,6 +22,23 @@ import { Graph } from "../api/graph/model";
 import { BrowserSettingsContext, IndicatorContext, ConnectionContext, ForceGraphContext, GraphTabsContext } from "./provider";
 
 const DOUBLE_CLICK_MS = 300;
+
+type RendererSnapshot = {
+    graph: Graph;
+    data: GraphData;
+    tabId: string;
+    layoutRevision: number;
+    nodeCount: number;
+    linkCount: number;
+    layout: LayoutMode;
+};
+
+type TwoDRendererSnapshot = RendererSnapshot & { cameraSettled: boolean };
+
+const sameRendererSnapshot = (saved: RendererSnapshot | undefined, current: RendererSnapshot): boolean =>
+    !!saved && saved.graph === current.graph && saved.data === current.data && saved.tabId === current.tabId
+    && saved.layoutRevision === current.layoutRevision && saved.nodeCount === current.nodeCount
+    && saved.linkCount === current.linkCount && saved.layout === current.layout;
 
 interface Props {
     graph: Graph
@@ -39,8 +57,8 @@ interface Props {
      */
     setMultiSelect?: (value: boolean) => void
     setRelationships: Dispatch<SetStateAction<Relationship[]>>
-    viewport?: ViewportState
-    setViewport?: Dispatch<SetStateAction<ViewportState>>
+    viewport?: TwoDViewportState
+    setViewport?: Dispatch<SetStateAction<TwoDViewportState>>
     dimmed?: boolean
     /**
      * Turns off double-click expansion. Set it for a graph whose nodes are not
@@ -106,12 +124,146 @@ export default function ForceGraph({
     // skipped only when data still matches — if React batches a real data refresh
     // into the same render, the references differ and the canvas gets updated.
     const pendingRestoreDataRef = useRef<typeof data | null>(null);
-    // Re-applies a restored viewport after the canvas's own deferred zoomToFit.
-    // Held in a ref so it survives the effect re-run that consuming a restore
-    // triggers; cancelled as soon as real data lands, and on unmount.
+    // Defers restored viewports until after auto-fit; reconciliation cleanup
+    // cancels the timer when its inputs change, and on unmount.
     const viewportRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const pendingViewportRestoreRef = useRef(Boolean(viewport));
+    const activeDimensionRef = useRef<CanvasDimension>("2d");
+    const dimensionOperationRef = useRef<{
+        dimension: CanvasDimension;
+        session: CanvasSession;
+    } | undefined>(undefined);
+    const layoutRevisionRef = useRef(0);
+    const twoDSessionRef = useRef<TwoDRendererSnapshot | undefined>(undefined);
+    const threeDCameraSessionRef = useRef<RendererSnapshot | undefined>(undefined);
+    const pendingThreeDFitRef = useRef(false);
+    const pendingForceFitRef = useRef<(() => void) | undefined>(undefined);
+    const forceFitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-    useEffect(() => () => clearTimeout(viewportRestoreTimerRef.current), []);
+    useLayoutEffect(() => {
+        layoutRevisionRef.current += 1;
+    }, [ctxLayout, ctxDirection]);
+
+    useEffect(() => () => {
+        clearTimeout(viewportRestoreTimerRef.current);
+        clearTimeout(forceFitTimerRef.current);
+        pendingThreeDFitRef.current = false;
+        pendingForceFitRef.current = undefined;
+    }, []);
+
+    const handleCanvasEngineStop = useCallback(() => {
+        const canvas = canvasRef.current;
+        const fit = pendingForceFitRef.current;
+        const engine = canvas?.shadowRoot?.querySelector<HTMLCanvasElement>("canvas");
+        if (!canvas || !fit || activeDimensionRef.current !== "2d"
+            || engine?.getAttribute("data-engine-status") !== "stopped") return;
+        clearTimeout(forceFitTimerRef.current);
+        forceFitTimerRef.current = setTimeout(fit, CANVAS_AUTO_ZOOM_DELAY);
+    }, [canvasRef]);
+
+    const handleCanvasDimensionChange = useCallback((dimension: CanvasDimension) => {
+        const currentCanvas = canvasRef.current;
+        const operation = dimensionOperationRef.current;
+        const operationMatchesDimension = operation?.dimension === dimension
+            || (operation?.dimension === "3d" && dimension === "2d");
+        if (!currentCanvas || !operation || !operationMatchesDimension
+            || !ownsCanvasOperation(currentCanvas, operation.session, {
+                canvas: canvasRef.current,
+                session: sessionRef.current,
+                epoch: getConnectionEpoch(),
+            })) return;
+
+        const previousDimension = activeDimensionRef.current;
+        activeDimensionRef.current = dimension;
+        const graphData = currentCanvas.getGraphData();
+        const currentSession = sessionRef.current;
+        const rendererSnapshot: RendererSnapshot = {
+            graph: currentSession.graph,
+            data: currentSession.data,
+            tabId: currentSession.tabId,
+            layoutRevision: layoutRevisionRef.current,
+            nodeCount: graphData.nodes.length,
+            linkCount: graphData.links.length,
+            layout: ctxLayout,
+        };
+        if (dimension !== "2d") {
+            pendingForceFitRef.current = undefined;
+            clearTimeout(forceFitTimerRef.current);
+            forceFitTimerRef.current = undefined;
+            if (previousDimension === "2d") {
+                const savedThreeDCamera = threeDCameraSessionRef.current;
+                pendingThreeDFitRef.current = !savedThreeDCamera
+                    || !sameRendererSnapshot(savedThreeDCamera, rendererSnapshot);
+                threeDCameraSessionRef.current = rendererSnapshot;
+                twoDSessionRef.current = {
+                    ...rendererSnapshot,
+                    cameraSettled: isCanvasCameraSettled(currentCanvas),
+                };
+                pendingViewportRestoreRef.current = false;
+                setViewport?.(undefined);
+            }
+            return;
+        }
+        if (previousDimension !== "3d") return;
+
+        pendingThreeDFitRef.current = false;
+        const twoDSession = twoDSessionRef.current;
+        twoDSessionRef.current = undefined;
+        const sameIdentity = twoDSession?.graph === currentSession.graph
+            && twoDSession.data === currentSession.data
+            && twoDSession.tabId === currentSession.tabId;
+        const cameraCanBeReused = ctxLayout !== "force"
+            && twoDSession?.cameraSettled === true
+            && sameRendererSnapshot(twoDSession, rendererSnapshot);
+        if (cameraCanBeReused) {
+            pendingViewportRestoreRef.current = false;
+            return;
+        }
+        if (sameIdentity) {
+            pendingViewportRestoreRef.current = false;
+            setViewport?.(undefined);
+        } else if (pendingViewportRestoreRef.current) {
+            return;
+        }
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+
+        const fitSession = { ...sessionRef.current, epoch: getConnectionEpoch() };
+        const fit = () => {
+            if (pendingForceFitRef.current !== fit) return;
+            pendingForceFitRef.current = undefined;
+            forceFitTimerRef.current = undefined;
+            if (canvasRef.current !== canvas || activeDimensionRef.current !== "2d"
+                || fitSession.restore !== sessionRef.current.restore
+                || !ownsCanvasOperation(canvas, fitSession, {
+                    canvas: canvasRef.current,
+                    session: sessionRef.current,
+                    epoch: getConnectionEpoch(),
+                })) return;
+            holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
+            canvas.zoomToFit();
+        };
+        const scheduleFit = () => {
+            if (pendingForceFitRef.current !== fit) return;
+            clearTimeout(forceFitTimerRef.current);
+            forceFitTimerRef.current = setTimeout(fit, CANVAS_AUTO_ZOOM_DELAY);
+        };
+
+        pendingForceFitRef.current = fit;
+        holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
+        if (ctxLayout !== "force" || ctxAnimation) {
+            scheduleFit();
+            return;
+        }
+
+        const engine = canvas.shadowRoot?.querySelector<HTMLCanvasElement>("canvas");
+        if (engine?.getAttribute("data-engine-status") === "stopped") scheduleFit();
+    }, [canvasRef, ctxAnimation, ctxLayout, setViewport]);
+    // Data commits schedule a fresh fit, so restore the saved viewport after each one.
+    useEffect(() => {
+        pendingViewportRestoreRef.current = Boolean(viewport);
+    }, [activeTabId, dataRevision, viewport]);
 
     // Mirrors the selection so a handler can read it without closing over it.
     // Synced after commit, never during render, so a discarded render cannot leak
@@ -192,7 +344,9 @@ export default function ForceGraph({
         const canvas = canvasRef.current;
         const session = { ...sessionRef.current, epoch: getConnectionEpoch() };
         const apply = () => {
-            if (ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() })) canvas.setViewport(viewport);
+            if (ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() })) {
+                setActiveTwoDViewport(canvas, viewport);
+            }
         };
         apply();
         // A viewport that arrives alongside fresh results (a tab rebuilt from its
@@ -223,7 +377,8 @@ export default function ForceGraph({
             const layout = captureCanvasLayout(canvas);
 
             if (layout) {
-                if (isCanvasCameraSettled(canvas)) setViewport(canvas.getViewport());
+                const viewportState = getActiveTwoDViewport(canvas);
+                if (viewportState && isCanvasCameraSettled(canvas)) setViewport(viewportState);
                 setGraphData(layout);
             }
         };
@@ -599,6 +754,7 @@ export default function ForceGraph({
         canvasRef.current.setConfig({
             captionsKeys,
             showPropertyKeyPrefix,
+            twoD: { nodeStyle: { captionPosition: "inside" } },
             isNodeSelected: checkIsNodeSelected,
             isLinkSelected: checkIsLinkSelected,
             isNodeDimmed: checkIsNodeDimmed,
@@ -609,9 +765,11 @@ export default function ForceGraph({
                 onNodeHover: handleHover,
                 onLinkHover: handleHover,
                 onBackgroundClick: handleUnselected,
+                onEngineStop: handleCanvasEngineStop,
+                onDimensionChange: handleCanvasDimensionChange,
             },
         });
-    }, [handleNodeClick, handleLinkClick, handleHover, handleUnselected, checkIsNodeSelected, checkIsLinkSelected, checkIsNodeDimmed, checkIsLinkDimmed, canvasRef, canvasLoaded, captionsKeys, showPropertyKeyPrefix]);
+    }, [handleNodeClick, handleLinkClick, handleHover, handleUnselected, handleCanvasEngineStop, handleCanvasDimensionChange, checkIsNodeSelected, checkIsLinkSelected, checkIsNodeDimmed, checkIsLinkDimmed, canvasRef, canvasLoaded, captionsKeys, showPropertyKeyPrefix]);
 
     // Initialize canvas dimmed state when component mounts or dimmed prop changes
     useEffect(() => {
@@ -663,16 +821,10 @@ export default function ForceGraph({
                 applyCanvasLayout(canvas, { ...graphData, data: restoredData });
                 setGraphData(undefined);
 
-                // Re-apply after setData's scheduled zoomToFit. Consuming the
-                // restore re-runs this effect, so its cleanup must not cancel it.
+                // A new layout restore invalidates any viewport restore queued
+                // for the previous canvas state.
                 clearTimeout(viewportRestoreTimerRef.current);
                 viewportRestoreTimerRef.current = undefined;
-                if (viewport) {
-                    canvas.setViewport(viewport);
-                    viewportRestoreTimerRef.current = setTimeout(() => {
-                        if (ownsCanvasSession(canvas, { ...sessionRef.current, epoch: getConnectionEpoch() })) canvas.setViewport(viewport);
-                    }, CANVAS_AUTO_ZOOM_DELAY);
-                }
             });
 
             return cleanup;
@@ -705,7 +857,7 @@ export default function ForceGraph({
                 correctionTimer = setTimeout(() => {
                     const c = canvasRef.current;
                     if (!c || !isCurrent()) return;
-                    const vp = c.getViewport();
+                    const vp = getActiveTwoDViewport(c);
                     if (vp && vp.zoom < 1.0) {
                         c.zoom(1.0);
                     }
@@ -714,7 +866,7 @@ export default function ForceGraph({
         });
 
         return cleanup;
-    }, [canvasRef, graph, activeTabId, data, graphData, setGraphData, canvasLoaded, viewport, nodeShape, toast]);
+    }, [canvasRef, graph, activeTabId, data, graphData, setGraphData, canvasLoaded, nodeShape, toast]);
 
     // Run after data/restore effects: the live counts must be checked, including
     // a consumed restore whose data prop may still describe an earlier result.
@@ -723,11 +875,49 @@ export default function ForceGraph({
         if (!canvas || !canvasLoaded || dataPendingRef.current) return undefined;
 
         let superseded = false;
+        const dimensionOperation = {
+            dimension: ctxDimension,
+            session: { graph, data, tabId: activeTabId, epoch: getConnectionEpoch(), restore: graphData },
+        };
         const reconcile = async () => {
             const currentData = canvas.getGraphData();
             const size = { nodes: currentData.nodes.length, links: currentData.links.length };
-            if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
-            await canvas.setDimension(ctxDimension);
+            dimensionOperationRef.current = dimensionOperation;
+            // prepareData may mount 2D before the explicit dimension switch below.
+            try {
+                if (!await prepareData(size) || superseded || getRequestedDimension() !== ctxDimension || !check3D(size)) return;
+                if (!ownsCanvasOperation(canvas, dimensionOperation.session, {
+                    canvas: canvasRef.current,
+                    session: sessionRef.current,
+                    epoch: getConnectionEpoch(),
+                })) return;
+                const activeDimension = getActiveTwoDGraph(canvas) ? "2d" : "3d";
+                if (activeDimension !== activeDimensionRef.current) {
+                    handleCanvasDimensionChange(activeDimension);
+                }
+                await canvas.setDimension(ctxDimension);
+            } finally {
+                if (dimensionOperationRef.current === dimensionOperation) dimensionOperationRef.current = undefined;
+            }
+            if (ctxDimension === "3d" && pendingThreeDFitRef.current
+                && !superseded && activeDimensionRef.current === "3d") {
+                pendingThreeDFitRef.current = false;
+                canvas.zoomToFit();
+            }
+            if (superseded || getRequestedDimension() !== ctxDimension
+                || activeDimensionRef.current !== ctxDimension) return;
+
+            if (ctxDimension !== "2d" || !viewport || !pendingViewportRestoreRef.current) return;
+
+            const restoreViewport = () => {
+                if (superseded || getRequestedDimension() !== "2d"
+                    || !ownsCanvasSession(canvas, dimensionOperation.session)) return false;
+                return setActiveTwoDViewport(canvas, viewport);
+            };
+            if (!restoreViewport()) return;
+            pendingViewportRestoreRef.current = false;
+            clearTimeout(viewportRestoreTimerRef.current);
+            viewportRestoreTimerRef.current = setTimeout(restoreViewport, CANVAS_AUTO_ZOOM_DELAY);
         };
         void reconcile().catch((error: unknown) => {
             if (superseded) return;
@@ -740,8 +930,13 @@ export default function ForceGraph({
             setCtxDimension('2d');
         });
 
-        return () => { superseded = true; };
-    }, [canvasRef, canvasLoaded, ctxDimension, setCtxDimension, toast, check3D, prepareData, getRequestedDimension, approval, data, graphData, dataRevision]);
+        return () => {
+            superseded = true;
+            if (dimensionOperationRef.current === dimensionOperation) dimensionOperationRef.current = undefined;
+            clearTimeout(viewportRestoreTimerRef.current);
+            viewportRestoreTimerRef.current = undefined;
+        };
+    }, [canvasRef, canvasLoaded, ctxLayout, ctxDimension, setCtxDimension, setViewport, toast, check3D, prepareData, getRequestedDimension, approval, graph, activeTabId, data, graphData, dataRevision, viewport, handleCanvasDimensionChange]);
 
     return (
         <div
