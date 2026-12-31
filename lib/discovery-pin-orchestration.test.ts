@@ -121,18 +121,18 @@ test("a superseded bootstrap failure does not hold a newer connection", async ()
   assert.equal(h.unconfirmed(), 0);
 });
 
-test("a confirmed earlier update for the same bootstrap releases an uncertainty hold", async () => {
+test("an earlier successful update cannot clear a later ambiguous failure", async () => {
   const h = harness();
   const first = pinDiscoveryConnection("a", h.env);
   const second = pinDiscoveryConnection("a", h.env);
   const rejected = assert.rejects(second);
   h.updates[1].reject(new Error("network failure"));
   await rejected;
-  assert.equal(h.held(), true);
   h.updates[0].resolve();
-  assert.equal(await first, true);
-  assert.equal(h.held(), false);
-  assert.equal(h.state(), "a");
+  assert.equal(await first, false);
+  assert.equal(h.held(), true);
+  assert.equal(h.state(), null);
+  assert.equal(getActiveConnectionIdGlobal(), null);
 });
 
 test("a failed newer pin rolls back and an older successful pin restores it", async () => {
