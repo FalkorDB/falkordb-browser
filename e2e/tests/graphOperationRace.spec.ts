@@ -102,6 +102,87 @@ test.describe("Graph operation race conditions", () => {
     }
   });
 
+  test("@admin a resumed 3D fit cannot act on a different tab", async () => {
+    test.setTimeout(90000);
+    const graphA = getRandomString("dimension-fit-a");
+    const graphB = getRandomString("dimension-fit-b");
+    const tabB = getRandomString("dimension-fit-tab");
+    let canvas: Locator | undefined;
+    let releasePendingFit = false;
+    try {
+      const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+      const page = await browser.getPage();
+      await browser.setPageToFullScreen();
+      await graph.addGraph(graphA);
+      await graph.insertQuery("CREATE (a:DimensionFitA {name:'a'}), (b:DimensionFitA {name:'b'}) RETURN a,b");
+      await graph.clickRunQuery();
+      await graph.addStripTab();
+      await graph.renameStripTab("New tab", tabB);
+      await graph.selectGraphByName(graphB);
+      await graph.insertQuery("CREATE (a:DimensionFitB {name:'a'}), (b:DimensionFitB {name:'b'}) RETURN a,b");
+      await graph.clickRunQuery();
+      await graph.selectStripTab(graphA);
+
+      const graphCanvas = page.locator("falkordb-canvas");
+      canvas = graphCanvas;
+      await expect.poll(() => nodeCount(graphCanvas)).toBe(2);
+      await graph.getNodesScreenPositions();
+      await graphCanvas.evaluate(element => {
+        const c = element as FalkorDBCanvas;
+        const setDimension = c.setDimension.bind(c);
+        const zoomToFit = c.zoomToFit.bind(c);
+        let fitCount = 0;
+        let holdNext3DFit = true;
+        c.setAttribute("data-fit-count", "0");
+        c.zoomToFit = () => {
+          c.setAttribute("data-fit-count", String(++fitCount));
+          zoomToFit();
+        };
+        c.setDimension = async dimension => {
+          await setDimension(dimension);
+          if (dimension !== "3d" || !holdNext3DFit) return;
+          holdNext3DFit = false;
+          c.setAttribute("data-awaiting-3d-fit", "true");
+          c.setAttribute("data-fit-count-before-release", String(fitCount));
+          await new Promise<void>(resolve => {
+            c.addEventListener("release-stale-3d-fit", () => resolve(), { once: true });
+          });
+        };
+      });
+
+      await graph.clickDimensionControl("3d");
+      releasePendingFit = true;
+      await expect(graphCanvas).toHaveAttribute("data-awaiting-3d-fit", "true");
+      await graph.stripTab(tabB).locator('[data-testid^="graphTabSelect-"]').evaluate(button => {
+        const element = document.querySelector("falkordb-canvas");
+        if (!element) throw new Error("Missing graph canvas");
+        if (!(button instanceof HTMLButtonElement)) throw new Error("Missing graph tab button");
+        button.addEventListener("click", () => {
+          queueMicrotask(() => {
+            element.setAttribute(
+              "data-selected-tab-at-release",
+              button.closest("[data-tab-label]")?.getAttribute("data-active") ?? "",
+            );
+            element.dispatchEvent(new Event("release-stale-3d-fit"));
+            queueMicrotask(() => {
+              element.setAttribute("data-fit-count-after-release", element.getAttribute("data-fit-count") ?? "0");
+            });
+          });
+        }, { once: true });
+        button.click();
+      });
+
+      await expect.poll(() => graphCanvas.getAttribute("data-fit-count-after-release")).not.toBeNull();
+      await expect(graphCanvas).toHaveAttribute("data-selected-tab-at-release", "true");
+      expect(await graphCanvas.getAttribute("data-fit-count-after-release"))
+        .toBe(await graphCanvas.getAttribute("data-fit-count-before-release"));
+    } finally {
+      if (releasePendingFit && canvas) await canvas.dispatchEvent("release-stale-3d-fit");
+      await apiCall.removeGraph(graphA);
+      await apiCall.removeGraph(graphB);
+    }
+  });
+
   for (const returnToOwner of ["away", "returned", "restoring"] as const) {
   test(`@admin a held create reconciles its owning tab while ${returnToOwner}`, async () => {
     test.setTimeout(90000);
