@@ -428,7 +428,8 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
-    test("a graph list response that crosses tutorial activation is discarded", async () => {
+    for (const heldResponse of ["list", "stubs"] as const) {
+    test(`a graph ${heldResponse} response that crosses tutorial activation is discarded`, async () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
@@ -437,9 +438,10 @@ test.describe("@admin Graph tabs", () => {
             const fetchResponse = window.fetch;
             window.fetch = async (...args) => {
                 const response = await fetchResponse(...args);
-                if (response.headers.get("x-tutorial-stale-stubs") === "1") {
+                if (response.headers.get("x-tutorial-stale-stubs") === "1" || response.headers.get("x-tutorial-stale-list") === "1") {
                     // This task runs after the provider's fetch-await continuation.
-                    window.setTimeout(() => { document.documentElement.dataset.staleStubsHandled = "true"; }, 0);
+                    const marker = response.headers.get("x-tutorial-stale-stubs") === "1" ? "staleStubsHandled" : "staleListHandled";
+                    window.setTimeout(() => { document.documentElement.dataset[marker] = "true"; }, 0);
                 }
                 return response;
             };
@@ -487,7 +489,7 @@ test.describe("@admin Graph tabs", () => {
                 heldLists += 1;
                 await staleListGate;
                 staleGraphResponseReleased = true;
-                await route.fulfill({ json: { opts: [staleGraphName] } });
+                await route.fulfill({ json: { opts: [staleGraphName] }, headers: { "x-tutorial-stale-list": "1" } });
                 staleListsFulfilled += 1;
                 return;
             }
@@ -504,6 +506,10 @@ test.describe("@admin Graph tabs", () => {
             await expect.poll(() => offloadProbeCompleted, { timeout: 15000 }).toBeGreaterThan(0);
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 
+            if (heldResponse === "stubs") {
+                releaseStaleList();
+                await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
+            }
             await page.getByTestId("settings").click();
             await page.getByTestId("settingsTabBrowser").click();
             replayStarted = true;
@@ -514,12 +520,16 @@ test.describe("@admin Graph tabs", () => {
             const heldListCount = heldLists;
             releaseStaleList();
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
-            await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
-            const heldStaleStubCount = heldStaleStubs;
-            releaseStaleStubs();
-            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            if (heldResponse === "stubs") {
+                const heldStaleStubCount = heldStaleStubs;
+                releaseStaleStubs();
+                await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            }
             // A lasting marker, not an event: the response can be handled before the test starts waiting for it.
-            await expect(page.locator("html")).toHaveAttribute("data-stale-stubs-handled", "true", { timeout: 15000 });
+            await expect(page.locator("html")).toHaveAttribute(
+                heldResponse === "stubs" ? "data-stale-stubs-handled" : "data-stale-list-handled",
+                "true", { timeout: 15000 },
+            );
             await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
 
@@ -531,6 +541,8 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
             await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
             await page.getByTestId("selectGraph").click();
+            await page.getByTestId("GraphSearch").fill(staleGraphName);
+            await expect(page.getByTestId(`selectGraph${staleGraphName}Button`)).toBeHidden();
             await page.getByTestId("GraphSearch").fill(staleOffloadGraphName);
             await expect(page.getByTestId(`selectGraph${staleOffloadGraphName}Button`)).toBeHidden();
         } finally {
@@ -539,6 +551,7 @@ test.describe("@admin Graph tabs", () => {
             releaseTutorialLists();
         }
     });
+    }
 
     test("an offloaded graph probe sent before Replay is discarded after it", async () => {
         test.setTimeout(60_000);
