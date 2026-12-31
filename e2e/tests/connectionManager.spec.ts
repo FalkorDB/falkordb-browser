@@ -761,35 +761,35 @@ test.describe("Connection Manager Tests: own session", () => {
         expect((await initialUpdate).ok()).toBe(true);
 
         const otherPage = await page.context().newPage();
-        const otherManager = new ConnectionManagerComponent(otherPage);
-        const otherSync = otherManager.waitForSessionUpdate();
-        await otherPage.goto(urls.graphUrl);
-        expect((await otherSync).ok()).toBe(true);
-
         const staleGate = Promise.withResolvers<void>();
         const staleStarted = Promise.withResolvers<void>();
         let discoveries = 0;
         let signOuts = 0;
-        page.on("request", request => {
-          if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
-        });
-        await page.route("**/api/connections", async route => {
-          if (route.request().method() !== "GET") return route.continue();
-          discoveries += 1;
-          if (discoveries === 1) {
-            staleStarted.resolve();
-            await staleGate.promise;
-            return route.fulfill({ json: { connections: [] } });
-          }
-          if (targetPresent) return route.continue();
-          const response = await route.fetch();
-          if (!response.ok()) throw new Error(`Connection list returned HTTP ${response.status()}`);
-          const body: { connections: { id: string }[] } = await response.json();
-          body.connections = body.connections.filter(connection => connection.id !== targetId);
-          return route.fulfill({ response, json: body });
-        });
-
         try {
+          const otherManager = new ConnectionManagerComponent(otherPage);
+          const [otherSync] = await Promise.all([
+            otherManager.waitForSessionUpdate(),
+            otherPage.goto(urls.graphUrl),
+          ]);
+          expect(otherSync.ok()).toBe(true);
+          page.on("request", request => {
+            if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
+          });
+          await page.route("**/api/connections", async route => {
+            if (route.request().method() !== "GET") return route.continue();
+            discoveries += 1;
+            if (discoveries === 1) {
+              staleStarted.resolve();
+              await staleGate.promise;
+              return route.fulfill({ json: { connections: [] } });
+            }
+            if (targetPresent) return route.continue();
+            const response = await route.fetch();
+            if (!response.ok()) throw new Error(`Connection list returned HTTP ${response.status()}`);
+            const body: { connections: { id: string }[] } = await response.json();
+            body.connections = body.connections.filter(connection => connection.id !== targetId);
+            return route.fulfill({ response, json: body });
+          });
           await page.reload();
           await staleStarted.promise;
           await otherManager.openDropdown();
