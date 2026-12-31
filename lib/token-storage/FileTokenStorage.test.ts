@@ -747,6 +747,23 @@ describe("contended lock safety", () => {
     const otherHost = `${os.hostname()}-other`;
     const none = () => {};
 
+    test("does not replace an existing empty lock directory", async (t) => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-empty-lock-test-"));
+        t.after(() => fs.rm(dir, { recursive: true, force: true }));
+        const file = path.join(dir, "tokens.json");
+        const lockPath = `${file}.lock`;
+        const storage = new FileTokenStorage(file);
+        await storage.createToken(token("existing"));
+        await fs.mkdir(lockPath);
+        let calls = 0;
+        t.mock.method(Date, "now", () => calls++ === 0 ? START : CONTENDED_AT);
+
+        await assert.rejects(storage.revokeToken("existing", "fixture"), /Timed out acquiring token storage lock/);
+
+        assert.equal((await storage.fetchTokenById("existing"))?.is_active, true);
+        assert.deepEqual(await fs.readdir(lockPath), []);
+    });
+
     type LockCase = [description: string, entries: Record<string, string>, setup: (t: TestContext) => unknown, lockCreatedAt?: number];
 
     const kept: LockCase[] = [
