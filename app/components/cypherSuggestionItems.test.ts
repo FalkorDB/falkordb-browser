@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import {
     buildCompletionItems,
     buildUdfItems,
+    getHistorySuggestions,
+    isGraphMetadata,
     type BuildItemsArgs,
+    type HistorySuggestionScope,
     type SuggestionItem,
     type SuggestionKinds,
 } from "./cypherSuggestionItems.ts";
@@ -19,6 +22,74 @@ const base = (over: Partial<BuildItemsArgs> = {}): BuildItemsArgs => ({
     staticSuggestions: [],
     includeGraphMetadata: true,
     ...over,
+});
+
+describe("isGraphMetadata", () => {
+    it("matches only the selected graph's schema items", () => {
+        const details = ["(label)", "(relationship type)", "(property key)", "(function)", "(variable)", undefined];
+        assert.deepEqual(
+            details.map(detail => isGraphMetadata({ label: "x", insertText: "x", kind: kinds.Class, detail })),
+            [true, true, true, false, false, false],
+        );
+    });
+});
+
+describe("getHistorySuggestions", () => {
+    const items: SuggestionItem[] = [
+        { label: "Person", insertText: "Person", kind: kinds.Class, detail: "(label)" },
+        { label: "KNOWS", insertText: "KNOWS", kind: kinds.Interface, detail: "(relationship type)" },
+        { label: "name", insertText: "name", kind: kinds.Property, detail: "(property key)" },
+        { label: "Person", insertText: "Person()", kind: kinds.Function, detail: "(function)" },
+        { label: "lib.name()", insertText: "lib.name()", kind: kinds.Function, detail: "(udf function)" },
+        { label: "MATCH", insertText: "MATCH", kind: kinds.Variable, detail: "(keyword)" },
+        { label: "n", insertText: "n", kind: kinds.Variable },
+    ];
+
+    const scope = (over: Partial<HistorySuggestionScope> = {}): HistorySuggestionScope => ({
+        query: { timestamp: 1, graphName: "a" }, selectedGraph: "a", connectionEpoch: 1, ...over,
+    });
+    const otherGraph = scope({ selectedGraph: "b" });
+
+    it("keeps all suggestions for an entry of the selected graph and for the draft", async () => {
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => scope()), items);
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => scope({ query: undefined })), items);
+    });
+
+    it("keeps the selected graph's schema suggestions for an entry saved on another graph", async () => {
+        assert.deepEqual(await getHistorySuggestions(async () => items, () => otherGraph), items);
+    });
+
+    it("preserves incomplete lists for an entry saved on another graph", async () => {
+        assert.deepEqual(
+            await getHistorySuggestions(async () => ({ suggestions: items, incomplete: true }), () => otherGraph),
+            { suggestions: items, incomplete: true },
+        );
+    });
+
+    for (const [what, changed] of [
+        ["entry", scope({ query: { timestamp: 2, graphName: "a" } })],
+        ["entry's graph", scope({ query: { timestamp: 1, graphName: "b" } })],
+        ["selection", scope({ query: undefined })],
+        ["selected graph", scope({ selectedGraph: "b" })],
+        ["connection", scope({ connectionEpoch: 2 })],
+    ] as const) {
+        it(`discards suggestions when the ${what} changes while they load`, async () => {
+            let current = scope();
+            const load = Promise.withResolvers<SuggestionItem[]>();
+            const pending = getHistorySuggestions(() => load.promise, () => current);
+            current = changed;
+            load.resolve(items);
+            assert.deepEqual(await pending, []);
+        });
+    }
+
+    it("keeps the shape of a discarded incomplete list", async () => {
+        const scopes = [scope(), otherGraph];
+        assert.deepEqual(
+            await getHistorySuggestions(async () => ({ suggestions: items, incomplete: false }), () => scopes.shift()!),
+            { suggestions: [], incomplete: false },
+        );
+    });
 });
 
 describe("buildUdfItems", () => {

@@ -11,8 +11,10 @@ cluster or Sentinel deployments, the topology details when they are available.
 ## Graph information and completion
 
 The Graph Info panel lists the selected graph's property keys. The main and
-query-history editors use those keys for property completion and retrieve
-available procedures from the connected server.
+query-history editors use the selected graph's schema for completion and retrieve
+available procedures from the connected server. A history entry's graph name records
+where it last ran; it does not change the schema used for the query that will run on
+the currently selected graph.
 
 ## Automatic query limiting
 

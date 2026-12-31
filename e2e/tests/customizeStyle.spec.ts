@@ -129,6 +129,38 @@ test.describe("Customize Style Tests", () => {
     expect(await graph.getRelationshipStyleFromLocalStorage("KNOWS")).toEqual(saved);
   });
 
+  test(`@readwrite native color picker previews and saves a relationship color`, async () => {
+    relationshipGraph = getRandomString("nativeRelationshipColor");
+    await apiCall.addGraph(relationshipGraph);
+    const graph = await browser.createNewPage(CustomizeStylePage, urls.graphUrl);
+    await browser.setPageToFullScreen();
+    await graph.selectGraphByName(relationshipGraph);
+    await graph.insertQuery(CREATE_QUERY);
+    await graph.clickRunQuery();
+    await graph.openGraphInfoButton();
+
+    const previousStyle = await graph.getRelationshipStyleFromLocalStorage("KNOWS");
+    await graph.clickCustomizeRelationshipStyleButton("KNOWS");
+    await graph.selectSizeByIndex(3);
+    await graph.clickRgbPickerButton();
+    await graph.selectRgbColor("#12a4ce");
+
+    const saved = { color: "#12a4ce", width: 1, fontSize: 6, arrowSize: 8 };
+    expect(await graph.getRgbColorHexInputValue()).toBe(saved.color);
+    await expect.poll(() => graph.readRelationshipStyles("KNOWS")).toEqual([saved]);
+    expect(await graph.getRelationshipStyleFromLocalStorage("KNOWS")).toEqual(previousStyle);
+    expect(await graph.isSaveButtonVisible()).toBe(true);
+
+    await graph.clickSaveStyleButton();
+    expect(await graph.getRelationshipStyleFromLocalStorage("KNOWS")).toEqual(saved);
+    await graph.refreshPage();
+    await graph.selectGraphByName(relationshipGraph);
+    await graph.insertQuery("MATCH (n)-[e]->(m) RETURN n,e,m");
+    await graph.clickRunQuery();
+    await expect.poll(() => graph.readRelationshipStyles("KNOWS")).toEqual([saved]);
+    expect(await graph.getRelationshipStyleFromLocalStorage("KNOWS")).toEqual(saved);
+  });
+
   test(`@readwrite Validate customize style button is visible for each label`, async () => {
     const graphName = getRandomString("graph");
     await apiCall.addGraph(graphName);

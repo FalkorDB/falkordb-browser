@@ -333,7 +333,7 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   start-wrapper tests (`nix/wrapper-test.sh`). On NixOS, run Playwright inside
   `nix run .#e2e -- npx playwright install chromium firefox` and
   `nix run .#e2e -- npm run test:e2e`: Playwright's downloaded browsers need the FHS
-  environment that provides.
+  environment that provides. It also includes OpenSSL for upload tests.
 * **End-to-end tests** (Playwright): `npm run test:e2e`
   In CI, a test that passes only on retry is flaky and fails the run (`failOnFlakyTests` in
   `playwright.config.ts`). Repeat a test with `npx playwright test <file> --repeat-each=10`.

@@ -19,6 +19,7 @@ import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, HistoryQuery, prep
 import { BUILTIN_FUNCTIONS, CYPHER_KEYWORDS, FALLBACK_PROCEDURE_NAMES, udfFunctionNames } from "@/lib/cypherLang";
 import { codeActionEditsForMarkers, analyzeSchemaWarnings, type EditorDiagnostic } from "@/lib/cypherDiagnostics";
 import { extractVariableCandidates } from "@/lib/cypherSuggestions";
+import { isGraphMetadata } from "./cypherSuggestionItems";
 import { createFalkorCypherEngine, attachGrammarLinting, registerGrammarCodeActions, getGrammarDiagnostics, toCompletionItems, type FalkorSchema } from "@/lib/falkordb-cypher";
 import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
 import { detectProviderFromModel, getProviderDisplayName } from "@/lib/ai-provider-utils";
@@ -598,7 +599,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 detail: '(function)',
             }));
             cachedSuggestionsRef.current = [];
-            if (monacoRef.current) updateTokenizer(monacoRef.current);
+            if (monacoRef.current) updateTokenizerRef.current?.(monacoRef.current);
             setProceduresVersion(v => v + 1);
         };
 
@@ -641,7 +642,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             // on the next autocomplete trigger.
             cachedSuggestionsRef.current = [];
             if (monacoRef.current) {
-                updateTokenizer(monacoRef.current);
+                updateTokenizerRef.current?.(monacoRef.current);
             }
             setProceduresVersion(v => v + 1);
         }).catch(() => {
@@ -1058,6 +1059,11 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
         });
     };
 
+    // The procedure fetch outlives the render that started it, and that render's
+    // updateTokenizer would rebuild the schema from labels read before they loaded.
+    const updateTokenizerRef = useRef<typeof updateTokenizer | null>(null);
+    updateTokenizerRef.current = updateTokenizer;
+
     // Invalidate the suggestion cache and rebuild the tokenizer when the graph, its info, or UDFs change.
     useEffect(() => {
         cachedSuggestionsRef.current = [];
@@ -1146,7 +1152,8 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                     resultItems.push({ remainder, isNamespace });
                 };
 
-                fullSug.forEach(s => {
+                // A label or property key may contain a dot; it is not a namespace.
+                fullSug.filter(s => !isGraphMetadata(s)).forEach(s => {
                     const rawLabel = (typeof s.label === 'string' ? s.label : s.label.label) as string;
                     // Case-insensitive: procedure/function namespaces are case-insensitive
                     // in FalkorDB (algo.SPpaths = ALGO.SPPATHS). Slice uses length so the
@@ -1218,6 +1225,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                         const partial = typedPath.slice(dotIdx + 1);           // 'sp'
 
                         const items = fullSug.filter(s => {
+                            if (isGraphMetadata(s)) return false;
                             const lbl = typeof s.label === 'string' ? s.label : s.label.label;
                             if (!lbl.toLowerCase().startsWith(namespacePart.toLowerCase())) return false;
                             // Also require the remainder to start with the typed partial so

@@ -147,7 +147,7 @@ describe("uploadFileWithProgress", () => {
   });
 
   it("returns HTTP failures with a helpful toast and marks server failures offline", async () => {
-    for (const [status, expectedIndicators] of [[400, []], [401, ["offline"]], [503, ["offline"]]] as const) {
+    for (const [status, expectedIndicators] of [[400, []], [401, ["offline"]], [403, []], [503, ["offline"]]] as const) {
       const indicators: string[] = [];
       const toasts: Parameters<ToastFn>[0][] = [];
       const result = uploadFileWithProgress("/api/upload", file(), (toast) => toasts.push(toast), (value) => indicators.push(value));
@@ -204,8 +204,10 @@ describe("uploadFileWithProgress", () => {
     const indicators: string[] = [];
     const toasts: Parameters<ToastFn>[0][] = [];
     const result = uploadFileWithProgress("/api/upload", file(), (toast) => toasts.push(toast), (value) => indicators.push(value), undefined, controller.signal);
+    const xhr = FakeXMLHttpRequest.latest;
     controller.abort();
     assert.deepEqual(await result, { ok: false, status: 0, body: "" });
+    assert.equal(xhr.abortCount, 1);
     assert.deepEqual(toasts, []);
     assert.deepEqual(indicators, []);
   });

@@ -202,6 +202,10 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.selectQueryHistory(queryNumber), (el) => el.click(), `query history button`);
     }
 
+    async doubleClickHistoryQuery(query: string): Promise<void> {
+        await this.selectQueryHistoryButton(query).dblclick();
+    }
+
     /** Runs each query in turn from the main editor, leaving the history panel closed. */
     async runQueries(queries: string[]): Promise<void> {
         for (const query of queries) {
@@ -224,9 +228,13 @@ export default class QueryHistory extends GraphPage {
     }
 
     async addHistoryQueryToFavorites(query: string, name: string): Promise<void> {
-        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
+        await this.clickHistoryFavorite(query);
         await interactWhenVisible(this.favoriteDialog.getByPlaceholder("Favorite name"), (el) => el.fill(name), "favorite name");
         await interactWhenVisible(this.favoriteDialog.getByRole("button", { name: "Save" }), (el) => el.click(), "save favorite");
+    }
+
+    async clickHistoryFavorite(query: string): Promise<void> {
+        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
     }
 
     async clickHistoryFavFilter(): Promise<void> {
@@ -394,6 +402,13 @@ export default class QueryHistory extends GraphPage {
     /** Click inside the history panel Monaco editor to give it focus. */
     async clickHistoryPanelEditor(): Promise<void> {
         await interactWhenVisible(this.historyPanelEditor, (el) => el.click(), `history panel editor`);
+    }
+
+    /** Replaces the history panel editor's text with real key presses, which is what opens its suggestions. */
+    async typeInHistoryPanelEditor(text: string): Promise<void> {
+        await this.historyPanelEditor.getByRole("textbox").focus();
+        await this.page.keyboard.press("Control+a");
+        await this.page.keyboard.type(text);
     }
 
     /** Open the Monaco find widget in the focused editor via Ctrl+F. */

@@ -3068,7 +3068,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => tutorialActivationRef.current === tutorialActivation
+    const isCurrent = () => statusRef.current !== "unauthenticated"
+      && tutorialActivationRef.current === tutorialActivation
       && getConnectionEpoch() === epoch
       && isSessionOwnerCurrent()
       && graphReadGate.isCurrent(graphRead)

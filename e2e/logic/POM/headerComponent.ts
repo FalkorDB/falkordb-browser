@@ -67,6 +67,10 @@ export default class HeaderComponent extends BasePage {
         return this.page.getByRole("button", { name: "Help" })
     }
 
+    public get helpMenu(): Locator {
+        return this.page.getByRole("menu", { name: "Help" });
+    }
+
     public get releasesButton(): Locator {
         return this.page.getByTestId("releasesButton");
     }
@@ -103,11 +107,11 @@ export default class HeaderComponent extends BasePage {
         return this.page.locator('//div[@id="about"]');
     }
 
-    private get graphsCountLoader(): Locator {
+    public get graphsCountLoader(): Locator {
         return this.page.getByTestId("graphsCountLoader");
     }
 
-    private get graphsCountValue(): Locator {
+    public get graphsCountValue(): Locator {
         return this.page.getByTestId("graphsCountValue");
     }
 
@@ -115,9 +119,9 @@ export default class HeaderComponent extends BasePage {
         await interactWhenVisible(this.falkorDBLogo, (el) => el.click(), "Click FalkorDB Logo");
     }
 
-    async clickOnGraphsButton(): Promise<void> {
+    async clickOnGraphsButton(expectedUrl: string = urls.graphUrl): Promise<void> {
         await interactWhenVisible(this.graphsButton, (el) => el.click(), "Click Graphs Button", 1000, 15);
-        await waitForURL(this.page, urls.graphUrl);
+        await waitForURL(this.page, expectedUrl);
     }
 
     async clickOnHelpBtn(): Promise<void> {
