@@ -751,6 +751,67 @@ test.describe("Connection Manager Tests: own session", () => {
       });
     }
 
+    test("@admin a delayed session read cannot overwrite a newer connection update", async ({ page }) => {
+      await manager.openDropdown();
+      const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
+      const targetId = await manager.getConnectionId(READ_WRITE_USERNAME);
+      if (!primaryId || !targetId) throw new Error("Expected both connection IDs");
+      const initialUpdate = manager.waitForSessionUpdate();
+      await manager.selectConnection(ADMIN_USERNAME);
+      expect((await initialUpdate).ok()).toBe(true);
+
+      const otherPage = await page.context().newPage();
+      const staleStarted = Promise.withResolvers<void>();
+      const releaseStale = Promise.withResolvers<void>();
+      let staleRead: Promise<string> | null = null;
+      try {
+        const otherManager = new ConnectionManagerComponent(otherPage);
+        const [otherSync] = await Promise.all([
+          otherManager.waitForSessionUpdate(),
+          otherPage.goto(urls.graphUrl),
+        ]);
+        const syncedSession: { activeConnectionId: string } = await otherSync.json();
+        expect(syncedSession.activeConnectionId === primaryId).toBe(true);
+        await page.route(url => url.pathname === "/api/auth/session" && url.searchParams.has("stale_session_probe"), async route => {
+          try {
+            const response = await route.fetch();
+            expect(response.headersArray().some(header =>
+              header.name.toLowerCase() === "set-cookie"
+              && /^(?:__Secure-)?authjs\.session-token(?:\.\d+)?=/.test(header.value)
+            )).toBe(true);
+            staleStarted.resolve();
+            await releaseStale.promise;
+            await route.fulfill({ response });
+          } catch (error) {
+            staleStarted.reject(error);
+            throw error;
+          }
+        });
+        staleRead = page.evaluate(async () => {
+          const response = await fetch("/api/auth/session?stale_session_probe=1");
+          if (!response.ok) throw new Error(`Session read returned HTTP ${response.status}`);
+          const session: { activeConnectionId: string } = await response.json();
+          return session.activeConnectionId;
+        });
+        await staleStarted.promise;
+        await otherManager.openDropdown();
+        const update = otherManager.waitForSessionUpdate();
+        await otherManager.selectConnection(READ_WRITE_USERNAME);
+        const updatedSession: { activeConnectionId: string; connectionUpdateAccepted: boolean } = await (await update).json();
+        expect(updatedSession.activeConnectionId === targetId && updatedSession.connectionUpdateAccepted).toBe(true);
+        const beforeRelease: { activeConnectionId: string } = await (await otherManager.getSession()).json();
+        expect(beforeRelease.activeConnectionId === targetId).toBe(true);
+        releaseStale.resolve();
+        expect(await staleRead === primaryId).toBe(true);
+        const afterRelease: { activeConnectionId: string } = await (await otherManager.getSession()).json();
+        expect(afterRelease.activeConnectionId === targetId, "A stale read must not undo the newer connection update").toBe(true);
+      } finally {
+        releaseStale.resolve();
+        if (staleRead) await Promise.allSettled([staleRead]);
+        await otherPage.close();
+      }
+    });
+
     for (const targetPresent of [true, false]) {
       test(`@admin discovery follows a changed session when its active connection is ${targetPresent ? "present" : "missing"}`, async ({ page }) => {
         await manager.openDropdown();
