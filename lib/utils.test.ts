@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { captureGraphSessionOwner, createConnectionGraphReadGate } from "./active-connection.ts";
 import * as activeConnection from "./active-connection.ts";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
+import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode, ToastFn } from "./utils.ts";
 import { consumePasswordChangeLogoutTarget, PASSWORD_CHANGE_LOGOUT_TARGET_KEY, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
 
 type TestSignOutOptions = { callbackUrl?: string };
@@ -948,6 +948,36 @@ describe("API URL normalization", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  for (const outcome of ["session-invalid", "network-error"] as const) {
+    it(`suppresses a stale secured request ${outcome} after recovery`, async () => {
+      const gate = Reflect.get(activeConnection, "connectionWorkGate");
+      assert.ok(gate, "Expected the shared connection work gate");
+      const originalFetch = globalThis.fetch;
+      const originalSignOut = globalThis.__utilsTestSignOut;
+      const response = Promise.withResolvers<Response>();
+      const indicators: string[] = [];
+      const toasts: Parameters<ToastFn>[0][] = [];
+      let signOuts = 0;
+      globalThis.fetch = () => response.promise;
+      globalThis.__utilsTestSignOut = async () => { signOuts += 1; };
+
+      try {
+        const request = securedFetch("/api/graph/demo", {}, toast => { toasts.push(toast); },
+          value => { indicators.push(value); });
+        gate.block();
+        gate.release();
+        if (outcome === "network-error") response.reject(new Error("network error"));
+        else response.resolve(new Response("", { status: 401, headers: { "X-Session-Invalid": "1" } }));
+        await assert.rejects(request, isAbortError);
+        assert.deepEqual({ indicators, toasts, signOuts }, { indicators: [], toasts: [], signOuts: 0 });
+      } finally {
+        gate.reset();
+        globalThis.fetch = originalFetch;
+        globalThis.__utilsTestSignOut = originalSignOut;
+      }
+    });
+  }
 
   it("discards a stream result from before a connection hold even after recovery", async () => {
     const gate = Reflect.get(activeConnection, "connectionWorkGate");
