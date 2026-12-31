@@ -18,6 +18,7 @@ function harness() {
   let ticket = 0;
   let status: "authenticated" | "loading" | "unauthenticated" = "authenticated";
   let invalidations = 0;
+  let unconfirmed = 0;
   const env = {
     owner: { current: null as DiscoveryPinOwner | null },
     pending: { current: new Set<DiscoveryPinOwner>() },
@@ -28,6 +29,7 @@ function harness() {
     getStatus: () => status,
     setActive: (id: string | null) => { state = id; },
     invalidate: () => { invalidations += 1; },
+    holdUnconfirmed: () => { unconfirmed += 1; },
     update: async () => {
       const update = Promise.withResolvers<void>();
       updates.push(update);
@@ -38,6 +40,7 @@ function harness() {
     env, updates,
     state: () => state,
     invalidations: () => invalidations,
+    unconfirmed: () => unconfirmed,
     switchTo: (id: string) => {
       ticket += 1;
       state = id;
@@ -53,6 +56,43 @@ function harness() {
     },
   };
 }
+
+for (const failure of [
+  new Error("network failure"),
+  new ConnectionSwitchRejectedError("a", "a"),
+  new ConnectionSwitchRejectedError("a", "b"),
+]) {
+  test(`an ambiguous bootstrap failure holds connection work: ${failure.message}`, async () => {
+    const h = harness();
+    const pin = pinDiscoveryConnection("a", h.env);
+    const rejected = assert.rejects(pin);
+    h.updates[0].reject(failure);
+    await rejected;
+    assert.equal(h.state(), null);
+    assert.equal(getActiveConnectionIdGlobal(), null);
+    assert.equal(h.unconfirmed(), 1);
+  });
+}
+
+test("an explicit bootstrap rejection does not report an unconfirmed update", async () => {
+  const h = harness();
+  const pin = pinDiscoveryConnection("a", h.env);
+  const rejected = assert.rejects(pin);
+  h.updates[0].reject(new ConnectionSwitchRejectedError("a", "a", true));
+  await rejected;
+  assert.equal(h.unconfirmed(), 0);
+});
+
+test("a superseded bootstrap failure does not hold a newer connection", async () => {
+  const h = harness();
+  const pin = pinDiscoveryConnection("a", h.env);
+  const rejected = assert.rejects(pin);
+  h.switchTo("b");
+  h.updates[0].reject(new Error("network failure"));
+  await rejected;
+  assert.equal(h.state(), "b");
+  assert.equal(h.unconfirmed(), 0);
+});
 
 test("a failed newer pin rolls back and an older successful pin restores it", async () => {
   const h = harness();
