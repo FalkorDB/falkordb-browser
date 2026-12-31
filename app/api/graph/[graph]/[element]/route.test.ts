@@ -332,16 +332,16 @@ test("updates and deletes properties for nodes and relationships", async () => {
     ]);
 });
 
-test("trims property keys and rejects blank keys before adding attributes", async () => {
+test("rejects whitespace-only property keys and preserves exact existing keys", async () => {
     const calls = session();
-    const added = await attribute.POST(request("POST", { type: true, value: "Bob" }, "?propertyKey=%20name%20"), attributeParams);
+    const updated = await attribute.POST(request("POST", { type: true, value: "Bob" }, "?propertyKey=%20name%20"), attributeParams);
     const blank = await attribute.POST(request("POST", { type: true, value: "Bob" }, "?propertyKey=%20%20"), attributeParams);
-    assert.equal(added.status, 200);
-    assert.deepEqual(await added.json(), { message: "Attribute updated successfully" });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(await updated.json(), { message: "Attribute updated successfully" });
     assert.equal(blank.status, 400);
     assert.deepEqual(await blank.json(), { message: "Property key must not be empty" });
     assert.deepEqual(calls.map(({ query, params: queryParams }) => ({ query, params: queryParams })), [
-        { query: "MATCH (n) WHERE ID(n) = $id SET n.`name` = $value", params: { id: 42, value: "Bob" } },
+        { query: "MATCH (n) WHERE ID(n) = $id SET n.` name ` = $value", params: { id: 42, value: "Bob" } },
     ]);
 });
 

@@ -402,7 +402,7 @@ export default function DataTable({ object, type, lastObjKey, canvasRef, classNa
             });
             return;
         }
-        if (Object.hasOwn(object.data, normalizedKey)) {
+        if (Object.keys(object.data).some(existingKey => normalizeAttributeKey(existingKey) === normalizedKey)) {
             toast({
                 title: "Error",
                 description: "An attribute with this key already exists",

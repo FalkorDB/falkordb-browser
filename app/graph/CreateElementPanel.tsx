@@ -243,7 +243,7 @@ export default function CreateElementPanel(props: Props) {
             return;
         }
 
-        if (attributes.some(([key]) => key === normalizedKey)) {
+        if (attributes.some(([key]) => normalizeAttributeKey(key) === normalizedKey)) {
             toast({
                 title: "Error",
                 description: "An attribute with this key already exists",
