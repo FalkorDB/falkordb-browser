@@ -751,6 +751,41 @@ test.describe("Connection Manager Tests: own session", () => {
       });
     }
 
+    test("@admin connection switches are mirrored across browser tabs and reloads", async ({ page }) => {
+      await expect(manager.currentUser).toHaveText(READ_WRITE_USERNAME);
+      const otherPage = await page.context().newPage();
+      try {
+        const otherManager = new ConnectionManagerComponent(otherPage);
+        await otherPage.goto(urls.graphUrl);
+        await expect(otherManager.currentUser).toHaveText(READ_WRITE_USERNAME);
+
+        await otherManager.openDropdown();
+        await otherManager.selectConnection(ADMIN_USERNAME);
+        await expect(otherManager.currentUser).toHaveText(ADMIN_USERNAME);
+        await expect(manager.currentUser).toHaveText(ADMIN_USERNAME);
+
+        for (const tab of [manager, otherManager]) {
+          await tab.openDropdown();
+          await expect(tab.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+          await expect(tab.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
+          await tab.closeDropdown();
+        }
+
+        await page.reload();
+        await expect(manager.currentUser).toHaveText(ADMIN_USERNAME);
+        await manager.openDropdown();
+        await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+        await manager.closeDropdown();
+
+        await otherPage.reload();
+        await expect(otherManager.currentUser).toHaveText(ADMIN_USERNAME);
+        await otherManager.openDropdown();
+        await expect(otherManager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(1);
+      } finally {
+        await otherPage.close();
+      }
+    });
+
     test("@admin a delayed session read cannot overwrite a newer connection update", async ({ page }) => {
       await manager.openDropdown();
       const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
