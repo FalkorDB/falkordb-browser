@@ -2,6 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "falkordb-browser.fullname" . }}
+  namespace: {{ include "falkordb-browser.namespace" . | quote }}
   labels:
     {{- include "falkordb-browser.labels" . | nindent 4 }}
 data:
@@ -18,6 +19,24 @@ data:
   {{- end }}
   {{- with .Values.env.trustProxyHeaders }}
   TRUST_PROXY_HEADERS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.allowedHosts }}
+  FALKORDB_ALLOWED_HOSTS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.csvMaxUserMb }}
+  CSV_MAX_USER_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.csvMaxTotalMb }}
+  CSV_MAX_TOTAL_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.uploadMaxUserMb }}
+  UPLOAD_MAX_USER_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.uploadMaxTotalMb }}
+  UPLOAD_MAX_TOTAL_MB: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.uploadTempTtlSeconds }}
+  UPLOAD_TEMP_TTL_SECONDS: {{ . | quote }}
   {{- end }}
 {{- if .Values.connection.enabled }}
   {{- include "falkordb-browser.validateConnection" . }}

@@ -154,7 +154,7 @@ test.describe("Graph operation race conditions", () => {
       expect(pinResponse?.status()).toBe(200);
       expect(await pinResponse?.finished()).toBeNull();
       await graphDelivered.promise;
-      await expect(connections.trigger).toBeEnabled();
+      await expect(connections.dropdownTrigger).toBeEnabled();
       await expect(
         graph.graphSelector,
         `First graph response delivered; graph requests: ${graphRequests}, discoveries: ${discoveries}, pins: ${pins.length}`,
@@ -236,7 +236,7 @@ test.describe("Graph operation race conditions", () => {
       expect(rejectedResponse?.status()).toBe(500);
       expect(await rejectedResponse?.finished()).toBeNull();
       await expect(connections.errorToast("Failed to load connections")).toBeVisible();
-      await expect(connections.trigger).toBeEnabled();
+      await expect(connections.dropdownTrigger).toBeEnabled();
       await connections.selectConnectionById(pins[0]);
       await expect.poll(() => pins.length, { message: "Manual pin retry did not start" }).toBeGreaterThan(1);
       const retryRequest = await secondPin.promise;
@@ -247,7 +247,7 @@ test.describe("Graph operation race conditions", () => {
       const retrySession = await retryResponse.json() as { activeConnectionId?: string; connectionUpdateAccepted?: boolean };
       expect(retrySession.connectionUpdateAccepted).toBe(true);
       expect(retrySession.activeConnectionId).toBe(pins[0]);
-      await expect(connections.trigger).toBeEnabled();
+      await expect(connections.dropdownTrigger).toBeEnabled();
       expect(pins).toEqual([pins[0], pins[0]]);
       await expect(graph.graphSelector).toBeEnabled();
       await graph.graphSelector.click();

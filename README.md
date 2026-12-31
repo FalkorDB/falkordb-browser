@@ -40,7 +40,8 @@ behind a mobile shell.
 ## Highlights
 
 - **Cypher editor.** Syntax highlighting, autocomplete, inline diagnostics with
-  "Did you mean…?" quick fixes, and a searchable query history.
+  "Did you mean…?" quick fixes, and a searchable query history. Syntax markers account
+  for Unicode and server position differences on FalkorDB 4.x and 6.x.
 - **Interactive graph canvas.** Explore results in 2D or 3D, search elements, filter by label
   and relationship type, and style nodes per label (color, size, caption).
 - **Tables and query plans.** Switch to a table view, and read `EXPLAIN` and `PROFILE` output
@@ -52,10 +53,16 @@ behind a mobile shell.
   OpenAI, Groq, xAI, Ollama or LM Studio models.
 - **Administration.** Users and roles, database configuration, personal access tokens, and an
   OpenAPI reference served at `/docs`.
-  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password.
+  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password. Submitting a password that is already accepted for your user is rejected without changing the user or signing you out.
+  If a shared session ends while the change is completing, the initiating tab still reports the result without overwriting an edited form or an explicit connection target.
+  If a connection error prevents confirmation of the password change, the browser warns that it may or may not have succeeded. If you need to sign in, try the new password and then the old password.
   Existing TLS files are temporarily reused, but newly uploaded files take precedence; a client certificate and key must be uploaded together.
 
 See the [feature overview](readme-browser.md) for every page, panel and workflow.
+
+FalkorDB Browser supports FalkorDB 4.x (C engine) and 6.x (Rust engine), on Redis or
+Valkey-backed server distributions. CI validates pinned 4.x and 6.x releases; `latest`
+continues to be the local quick-start image and the drift-canary target.
 
 ## Quick start
 
@@ -85,6 +92,7 @@ Open [http://localhost:3000](http://localhost:3000) and connect to `localhost:63
 | [Desktop app](desktop/README.md) | Electron app for macOS, Windows and Linux |
 | [Mobile app](mobile/README.md) | iOS and Android shell over an AWS-hosted browser |
 | [From source](#build-and-run-from-source) | Contributing |
+| [Nix and NixOS](#nix-and-nixos) | Building, running and developing with Nix only |
 
 Desktop installers are available from GitHub release notes; the browser does not
 provide direct installer downloads. macOS releases require configured signing and
@@ -135,6 +143,31 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+### Nix and NixOS
+
+The repository is a Nix flake (Linux; the dev shell also works on Apple silicon macOS).
+Nothing but Nix with flakes enabled is needed:
+
+```bash
+nix run github:FalkorDB/falkordb-browser/staging   # build and start the production server
+nix build                                         # build it: ./result/bin/falkordb-browser
+nix develop                                       # Node 24 + tools; then npm ci, npm run dev, npm test, …
+nix run .#e2e                                     # FHS shell for Playwright (see Testing)
+```
+
+`direnv allow` loads the dev shell automatically (`.envrc`). FalkorDB is not packaged in
+nixpkgs; run it with Docker or Podman as above (`virtualisation.podman.enable = true;` on
+NixOS).
+
+The production server listens on `127.0.0.1:3000`; set `PORT`, and `FALKORDB_BROWSER_HOST`
+(for example `0.0.0.0`) to make it reachable from other machines. Its writable state (API
+tokens, CSV import files, and the generated `AUTH_SECRET` and `ENCRYPTION_KEY`) lives in
+`$XDG_STATE_HOME/falkordb-browser` (`~/.local/state/falkordb-browser`), or in
+`FALKORDB_BROWSER_STATE_DIR`. All other settings are the environment variables in
+[`.env.local.template`](.env.local.template). The license (SSPL) is unfree in nixpkgs terms:
+the flake allows this one package, but if you use `overlays.default`, allow it in your own
+nixpkgs config. Design and maintenance notes: [docs/design/nix-support-plan.md](docs/design/nix-support-plan.md).
+
 ## Screenshots
 
 | ![Query History panel listing recent Cypher queries next to an editable query](https://github.com/user-attachments/assets/658fa59f-5316-475c-8bd7-b26651e9902c) | ![Graph canvas with a node selected and its properties open for editing](https://github.com/user-attachments/assets/ee907fa6-038c-462b-9240-456a2d2c2a99) |
@@ -157,7 +190,8 @@ Open [http://localhost:3000](http://localhost:3000).
 
 Issues and pull requests are welcome. Feature work targets the `staging` branch; `main` is
 the release branch. Before opening a pull request, run `npm run lint`, `npx tsc --noEmit` and
-`npm run test:coverage`.
+`npm run test:coverage`. On NixOS, or with Nix and no Node.js installed, run them inside
+`nix develop` (see [Nix and NixOS](#nix-and-nixos)).
 
 ### Contributing with AI agents
 
@@ -166,6 +200,8 @@ review thread) live in [`.github/copilot-instructions.md`](./.github/copilot-ins
 shared with Claude Code through [`CLAUDE.md`](./CLAUDE.md); path-specific rules are in
 `.github/instructions/`. PR readiness needs the [superpowers](https://github.com/obra/superpowers)
 plugin (install commands in the instructions). Design plans are in [`docs/design/`](./docs/design/README.md).
+Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skills): `nix-dev`
+(running the project on NixOS) and `nix-maintain` (changing or debugging the Nix packaging).
 
 ### Testing
 
@@ -174,12 +210,14 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   workflow. These execute TypeScript directly via `node --test`, which relies on native
   type-stripping, so they need the same **Node ≥ 24** as the app (CI runs Node 24).
 * **Docker security scans** build the image with a fresh Alpine package upgrade, even
-  when other build layers are cached. For local builds that need current security fixes,
+  when other build layers are cached. The image scan runs on pushes to `main` and
+  `staging` and daily (**Daily security scan**), not on pull requests. For local builds that need current security fixes,
   use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/active-connection.ts`, `lib/cypherSuggestions.ts`,
-  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/clipboard.ts`, …).
+  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/graphExpansion.ts`,
+  `lib/clipboard.ts`, …).
 * **Codebase coverage** (the Codecov badges): measured over **every source file** — `app/`,
   `lib/`, `components/`, `auth.ts`, `proxy.ts` and the desktop and mobile shells, without
   tests, type declarations or the generated grammar — by every kind of test: unit, smoke,
@@ -193,7 +231,35 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   tests or report fail, are skipped or are cancelled fails the gate, since its coverage is
   incomplete; failures in jobs that produce no coverage (installers,
   the security scan) do not, and a Codecov upload error never fails a test job
-  (`.github/scripts/coverage-gate.mjs`). Dependabot runs only get Dependabot secrets, so
+  (`.github/scripts/coverage-gate.mjs`). After "Re-run failed jobs", a job that did not
+  run again counts by the steps of its earlier attempt. The gate supports the legacy jobs and the
+  FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
+  coverage when Playwright runs. If the trusted base has moved smoke coverage to a
+  path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
+  smoke coverage; before that migration, Build must still produce its smoke coverage.
+  A pull request may test the 6.x line only (see the Playwright entry below): the gate
+  accepts its missing 4.x jobs only when the trusted base chooses lines per trigger and
+  the gate's own copy of the line policy (the default branch's) allows 6.x only for every
+  file the pull request changes. It still requires every 6.x job and upload, and measures
+  the pull request on its own uploads: no 4.x coverage is carried forward, since a 4.x
+  report covers the files the pull request changes. Pushes always test both lines.
+  When the gate runs, it reads requirements from the current target branch
+  rather than the PR's potentially stale base SHA. Before each success it checks
+  for PR retargeting and changes to the coverage workflow definitions; unrelated
+  base advances do not invalidate the result. A later base advance does not
+  itself refresh an existing PR status: rerun the gate and relevant coverage
+  workflows after base requirements change.
+  For PRs changing a workflow and more than 300 files, the gate conservatively
+  applies that workflow's base filters to the changed files returned by GitHub;
+  unchanged filtered workflows retain GitHub's trigger decision, while unfiltered
+  workflows are required regardless of file count. At GitHub's 3,000-file
+  API limit, differing base and head definitions are treated as changed because
+  the workflow's file record may be missing; a changed or deleted workflow is
+  required even if the returned paths are filtered out. GitHub may have skipped a
+  run based on its first 300 files, requiring the PR to be split or the run restored.
+  GitHub's PR-files API returns at most 3,000 files, so it cannot check files beyond
+  that limit.
+  Dependabot runs only get Dependabot secrets, so
   `CODECOV_TOKEN` must also be set as a Dependabot secret for their coverage to upload.
   Manual (`workflow_dispatch`) runs do not upload: the gate does not count them, and their
   uploads, named like the PR's or push's, would stand in for one that was lost.
@@ -214,23 +280,24 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   missing recordings or recorder errors fail collection, even when server coverage exists.
   Original script responses are captured in case Chromium loses a source during
   navigation; a source missing from both the recording and its response fails collection.
-  Server-only test jobs do not require or launch a browser. The gate waits for all six
-  shard uploads plus the TLS, cluster and stateless uploads, and the Docker upload
-  when the workflow declares it, not just an `e2e` flag from one job.
+  Server-only test jobs do not require or launch a browser. For each server line (4.x and
+  6.x) the updated gate waits for the smoke upload, all six shard uploads and the TLS,
+  cluster, stateless and Docker uploads,
+  not just an `e2e` or `smoke` flag from one job.
   It waits up to 15 minutes for required uploads to appear
-  and finish processing before reporting missing names. Docker is required only
-  when the measured commit's workflow declares Docker coverage; reruns of older
-  workflows retain their original requirements.
+  and finish processing before reporting missing names. Docker coverage is
+  required for the PR and push Playwright runs the gate checks; manual runs do
+  not upload coverage.
 
   Docker smoke tests still check the normal production image first. They also run against
   a separate image built with `--build-arg COVERAGE=1`; its browser and server coverage
-  is uploaded as `e2e-docker`. The report uses that container's exact `.next` artifacts
+  is uploaded separately for each server line. The report uses that container's exact `.next` artifacts
   and `COVERAGE_SERVER_ROOT=/app` to translate server paths into the reporting checkout.
   Server mappings use the V8 source-map cache or the container's copied external map;
   a missing referenced server map fails reporting rather than silently dropping hits.
   The default Docker build remains optimized and does not expose browser source maps.
-  Stacked PR branches can validate the same jobs with
-  `gh workflow run playwright.yml --ref <branch>` before their base reaches `staging`.
+  The Playwright workflow runs for every pull request, including documentation-only
+  changes and PRs targeting a stacked branch.
 * **Smoke tests vs a real FalkorDB**: `npm run test:smoke` — runs every `lib/**/*.smoke.ts`
   suite against the actual server error wording. This covers the "Did you mean…?"
   suggestions and the **error-hint drift guard**: each entry in the hint catalog
@@ -240,14 +307,37 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   `FALKORDB_SMOKE=1`, and **fail** (rather than skipping) if that is set but no server is
   reachable. Run locally with:
   ```bash
-  docker run -d -p 6379:6379 falkordb/falkordb
-  FALKORDB_SMOKE=1 npm run test:smoke   # optional: FALKORDB_URL=redis://host:port
+  docker run -d --rm --name falkordb-4x -p 6379:6379 falkordb/falkordb:v4.22.5
+  FALKORDB_SMOKE=1 FALKORDB_LINE=4 npm run test:smoke
+  docker rm -f falkordb-4x
+
+  docker run -d --rm --name falkordb-6x -p 6379:6379 falkordb/falkordb:6.4.0
+  FALKORDB_SMOKE=1 FALKORDB_LINE=6 npm run test:smoke
+  docker rm -f falkordb-6x
   ```
-  In CI the **Build** workflow runs these against a pinned FalkorDB release (deterministic for
-  PRs), while the scheduled **Cypher error drift canary** workflow runs the same tests against
-  `:latest` to surface drift early without blocking pull requests.
+  The 6.x image is the Valkey build. Use `6.4.0-redis` instead for Redis compatibility
+  testing. A 6.x tag has no `v` prefix; a 4.x tag does.
+  In CI the **Playwright Tests** workflow runs these against pinned 4.x and 6.x releases:
+  pushes to `main` and `staging` test both, and a pull request tests 6.x only unless it
+  changes server-sensitive code (Cypher handling, the query routes, e2e or smoke tests,
+  the driver, Docker files; the list is in `.github/scripts/falkordb-lines.mjs`).
+  After the parallel smoke suite succeeds, a separate CI-only expansion check changes the
+  disposable service's `RESULTSET_SIZE` and restores and verifies it during cleanup; it is
+  not part of local smoke-test discovery.
+  Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
+  Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
+  drift canary** tests floating releases and a pinned 4.x image.
 * **Lint**: `npm run lint`
+* **Nix** (`.github/workflows/nix.yml`): builds the flake's package and smoke-tests the
+  built server against FalkorDB 6.x with `nix/smoke.sh`; `nix flake check` also runs the
+  start-wrapper tests (`nix/wrapper-test.sh`). On NixOS, run Playwright inside
+  `nix run .#e2e -- npx playwright install chromium firefox` and
+  `nix run .#e2e -- npm run test:e2e`: Playwright's downloaded browsers need the FHS
+  environment that provides.
 * **End-to-end tests** (Playwright): `npm run test:e2e`
+  In CI, a test that passes only on retry is flaky and fails the run (`failOnFlakyTests` in
+  `playwright.config.ts`). Repeat a test with `npx playwright test <file> --repeat-each=10`.
+
   The TLS reauthentication test requires a dedicated application server whose output is
   captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
   with `--workers=1`; it checks the server-side cause of rejected TLS credentials.
@@ -310,7 +400,7 @@ plugin (install commands in the instructions). Design plans are in [`docs/design
   protected-mode no
   aclfile /var/lib/falkordb/data/users.acl
   EOF
-  docker run -d --rm --name falkordb-reauth-acl -p 6381:6379 \
+  docker run -d --rm --name falkordb-reauth-acl -p 127.0.0.1:6381:6379 \
     -v /tmp/falkordb-reauth-acl:/var/lib/falkordb/data \
     -e "REDIS_ARGS=/var/lib/falkordb/data/redis.conf" \
     falkordb/falkordb:v4.18.10

@@ -1,9 +1,10 @@
 import { APIResponse, Locator, Response } from "playwright";
+import { expect } from "@playwright/test";
 import BasePage from "@/e2e/infra/ui/basePage";
 import { interactWhenVisible } from "@/e2e/infra/utils";
 
 export default class ConnectionManagerComponent extends BasePage {
-    public get trigger(): Locator {
+    public get dropdownTrigger(): Locator {
         return this.page.getByTestId("connections-dropdown-trigger");
     }
 
@@ -91,7 +92,7 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async openDropdown(): Promise<void> {
-        await interactWhenVisible(this.trigger, (el) => el.click(), "Open connections dropdown");
+        await interactWhenVisible(this.dropdownTrigger, (el) => el.click(), "Open connections dropdown");
         await this.dropdownContent.waitFor({ state: "visible", timeout: 5000 });
     }
 
@@ -101,8 +102,11 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async closeDropdown(): Promise<void> {
-        await this.page.keyboard.press("Escape");
-        await this.dropdownContent.waitFor({ state: "hidden" });
+        // Escape closes the newest layer only: first a toast that arrived after the menu opened, then the menu.
+        await expect(async () => {
+            if (await this.dropdownContent.isVisible()) await this.page.keyboard.press("Escape");
+            await expect(this.dropdownContent).toBeHidden({ timeout: 1000 });
+        }).toPass({ timeout: 10000 });
     }
 
     async selectConnection(username: string): Promise<void> {
@@ -172,6 +176,12 @@ export default class ConnectionManagerComponent extends BasePage {
             new URL(response.url()).pathname === "/api/connections" && response.request().method() === "POST");
     }
 
+    waitForRemoveConnectionResponse(connectionId: string): Promise<Response> {
+        return this.page.waitForResponse(response =>
+            new URL(response.url()).pathname === `/api/connections/${encodeURIComponent(connectionId)}`
+            && response.request().method() === "DELETE");
+    }
+
     async getConnectionId(username: string): Promise<string | undefined> {
         return ConnectionManagerComponent.connectionIdOf(this.connectionForUser(username), `Connection ${username}`);
     }
@@ -238,6 +248,6 @@ export default class ConnectionManagerComponent extends BasePage {
     }
 
     async isTriggerVisible(): Promise<boolean> {
-        return this.trigger.isVisible();
+        return this.dropdownTrigger.isVisible();
     }
 }

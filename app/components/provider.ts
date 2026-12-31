@@ -11,6 +11,7 @@ import { Graph, GraphInfo } from "../api/graph/model";
 import { DEFAULT_GRAPH_TABS, GraphTab, SchemaViewMeta } from "@/lib/useGraphTabs";
 import { DEFAULT_GRAPH_SORT_ORDER, type GraphSortOrder } from "@/lib/graphSortOrder";
 import type { createConnectionGraphReadGate } from "@/lib/active-connection";
+import { DEFAULT_NODE_EXPANSION_LIMIT } from "@/lib/graphExpansion";
 import type { QueryHistoryProfileUpdate } from "../graph/queryHistoryProfile";
 
 export type ChatApiKey = {
@@ -30,6 +31,10 @@ type BrowserSettingsContextType = {
       limitSettings: {
         newLimit: number;
         setNewLimit: Dispatch<SetStateAction<number>>;
+      };
+      expansionLimitSettings: {
+        newExpansionLimit: number;
+        setNewExpansionLimit: Dispatch<SetStateAction<number>>;
       };
       newTimeout: number;
       setNewTimeout: Dispatch<SetStateAction<number>>;
@@ -88,6 +93,10 @@ type BrowserSettingsContextType = {
         setLimit: Dispatch<SetStateAction<number>>;
         lastLimit: number;
         setLastLimit: Dispatch<SetStateAction<number>>;
+      };
+      expansionLimitSettings: {
+        expansionLimit: number;
+        setExpansionLimit: Dispatch<SetStateAction<number>>;
       };
       timeout: number;
       setTimeout: Dispatch<SetStateAction<number>>;
@@ -151,7 +160,9 @@ type BrowserSettingsContextType = {
     };
   };
   hasChanges: boolean;
-  setHasChanges: Dispatch<SetStateAction<boolean>>;
+  /** True once the settings page has copied the saved settings into its draft values. */
+  draftsReady: boolean;
+  setDraftsReady: Dispatch<SetStateAction<boolean>>;
   /** Saves the pending browser settings; returns false (after a toast) when they are invalid and nothing was saved. */
   saveSettings: () => boolean;
   resetSettings: () => void;
@@ -414,6 +425,10 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
           newLimit: 0,
           setNewLimit: () => { },
         },
+        expansionLimitSettings: {
+          newExpansionLimit: DEFAULT_NODE_EXPANSION_LIMIT,
+          setNewExpansionLimit: () => { },
+        },
         newTimeout: 0,
         setNewTimeout: () => { },
         newRunDefaultQuery: false,
@@ -471,6 +486,10 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
           setLimit: () => { },
           lastLimit: 0,
           setLastLimit: () => { },
+        },
+        expansionLimitSettings: {
+          expansionLimit: DEFAULT_NODE_EXPANSION_LIMIT,
+          setExpansionLimit: () => { },
         },
         timeout: 0,
         setTimeout: () => { },
@@ -532,7 +551,8 @@ export const BrowserSettingsContext = createContext<BrowserSettingsContextType>(
       },
     },
     hasChanges: false,
-    setHasChanges: () => { },
+    draftsReady: false,
+    setDraftsReady: () => { },
     saveSettings: () => false,
     resetSettings: () => { },
     replayTutorial: () => { },
@@ -677,7 +697,7 @@ export const TableViewContext = createContext<TableViewContextType>({
 });
 
 export const ConnectionContext = createContext<ConnectionContextType>({
-  connectionType: "Standalone",
+  connectionType: "Detecting",
   setConnectionType: () => { },
   connectionInfo: {},
   setConnectionInfo: () => { },

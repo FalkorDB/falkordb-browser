@@ -1,8 +1,19 @@
 /* eslint-disable no-param-reassign */
 /* eslint-disable no-await-in-loop */
+import { expect } from "@playwright/test";
 import { Locator, Page, type Request } from "playwright";
 import { readFileSync } from "fs";
 import crypto from "crypto";
+
+/** Runs a test's cleanup in a `finally` without letting it replace the test's own failure:
+ *  a thrown error and an unsuccessful result are both reported as soft failures. */
+export async function softCleanup(label: string, cleanup: () => Promise<boolean>): Promise<void> {
+  const outcome = await cleanup().then(
+    ok => ({ ok, error: "" }),
+    (error: unknown) => ({ ok: false, error: `: ${error instanceof Error ? error.message : String(error)}` }),
+  );
+  expect.soft(outcome.ok, `${label}${outcome.error}`).toBe(true);
+}
 
 const adminAuthFile = "playwright/.auth/admin.json";
 
@@ -84,9 +95,12 @@ export const initializeLocalStorage = (host = "localhost", port = 6379, username
  * Waits until the app has moved a seeded plain `secretKey` into the encrypted,
  * connection-scoped `<host>:<port>:<user>:chatApiKeys` entry. The migration takes
  * server round-trips after load, and until it lands the AI features report
- * "No API Key Provided".
+ * "No API Key Provided". Storage alone does not prove the key is usable: once the
+ * connection settles, the app drops the key from memory and decrypts it again, so
+ * wait for those startup requests to finish first.
  */
 export async function waitForChatKeyMigration(page: Page, timeout = 15000): Promise<void> {
+  await page.waitForLoadState("networkidle", { timeout });
   await page.waitForFunction(() => {
     if (localStorage.getItem("secretKey") !== null) return false;
     for (let i = 0; i < localStorage.length; i += 1) {

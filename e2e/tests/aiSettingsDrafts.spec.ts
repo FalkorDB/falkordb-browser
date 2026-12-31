@@ -285,6 +285,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
           });
           const ai = new AiAssistComponent(page);
           if (feature === "optimize") {
+            const explain = await page.request.get(
+              `${urls.api.graphUrl}${encodeURIComponent(graphName)}/explain?query=${encodeURIComponent(query)}`,
+              { headers: { Origin: new URL(baseUrl).origin } },
+            );
+            expect(explain.ok()).toBe(true);
+            const { result: plan } = await explain.json() as { result: string[] };
+            expect(plan[0]).toMatch(/^(Results|Project)\b/);
             if (viewport.width < 1100) await page.getByTestId("editorMore").click();
             await page.getByTestId("editorOptimize").click();
             const result = page.getByTestId("aiOptimizeContent");
@@ -295,9 +302,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
             await ai.optimizeAnalyzeButton.click();
             await expect(page.getByTestId("aiOptimizeQuery")).toHaveText(suggestion);
             await page.getByTestId("aiOptimizePlan").getByText("EXPLAIN execution plan", { exact: true }).click();
-            await expect(page.getByTestId("aiOptimizePlanText")).toContainText("Results");
-            expect(providerPrompt).toContain("FalkorDB EXPLAIN plan");
-            expect(providerPrompt).toContain("Results");
+            await expect(page.getByTestId("aiOptimizePlanText")).toHaveText(plan.join("\n"));
+            const providerRequest = JSON.parse(providerPrompt) as { messages: { role: string; content: string }[] };
+            const userPrompt = providerRequest.messages.find(message => message.role === "user")?.content;
+            expect(userPrompt).toContain(`FalkorDB EXPLAIN plan:\n${JSON.stringify(plan)}`);
             expect(providerPrompt).toContain("Focus on reducing scans without changing the returned rows.");
             const bounds = await result.boundingBox();
             if (!bounds) throw new Error("Missing Optimize dialog bounds");

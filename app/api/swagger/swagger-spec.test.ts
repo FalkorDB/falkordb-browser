@@ -50,7 +50,33 @@ describe("AI assistance OpenAPI documentation", () => {
     ]);
     assert.equal(optimize.responses["413"].description, "Request body is too large");
     assert.equal(optimize.responses["500"].description, "Internal server error");
+    // A local endpoint that redirects is refused (requestAiCompletion).
+    for (const operation of [fix, optimize]) assert.match(operation.responses["502"].description, /redirect/);
   });
+});
+
+describe("Tutorial graph write OpenAPI documentation", () => {
+  it("places the event stream description in the schema", () => {
+    const stream = swaggerSpec.paths["/api/graph/{graph}"].post.responses["200"].content["text/event-stream"];
+    assert.equal(stream.schema.description, "Query errors use an error event with {message,status}.");
+    assert.equal(Object.hasOwn(stream, "description"), false);
+  });
+
+  it("documents batch upload and element creation requests", () => {
+    const upload = swaggerSpec.paths["/api/graph/{graph}/upload"].post;
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    assert.deepEqual(upload.requestBody.content["application/json"].schema.required, ["fileId"]);
+    assert.match(upload.responses["404"].description, /STAGED_UPLOAD_MISSING.*check the graph/i);
+    assert.deepEqual(element.requestBody.content["application/json"].schema.required, ["type", "label", "attributes"]);
+  });
+
+  it("documents that string attribute names and values cannot be empty", () => {
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    const alternatives = element.requestBody.content["application/json"].schema.properties.attributes.items.items.oneOf;
+    assert.equal((alternatives[0] as JsonSchema).minLength, 1);
+    assert.deepEqual(alternatives.map(alternative => alternative.type), ["string", "number", "boolean"]);
+  });
+
 });
 
 describe("User password update OpenAPI documentation", () => {
@@ -62,7 +88,7 @@ describe("User password update OpenAPI documentation", () => {
     const response = successResponse.content["application/json"].schema as JsonSchema;
     assert.equal(successResponse.headers?.["Set-Cookie"]?.schema?.type, "string");
     assert.match(successResponse.headers?.["Set-Cookie"]?.description ?? "", /browser session with an active connection/);
-    assert.match(successResponse.headers?.["Set-Cookie"]?.description ?? "", /PAT self-updates may not set/);
+    assert.match(successResponse.headers?.["Set-Cookie"]?.description ?? "", /PAT self-updates do not set/);
     assert.equal(response.headers, undefined);
 
     const variants = response.oneOf ?? [];
@@ -80,7 +106,8 @@ describe("User password update OpenAPI documentation", () => {
     assert.deepEqual(reauthenticationVariant.properties?.aclSaveStatus?.enum, ["saved", "failed", "unknown"]);
     const connection = reauthenticationVariant.properties?.reauthenticationConnection;
     assert.equal(connection?.type, "object");
-    assert.match(String(connection?.description ?? ""), /TLS material is retained server-side/);
+    assert.match(String(connection?.description ?? ""), /For a browser session, TLS material is retained server-side/);
+    assert.match(String(connection?.description ?? ""), /PAT self-update creates no handoff/);
     assert.deepEqual(connection?.required, ["host", "port", "username", "tls"]);
     assert.deepEqual(connection?.properties, {
       host: { type: "string" },
@@ -95,5 +122,42 @@ describe("User password update OpenAPI documentation", () => {
       "aclSaveStatus",
       "reauthenticationConnection",
     ]);
+  });
+});
+
+describe("Graph query OpenAPI documentation", () => {
+  it("documents the refusal of LOAD CSV for read-only sessions", () => {
+    const graph = swaggerSpec.paths["/api/graph/{graph}"];
+    assert.match(graph.post.responses["403"].description, /read-only session.*LOAD CSV/);
+    assert.match(graph.get.responses["200"].description, /LOAD CSV.*status 403/);
+  });
+});
+
+describe("Token graph OpenAPI documentation", () => {
+  it("documents that the token graph is hidden and refused", () => {
+    assert.match(swaggerSpec.info.description, /token_management.*404/s);
+    assert.match(swaggerSpec.paths["/api/graph"].get.description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/graph/{graph}"].patch.responses["404"].description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/graph/{graph}/duplicate"].patch.responses["404"].description, /token graph/);
+    assert.match(swaggerSpec.paths["/api/chat/optimize"].post.responses["404"].description, /token graph/);
+  });
+});
+
+describe("Model list OpenAPI documentation", () => {
+  it("documents that a redirect from a local endpoint is refused with 502", () => {
+    assert.match(swaggerSpec.paths["/api/chat/models"].post.responses["502"].description, /redirect/);
+  });
+});
+
+describe("Request size OpenAPI documentation", () => {
+  it("names the limits and the 413 answer", () => {
+    assert.match(swaggerSpec.info.description, /10 MB for a Cypher query.*1 MB for other requests.*413/s);
+  });
+});
+
+describe("Unavailable database OpenAPI documentation", () => {
+  it("documents that 503 keeps the session", () => {
+    assert.match(swaggerSpec.info.description, /503.*session or token stays valid/s);
+    assert.match(swaggerSpec.info.description, /Server-Sent Events.*`error` event/s);
   });
 });

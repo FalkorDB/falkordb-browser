@@ -3,12 +3,14 @@
 import { SessionProvider, useSession } from "next-auth/react";
 import { ThemeProvider } from 'next-themes';
 import { Dispatch, SetStateAction, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, HistoryQuery, GraphData, Label, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
+import { areCaptionKeysEqual, fetchOptions, getDefaultQuery, getQueryWithLimit, getSSEGraphResult, prepareArg, securedFetch, setActiveConnectionIdGlobal, getActiveConnectionIdGlobal, getConnectionEpoch, supersedeGraphLists, getGraphListGeneration, isAbortError, Tab, getMemoryUsage, GraphRef, ConnectionType, ConnectionInfo, CustomizingRef, UDFEntry, UDFEntryWithCode, getMetaStats, getPropertyKeys, HistoryQuery, GraphData, Label, normalizeCaptionKeys, Relationship, Query, Data, MemoryValue, CanvasLayout, captureCanvasLayout, ToastFn } from "@/lib/utils";
 import { serverEncrypt, serverDecrypt, looksServerEncrypted, isLegacyEncrypted, legacyDecrypt, clearLegacyEncryptionKey, ServerDecryptError } from "@/lib/server-encryption";
 import { CHAT_API_KEYS_STORAGE_KEY, SELECTED_CHAT_API_KEY_ID_STORAGE_KEY, getSelectedChatApiKey, persistSelectedChatApiKeyId } from "@/lib/chat-api-key-storage";
 import { getConnectionItem, setConnectionItem, removeConnectionItem, getConnectionPrefix, setConnectionPrefix, buildConnectionPrefix, clearConnectionPrefix, migrateToScopedStorage } from "@/lib/connection-storage";
 import { createConnectionList, createConnectionMutationCoordinator, createConnectionSelector, createConnectionSwitchGate, createConnectionUpdateCoordinator } from "@/lib/connection-switch";
-import { areGraphTabsReady, captureGraphSessionOwner, createConnectionGraphOwner, createConnectionGraphReadGate, createDiscoveryCoordinator, isCurrentConnectionSession, isCurrentDiscoveryCycle, pinDiscoveryConnection, requestDiscoveryRetry, shouldReleaseConnectionSwitchAfterGraphReset, shouldReuseBootstrapGraphList, shouldShowConnectionUpdateWait, shouldStartDiscovery, waitForCurrentConnectionUpdate, type DiscoveryPinOwner, type DiscoveryPinRecovery } from "@/lib/active-connection";
+import { areGraphTabsReady, captureGraphSessionOwner, createConnectionGraphOwner, createConnectionGraphReadGate, createDiscoveryCoordinator, isCurrentConnectionSession, isCurrentDiscoveryCycle, isPinAwaitingCommit, pinDiscoveryConnection, requestDiscoveryRetry, shouldReleaseConnectionSwitchAfterGraphReset, shouldReuseBootstrapGraphList, shouldShowConnectionUpdateWait, shouldStartDiscovery, waitForCurrentConnectionUpdate, type DiscoveryPinOwner, type DiscoveryPinRecovery } from "@/lib/active-connection";
+import { createConnectionAnswers } from "@/lib/connectionAnswers";
+import { parseConnectionType } from "@/lib/connectionInfo";
 import { usePathname } from "next/navigation";
 import useRouter, { AppRouterProvider } from "@/lib/useAppRouter";
 import { settleQueryUpdate, withQuery } from "@/lib/editorEchoes";
@@ -39,8 +41,9 @@ import { isValidMaxSavedMessages, MAX_SAVED_MESSAGES, MIN_SAVED_MESSAGES, parseM
 import useGraphTabs, { clampMaxTabs, DEFAULT_GRAPH_TABS, GraphTab, GraphTabMeta, SchemaViewMeta, normalizeDimension, normalizeDirection, normalizeLayout, parseSharedTab } from "@/lib/useGraphTabs";
 import useIsMobile, { MOBILE_BREAKPOINT, useViewportResolved } from "@/lib/useIsMobile";
 import { DEFAULT_GRAPH_SORT_ORDER, normalizeGraphSortOrder, type GraphSortOrder } from "@/lib/graphSortOrder";
+import { DEFAULT_NODE_EXPANSION_LIMIT, parseStoredNodeExpansionLimit } from "@/lib/graphExpansion";
 import { reconcilePendingQueryHistoryProfileUpdates, updateQueryHistoryProfile, type QueryHistoryProfileUpdate } from "./graph/queryHistoryProfile";
-import { TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY, TUTORIAL_DEMO_GRAPH_TTL_SECONDS, TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, refreshTutorialDemoGraphTtl, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
+import { TUTORIAL_DEMO_GRAPH_TTL_REFRESH_EVERY, TUTORIAL_DEMO_GRAPH_TTL_SECONDS, TUTORIAL_DEMO_OWNERSHIP_KEY_PREFIX, completeTutorialDemoGraphSetup, getTutorialDemoReclaimableNames, isTutorialDemoGraphName, isTutorialDemoOwnerId, isTutorialDemoOwnershipExpired, isTutorialShowing, parseTutorialDemoOwnership, pickTutorialDemoGraphNames, queueTutorialDemoRecovery, refreshTutorialDemoGraphTtl, runTutorialDemoLoadOnce, waitForTutorialDemoLoad, TutorialDemoLoadPendingError, tutorialDemoOwnershipKey, type TutorialDemoOwnership } from "@/lib/tutorialDemoGraphs";
 
 /**
  * A live snapshot of everything the graph view is showing.
@@ -564,6 +567,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [limit, setLimit] = useState(0);
   const [lastLimit, setLastLimit] = useState(0);
   const [newLimit, setNewLimit] = useState(0);
+  const [expansionLimit, setExpansionLimit] = useState(DEFAULT_NODE_EXPANSION_LIMIT);
+  const [newExpansionLimit, setNewExpansionLimit] = useState(DEFAULT_NODE_EXPANSION_LIMIT);
   const [newTimeout, setNewTimeout] = useState(0);
   const [newRunDefaultQuery, setNewRunDefaultQuery] = useState(false);
   const [newDefaultQuery, setNewDefaultQuery] = useState("");
@@ -576,7 +581,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   const [currentTab, setCurrentTab] = useState<Tab>("Graph");
   const [newSecretKey, setNewSecretKey] = useState("");
   const [secretKey, setSecretKey] = useState("");
-  const [hasChanges, setHasChanges] = useState(false);
   const [newMaxSavedMessages, setNewMaxSavedMessages] = useState(0);
   const [maxSavedMessages, setMaxSavedMessages] = useState(0);
   const [chatApiKeys, setChatApiKeys] = useState<ChatApiKey[]>([]);
@@ -643,7 +647,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
   // "unknown" rather than as this server's offloaded graphs.
   const [offloadStubs, setOffloadStubs] = useState<{ connectionId: string | null; names: string[] } | null>(null);
   const [ldapProbe, setLdapProbe] = useState<{ connectionId: string | null; usesLdap: boolean } | null>(null);
-  const [connectionType, setConnectionType] = useState<ConnectionType>("Standalone");
+  const [connectionType, setConnectionType] = useState<ConnectionType>("Detecting");
   const [connectionInfo, setConnectionInfo] = useState<ConnectionInfo>({});
   const [additionalConnections, setAdditionalConnections] = useState<SessionConnection[]>([]);
   const [connectionListComplete, setConnectionListComplete] = useState(false);
@@ -883,12 +887,42 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   const dataHash = useMemo(() => JSON.stringify(graph.Data), [graph.Data]);
 
+  const [draftsReady, setDraftsReady] = useState(false);
+  // Derived while rendering, not in an effect, so it is never a render behind the drafts.
+  // Drafts not copied from the saved settings yet are not the user's changes.
+  const hasChanges = draftsReady && (
+    newTimeout !== timeout ||
+    newLimit !== limit ||
+    newExpansionLimit !== expansionLimit ||
+    newDefaultQuery !== defaultQuery ||
+    newRunDefaultQuery !== runDefaultQuery ||
+    newRefreshInterval !== refreshInterval ||
+    newMaxTabs !== maxTabs ||
+    newGraphsSortOrder !== graphsSortOrder ||
+    newMaxSavedMessages !== maxSavedMessages ||
+    !areCaptionKeysEqual(newCaptionsKeys, captionsKeys) ||
+    newShowPropertyKeyPrefix !== showPropertyKeyPrefix ||
+    newCypherOnly !== cypherOnly ||
+    newColumnWidth !== columnWidth ||
+    newRowHeight !== rowHeight ||
+    newRowHeightExpandMultiple !== rowHeightExpandMultiple ||
+    newMaxItemsForSearch !== maxItemsForSearch ||
+    newChatModelSource !== chatModelSource ||
+    newLocalLlmProvider !== localLlmProvider ||
+    newLocalLlmEndpoint !== localLlmEndpoint ||
+    newModel !== model
+  );
+
   const browserSettingsContext = useMemo(() => ({
     newSettings: {
       querySettings: {
         limitSettings: {
           newLimit,
           setNewLimit,
+        },
+        expansionLimitSettings: {
+          newExpansionLimit,
+          setNewExpansionLimit,
         },
         newTimeout,
         setNewTimeout,
@@ -918,6 +952,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     settings: {
       querySettings: {
         limitSettings: { limit, setLimit, lastLimit, setLastLimit },
+        expansionLimitSettings: { expansionLimit, setExpansionLimit },
         timeout,
         setTimeout,
         runDefaultQuery,
@@ -939,11 +974,20 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       graphInfo: { showMemoryUsage, refreshInterval, setRefreshInterval, maxItemsForSearch, setMaxItemsForSearch },
     },
     hasChanges,
-    setHasChanges,
+    draftsReady,
+    setDraftsReady,
     replayTutorial,
     tutorialOpen,
     settingsLoaded: timeoutLoaded,
     saveSettings: () => {
+      if (parseStoredNodeExpansionLimit(newExpansionLimit.toString()).invalid) {
+        toast({
+          title: "Invalid Input",
+          description: "Please set Node Expansion Limit to a non-negative safe integer below 9007199254740991.",
+          variant: "destructive",
+        });
+        return false;
+      }
       if (!isValidMaxSavedMessages(newMaxSavedMessages)) {
         toast({
           title: "Invalid Input",
@@ -958,6 +1002,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       localStorage.setItem("timeout", newTimeout.toString());
       localStorage.setItem("defaultQuery", newDefaultQuery);
       localStorage.setItem("limit", newLimit.toString());
+      localStorage.setItem("expansionLimit", newExpansionLimit.toString());
       localStorage.setItem("refreshInterval", newRefreshInterval.toString());
       localStorage.setItem("maxTabs", clampMaxTabs(newMaxTabs).toString());
       localStorage.setItem("graphsSortOrder", newGraphsSortOrder);
@@ -976,6 +1021,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setTimeout(newTimeout);
       setLimit(newLimit);
       setLastLimit(limit);
+      setExpansionLimit(newExpansionLimit);
       setRefreshInterval(newRefreshInterval);
       setMaxTabs(clampMaxTabs(newMaxTabs));
       setGraphsSortOrder(newGraphsSortOrder);
@@ -1001,9 +1047,6 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       localStorage.setItem(LOCAL_LLM_PROVIDER_STORAGE_KEY, normalizeLocalProvider(newLocalLlmProvider));
       localStorage.setItem(LOCAL_LLM_ENDPOINT_STORAGE_KEY, normalizeLocalLlmEndpoint(newLocalLlmProvider, newLocalLlmEndpoint));
       localStorage.setItem("model", sanitizeModelName(newModel));
-      // Reset has changes
-      setHasChanges(false);
-
       // Show success toast
       toast({
         title: "Settings saved",
@@ -1016,6 +1059,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewDefaultQuery(defaultQuery);
       setNewTimeout(timeout);
       setNewLimit(limit);
+      setNewExpansionLimit(expansionLimit);
       setNewSecretKey(secretKey);
       setNewRefreshInterval(refreshInterval);
       setNewMaxTabs(maxTabs);
@@ -1032,10 +1076,9 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setNewLocalLlmProvider(localLlmProvider);
       setNewLocalLlmEndpoint(localLlmEndpoint);
       setNewModel(model);
-      setHasChanges(false);
     }
 
-  }), [defaultQuery, hasChanges, lastLimit, limit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
+  }), [defaultQuery, hasChanges, draftsReady, lastLimit, limit, expansionLimit, newExpansionLimit, model, newDefaultQuery, newLimit, newRefreshInterval, newRunDefaultQuery, newSecretKey, newTimeout, refreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, runDefaultQuery, secretKey, chatApiKeys, selectedChatApiKeyId, chatModelSource, localLlmProvider, localLlmEndpoint, timeout, replayTutorial, tutorialOpen, timeoutLoaded, showMemoryUsage, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, toast, perSourceModels, newChatModelSource, newLocalLlmProvider, newLocalLlmEndpoint, newModel]);
 
   const historyQueryContext = useMemo(() => ({
     historyQuery,
@@ -1312,6 +1355,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     if (!supportsOffload) return;
     const graphRead = graphReadGate.capture();
     if (graphRead === null) return;
+    const tutorialActivationId = tutorialActivationRef.current.id;
 
     // `activeConnectionId` changes before the JWT catches up, so the request is
     // pinned to it by header the same way /api/DBVersion and /api/ldap are —
@@ -1339,6 +1383,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       && getConnectionEpoch() === epoch
       && isSessionOwnerCurrent()
       && graphReadGate.isCurrent(graphRead)
+      && tutorialActivationRef.current.id === tutorialActivationId
       && stubsSeqRef.current === seq;
 
     try {
@@ -1571,20 +1616,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const gInd = pin?.isCurrent ? ((i: "online" | "offline") => { if (!superseded()) setIndicator(i); }) : setIndicator;
 
     if (type === "(property key)") {
-      const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
-      const query = "CALL db.propertyKeys() YIELD propertyKey as info";
-      const sse = await getSSEGraphResult(
-        `/api/graph/${prepareArg(name)}?query=${prepareArg(query)}${readOnlyParam}`,
-        gToast,
-        gInd,
-        { connectionId: cid, method: "POST" },
-      ) as { data?: Array<{ info?: unknown }> };
-
-      if (superseded() || !sse || !Array.isArray(sse.data)) return [];
-
-      return sse.data
-        .map((entry) => (typeof entry?.info === "string" ? entry.info : undefined))
-        .filter((value): value is string => typeof value === "string");
+      const keys = await getPropertyKeys(name, gToast, gInd, { connectionId: cid });
+      return superseded() ? [] : keys;
     }
 
     const readOnlyParam = isReadOnlyRef.current ? '&readOnly=true' : '';
@@ -1637,7 +1670,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   /**
    * @param options.readOnly Force GRAPH.RO_QUERY regardless of the user's role.
-   * @param options.silent Swallow the failure: no toast, no diagnostics, no history entry.
+   * @param options.silent Rebuild a tab: keep the view, and swallow a failure (no toast, no diagnostics, no history entry).
    * @param options.allowTutorialCreation False for automatic loads that must not recreate tutorial samples.
    */
   const runQuery = useCallback(async (q: string, name?: string, options?: { readOnly?: boolean; silent?: boolean; allowTutorialCreation?: boolean }): Promise<void> => {
@@ -1766,7 +1799,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       setGraphInfo(g.GraphInfo);
       setData({ ...g.Elements });
       fetchCount(n, { connectionId: cid, epoch, isCurrent });
-      if (!tutorialOpen) {
+      if (!tutorialOpen && !options?.silent) {
         setCurrentTab(g.getElements().length === 0 && g.Data.length !== 0 ? "Table" : "Graph");
       }
       setLastLimit(limit);
@@ -1802,7 +1835,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         const errorMessage = (err as Error).message || "";
         // Edited while it ran: its markers and fix would land on the new text.
         if (editorQueryRef.current === q) {
-          setDiagnostics(computeEditorDiagnostics(newQuery.text, errorMessage));
+          setDiagnostics(computeEditorDiagnostics(newQuery.text, errorMessage, query));
           setLastFailure({ query: newQuery.text, errorMessage });
         }
 
@@ -2139,12 +2172,16 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // storage, and a ?tab= link can hand it to someone else. Force it read-only
     // whatever the role, so restoring a tab can never write (or create a graph),
     // and swallow the failure: a write query simply restores nothing.
-    runQuery(tab.query, tab.graphName, { readOnly: true, silent: true }).then(() => {
-      // runQuery drops the viewport and picks its own view when the new results
-      // land, so both can only be restored afterwards.
+    const rebuild = runQuery(tab.query, tab.graphName, { readOnly: true, silent: true });
+    const querySeq = querySeqRef.current;
+    const ctx = contextGenRef.current;
+    rebuild.then(() => {
+      // runQuery drops the viewport when the new results land, so it can only be
+      // restored afterwards. The view was set above, and the user may have changed it since.
       if (activationSeqRef.current !== seq) return;
+      // Another graph or a newer query took over: the camera is theirs now.
+      if (querySeqRef.current !== querySeq || contextGenRef.current !== ctx) return;
       if (meta.viewport) setViewport(meta.viewport);
-      setCurrentTab(tab.view);
     });
   }, [handleSetGraphName, restoreGraphSession, runQuery, mirrorSchemaLayout]);
 
@@ -2214,11 +2251,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
   useEffect(() => {
     if (connectionSwitchGate.pending > 0) return;
-    const bootstrap = sameConnectionBootstrapRef.current;
-    // A previous null-state commit can flush after discovery has pinned the
-    // session's connection but before React commits that id.
-    if (activeConnectionId === null && bootstrap?.id === getActiveConnectionIdGlobal()
-      && bootstrap.epoch === getConnectionEpoch()) return;
+    // The effects of an earlier render can run after discovery has pinned an id but
+    // before React commits it. Undoing the pin here would also bump the epoch, and
+    // a rejected sync would then never roll the id back.
+    if (isPinAwaitingCommit(discoveryPinOwnerRef.current, activeConnectionId)) return;
     setActiveConnectionIdGlobal(activeConnectionId);
     if (switchOriginRef.current === undefined) return;
     const rolledBack = switchOriginRef.current === activeConnectionId;
@@ -2321,64 +2357,47 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
 
     refreshOffloadedGraphs();
   }, [status, activeConnectionId, supportsOffload, refreshOffloadedGraphs, invalidateStubProbes]);
+  // Asked again on every session refresh, because a failover changes the replica role.
+  // The previous answers stay until newer ones arrive, unless the connection changed.
+  // Depends on the session itself: overlapping refreshes can leave `status` unchanged.
+  const [deploymentAnswers] = useState(createConnectionAnswers);
   useEffect(() => {
-    if (status !== "authenticated") {
-      setConnectionType("Standalone");
-      return;
-    }
+    if (status === "loading") return;
 
-    let stale = false;
-    (async () => {
-      try {
-        const result = await securedFetch("/api/info", {
-          method: "GET",
-        }, toast, setIndicator);
-
-        if (!result.ok || stale) return;
-
-        const json = await result.json();
-
-        if (stale) return;
-        setConnectionType((() => {
-          switch (true) {
-            case json.result.includes("cluster_enabled:1"): return "Cluster";
-            case /role:(slave|replica)/.test(json.result): return "Sentinel";
-            case /connected_slaves:[1-9]/.test(json.result): return "Sentinel";
-            default: return "Standalone";
-          }
-        })());
-      } catch (err) {
-        console.error("Failed to fetch connection type:", err);
-      }
-    })();
-    return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
-
-  useEffect(() => {
-    if (status !== "authenticated") {
+    const connectionId = status === "authenticated" ? activeConnectionId ?? sessionData?.activeConnectionId ?? null : null;
+    if (deploymentAnswers.connect(connectionId)) {
+      setConnectionType("Detecting");
       setConnectionInfo({});
-      return;
     }
+    if (status !== "authenticated") return;
 
-    let stale = false;
-    (async () => {
-      try {
-        const result = await securedFetch("/api/connection-info", {
-          method: "GET",
-        }, toast, setIndicator);
+    const request = deploymentAnswers.start(getActiveConnectionIdGlobal());
+    if (!request) return;
+    // Not pinned to `connectionId`: the session can still name a removed connection
+    // here, and the server answers a request for that one by ending the session.
+    const load = async <T,>(url: string): Promise<T> => {
+      const response = await securedFetch(url, { method: "GET" }, toast, (value) => {
+        if (request.accept("indicator")) setIndicator(value);
+      });
+      if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+      return (await response.json()).result;
+    };
 
-        if (!result.ok || stale) return;
-
-        const json = await result.json();
-        if (!stale && json?.result) {
-          setConnectionInfo(json.result);
-        }
-      } catch (err) {
-        console.error("Failed to fetch connection info:", err);
-      }
-    })();
-    return () => { stale = true; };
-  }, [status, toast, activeConnectionId]);
+    load<string>("/api/info").then((info) => {
+      const type = parseConnectionType(info);
+      if (request.accept("type")) setConnectionType(type);
+    }).catch((err) => {
+      if (request.isCurrent()) setConnectionType((previous) => previous === "Detecting" ? "Unknown" : previous);
+      console.error("Failed to fetch connection type:", err);
+    });
+    load<ConnectionInfo>("/api/connection-info").then((info) => {
+      if (!request.accept("info")) return;
+      // The server leaves the nodes out when it could not list them.
+      setConnectionInfo((previous) => ({ ...info, clusterNodes: info.clusterNodes ?? previous.clusterNodes }));
+    }).catch((err) => {
+      console.error("Failed to fetch connection info:", err);
+    });
+  }, [status, sessionData, toast, activeConnectionId, deploymentAnswers]);
 
   // Fetch connections for this session and auto-select the active one
   useEffect(() => {
@@ -2614,15 +2633,10 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         console.error("Failed to parse query history from localStorage", error);
       }
       try {
-        const raw = JSON.parse(localStorage.getItem("captionsKeys") || '[["name", false], ["title", false]]');
-        // Migrate from old string[] format to [string, boolean][] tuple format
-        const normalized: [string, boolean][] = Array.isArray(raw)
-          ? raw.map((item: unknown) => typeof item === 'string' ? [item, false] as [string, boolean] : item as [string, boolean])
-          : [['name', false], ['title', false]];
-        setCaptionsKeys(normalized);
+        setCaptionsKeys(normalizeCaptionKeys(JSON.parse(localStorage.getItem("captionsKeys") || "null")));
       } catch (error) {
         console.error("Failed to parse captions keys from localStorage", error);
-        setCaptionsKeys([['name', false], ['title', false]]);
+        setCaptionsKeys(normalizeCaptionKeys(null));
       }
       const storedTimeout = localStorage.getItem("timeout");
       let timeoutVal: number;
@@ -2676,6 +2690,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       const l = parseInt(localStorage.getItem("limit") || "300", 10);
       setLimit(l);
       setLastLimit(l);
+      const storedExpansionLimit = parseStoredNodeExpansionLimit(localStorage.getItem("expansionLimit"));
+      if (storedExpansionLimit.invalid) {
+        console.warn("Invalid saved node expansion limit; resetting it to the default.");
+        localStorage.setItem("expansionLimit", storedExpansionLimit.expansionLimit.toString());
+      }
+      setExpansionLimit(storedExpansionLimit.expansionLimit);
+      setNewExpansionLimit(storedExpansionLimit.expansionLimit);
       setDefaultQuery(getDefaultQuery(localStorage.getItem("defaultQuery") || undefined));
       setRunDefaultQuery(localStorage.getItem("runDefaultQuery") !== "false");
       setRefreshInterval(Number(localStorage.getItem("refreshInterval") || 30));
@@ -3018,10 +3039,12 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     const cid = getActiveConnectionIdGlobal();
     const epoch = getConnectionEpoch();
     const isSessionOwnerCurrent = captureGraphReadSessionOwner();
+    const tutorialActivation = tutorialActivationRef.current;
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => getConnectionEpoch() === epoch
+    const isCurrent = () => tutorialActivationRef.current === tutorialActivation
+      && getConnectionEpoch() === epoch
       && isSessionOwnerCurrent()
       && graphReadGate.isCurrent(graphRead)
       && getGraphListGeneration() === generation
@@ -3154,8 +3177,7 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // An open tutorial is remounted (keyed by its activation) so it loads its
     // own samples here instead of walking the new server through the old ones.
     // The old server's samples stay recorded there for its next recovery.
-    const tutorialActivation = tutorialActivationRef.current;
-    if (tutorialActivation.open && tutorialClosingActivationRef.current !== tutorialActivation) {
+    if (isTutorialShowing(tutorialActivationRef.current, tutorialClosingActivationRef.current)) {
       tutorialConnectionRef.current = null;
       setUserGraphsBeforeTutorial([]);
       setUserGraphBeforeTutorial("");
@@ -3296,9 +3318,13 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
         if (!isCurrentConnection()) return remaining;
         supersedeGraphRefreshes();
         if (requested.includes(graphNameRef.current) && !refreshed.names.includes(graphNameRef.current)) handleSetGraphName("");
-        setGraphNames(refreshed.opts);
-        graphNamesPublishedRef.current = true;
-        setGraphNamesLoaded(true);
+        // A tutorial still on screen (e.g. retrying a cancelled setup) keeps the
+        // user's list deferred; its close, or the refresh after it, publishes it.
+        if (!isTutorialShowing(tutorialActivationRef.current, tutorialClosingActivationRef.current)) {
+          setGraphNames(refreshed.opts);
+          graphNamesPublishedRef.current = true;
+          setGraphNamesLoaded(true);
+        }
       }
     } catch (error) {
       console.error("Could not publish the refreshed graph list after tutorial cleanup", error);

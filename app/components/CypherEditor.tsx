@@ -7,7 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { withQuery } from "@/lib/editorEchoes";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Monaco } from "@monaco-editor/react";
-import { SetStateAction, Dispatch, useEffect, useLayoutEffect, useRef, useState, useContext, useMemo, useCallback } from "react";
+import { SetStateAction, Dispatch, useEffect, useLayoutEffect, useRef, useState, useContext, useMemo, useCallback, useReducer } from "react";
+import { flushSync } from "react-dom";
 import * as monaco from "monaco-editor";
 import { History, Info, Maximize2, Minimize2, MoreHorizontal, Play, Sparkles, X } from "lucide-react";
 import useRouter from "@/lib/useAppRouter";
@@ -168,12 +169,16 @@ function disableCompactEditorShortcuts(e: monaco.editor.IStandaloneCodeEditor) {
 // Registers Shift+Enter for all CypherEditor instances.
 // Escape is registered separately per editor context (see handleEditorDidMount).
 function registerUniversalEditorBindings(e: monaco.editor.IStandaloneCodeEditor) {
-    /* eslint-disable no-bitwise */
     // Shift+Enter: always insert a raw newline regardless of suggest widget state.
-    e.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
-        e.trigger('keyboard', 'type', { text: '\n' });
+    // An action, not a command: commands apply to every editor on the page and outlive this one.
+    const newlineShortcut = e.addAction({
+        id: 'insert-newline',
+        label: 'Insert newline',
+        // eslint-disable-next-line no-bitwise
+        keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+        run: () => { e.trigger('keyboard', 'type', { text: '\n' }); },
     });
-    /* eslint-enable no-bitwise */
+    e.onDidDispose(() => newlineShortcut.dispose());
 }
 
 export default function CypherEditor({ graph, graphName, historyQuery, maximize, setMaximize, runQuery, setHistoryQuery, editorKey, isQueryLoading, onLanguageConfig }: Props) {
@@ -277,6 +282,8 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
 
     const [lineNumber, setLineNumber] = useState(1);
     const [blur, setBlur] = useState(false);
+    // Any synchronous update also renders the edits still queued behind it.
+    const [, renderPendingEdits] = useReducer((count: number) => count + 1, 0);
     const [editorMountVersion, setEditorMountVersion] = useState(0);
     const [schemaLabelsVersion, setSchemaLabelsVersion] = useState(0);
     // Bumped when the procedure fetch settles: procedures live in a ref, so the
@@ -1387,7 +1394,17 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 placeholderRef.current.style.display = 'none';
             }
 
-            setBlur(false);
+            // Rendered before the next key: the blurred editor shows newlines as spaces and
+            // ignores edits, so typing in that gap would be lost.
+            const blurredText = e.getValue();
+            flushSync(() => setBlur(false));
+            // A click places the caret after this, using its position in the one-line text.
+            if (e.getValue() !== blurredText) {
+                queueMicrotask(() => {
+                    const end = e.getModel()?.getFullModelRange().getEndPosition();
+                    if (end) e.setPosition(end);
+                });
+            }
         });
 
         e.onDidBlurEditorText(() => {
@@ -1436,11 +1453,22 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             },
         });
 
-        // eslint-disable-next-line no-bitwise
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+        const submitFromKeyboard = () => {
+            // The last edit may not have rendered yet, and Run would then send the text before it.
+            flushSync(renderPendingEdits);
             if (indicatorRef.current === "offline" || !queryRef.current || !graphNameRef.current || tutorialOpenRef.current) return;
             submitQuery.current?.click();
+        };
+
+        // An action for the same reason as Shift+Enter above.
+        const runShortcut = e.addAction({
+            id: 'run-shortcut',
+            label: 'Run query',
+            // eslint-disable-next-line no-bitwise
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+            run: submitFromKeyboard,
         });
+        e.onDidDispose(() => runShortcut.dispose());
 
         // The compact bar uses Enter to submit and Up/Down to navigate history.
         // The fullscreen dialog editor (onEscape defined) should have standard
@@ -1452,10 +1480,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 // eslint-disable-next-line no-bitwise
                 keybindings: [monaco.KeyCode.Enter],
                 contextMenuOrder: 1.5,
-                run: async () => {
-                    if (indicatorRef.current === "offline" || !queryRef.current || !graphNameRef.current || tutorialOpenRef.current) return;
-                    submitQuery.current?.click();
-                },
+                run: submitFromKeyboard,
                 precondition: '!suggestWidgetVisible',
             });
 

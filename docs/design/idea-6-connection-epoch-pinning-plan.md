@@ -31,6 +31,10 @@ Overlapping discovery runs that pin the already-active connection preserve the
 bootstrap marker and do not supersede its graph-list requests; session updates
 are still validated. `lib/active-connection.test.ts` covers the pin decisions.
 
+Every discovery pin that changes the id is recorded in `discoveryPinRef` until React commits it. The effects
+of an earlier render can still run in that window; `isPinAwaitingCommit` stops them from writing
+the old id back, which would bump the epoch and make a rejected sync skip its rollback.
+
 `lib/utils.ts`
 - `_activeConnectionId` — injected as `X-Connection-Id` by `securedFetch`, `uploadFileWithProgress`,
   `getSSEGraphResult`, `getMetaStats`, `getMemoryUsage`. A request **snapshots** it **synchronously
@@ -254,6 +258,8 @@ match. It preserves the current bootstrap marker, including its absence after co
 original same-session bootstrap can create one. A new target or invalidated ownership retains the
 original reset and invalidation behavior. A failed current pin is rolled back even if an older attempt
 is pending, so a declined session update cannot leave the UI pinned to a different connection.
+While a discovery pin awaits its React commit, `isPinAwaitingCommit` prevents an older render from
+writing its previous ID over that pin.
 An older attempt can restore the pin only after an unconfirmed newer failure, when its own session
 update explicitly confirms acceptance and returns that ID, and only while its rollback, epoch,
 switch ticket, authentication cycle and lack of a newer owner still match. A newer response carrying
@@ -293,8 +299,7 @@ blocks new reads (including tutorial verification) and late publication until an
 current-owner replacement is confirmed. While blocked it also holds graph tabs and creation
 controls unavailable, including in tutorial mode. A rejected replacement leaves it blocked; an actual
 authentication ownership change resets it. Ordinary failed same-session bootstrap recovery remains unchanged.
-An unsuccessful discovery is not automatically repeated; the Connections menu offers an explicit
-retry after the attempt settles. A connection list is complete only after a successful list response,
+An unsuccessful discovery offers an explicit retry after the attempt settles. A connection list is complete only after a successful list response,
 and completion is reset on authentication ownership change. Adding, selecting and removing menu
 items are disabled while the list is incomplete; the confirmation rechecks the current list's
 removal mode so an incomplete or changed list cannot trigger a full sign-out.

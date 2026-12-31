@@ -408,7 +408,8 @@ export default function PersonalAccessTokens() {
                     <TableHead>Created</TableHead>
                     <TableHead>Last Used</TableHead>
                     <TableHead>Expires</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    {/* Keep actions clear of the support widget at the bottom right. */}
+                    <TableHead className="text-right pr-24">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -426,10 +427,11 @@ export default function PersonalAccessTokens() {
                       <TableCell>
                         {token.expires_at ? formatDate(token.expires_at) : "Never"}
                       </TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="text-right pr-24">
                         <Button
                           size="sm"
                           variant="ghost"
+                          aria-label={`Revoke ${token.name}`}
                           onClick={() => {
                             setSelectedToken(token);
                             setDeleteDialogOpen(true);

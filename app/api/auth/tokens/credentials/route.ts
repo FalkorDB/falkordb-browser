@@ -4,7 +4,8 @@ import { SignJWT } from "jose";
 import crypto from "crypto";
 import { newClient, closeCachedConnection, generateTimeUUID, PAT_BINDING_VERSION } from "../../[...nextauth]/options";
 import { storeEncryptedCredential, getAuthSecret } from "../../tokenUtils";
-import { login, validateBody } from "../../../validate-body";
+import { login, validateBody, MAX_TOKEN_TTL_SECONDS } from "../../../validate-body";
+import { quoteForLog } from "../../../../../lib/logText.ts";
 
 // Typed shape for the validated login request body
 type LoginInput = {
@@ -123,7 +124,7 @@ export async function POST(request: NextRequest) {
       };
     } catch (connectionError) {
       // eslint-disable-next-line no-console
-      console.error("FalkorDB connection error for user:", username, "at", host, port, connectionError);
+      console.error("FalkorDB connection error for user:", quoteForLog(username), "at", quoteForLog(host), quoteForLog(port), quoteForLog(connectionError));
       return NextResponse.json(
         { message: "Invalid credentials or connection failed" },
         { status: 401 }
@@ -143,9 +144,9 @@ export async function POST(request: NextRequest) {
         );
       }
     }
-    if (ttlSeconds !== undefined && (ttlSeconds > 31622400 || ttlSeconds < 1)) {
+    if (ttlSeconds !== undefined && (ttlSeconds > MAX_TOKEN_TTL_SECONDS || ttlSeconds < 1)) {
       return NextResponse.json(
-        { message: "Invalid TTL value (must be between 1 and 31622400 seconds)" },
+        { message: `Invalid TTL value (must be between 1 and ${MAX_TOKEN_TTL_SECONDS} seconds)` },
         { status: 400 }
       );
     }
@@ -204,10 +205,10 @@ export async function POST(request: NextRequest) {
       });
 
       // eslint-disable-next-line no-console
-      console.log('Token stored successfully for user:', authenticatedUser.username, 'tokenId:', tokenId);
+      console.log('Token stored successfully for user:', quoteForLog(authenticatedUser.username), 'tokenId:', tokenId);
     } catch (storageError) {
       // eslint-disable-next-line no-console
-      console.error('Failed to store token for user:', authenticatedUser.username, storageError);
+      console.error('Failed to store token for user:', quoteForLog(authenticatedUser.username), quoteForLog(storageError));
       return NextResponse.json(
         { message: "Failed to store token" },
         { status: 500 }

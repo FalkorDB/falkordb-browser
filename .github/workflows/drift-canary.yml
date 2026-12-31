@@ -21,10 +21,27 @@ concurrency:
 
 jobs:
   drift-canary:
+    name: Drift canary (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 4.x pinned
+            image: falkordb/falkordb:v4.22.5
+            line: "4"
+          - name: 6.x latest
+            image: falkordb/falkordb:latest
+            line: "6"
+          - name: 6.x latest Redis
+            image: falkordb/falkordb:latest-redis
+            line: "6"
+          - name: 6.x edge
+            image: falkordb/falkordb:edge
+            line: "6"
     services:
       falkordb:
-        image: falkordb/falkordb:latest
+        image: ${{ matrix.image }}
         ports:
           - 6379:6379
         options: >-
@@ -44,8 +61,11 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --no-audit --progress=false
+      - name: Verify FalkorDB server line
+        run: node .github/scripts/falkordb-line-check.mjs ${{ matrix.line }} redis://localhost:6379
       - name: Run smoke tests against FalkorDB :latest
         run: npm run test:smoke
         env:
           FALKORDB_SMOKE: "1"
           FALKORDB_URL: redis://localhost:6379
+          FALKORDB_LINE: ${{ matrix.line }}

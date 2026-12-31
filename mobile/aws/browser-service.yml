@@ -38,6 +38,16 @@ Parameters:
       Optional falkor[s]://user:password@host:port of a FalkorDB that stores the
       browser's API tokens (API_TOKEN_FALKORDB_URL). Blank keeps them on the task's
       own disk, which is lost whenever the task is replaced.
+  AllowedDatabaseHosts:
+    Type: String
+    Default: ""
+    Description: >-
+      Recommended for this internet-facing deployment: a comma-separated
+      allowlist of database destinations (host or host:port) the browser may
+      connect to (FALKORDB_ALLOWED_HOSTS). The unauthenticated credentials/token
+      route takes the host from the request, so leaving this blank lets a caller
+      reach any database the task's security group can. Blank keeps the
+      unrestricted default.
   DesiredCount:
     Type: Number
     Default: 1
@@ -187,6 +197,7 @@ Resources:
             - { Name: ALLOWED_ORIGINS, Value: !Ref BrowserUrl }
             # The ALB appends exactly one X-Forwarded-For entry.
             - { Name: TRUSTED_PROXY_HOPS, Value: "1" }
+            - { Name: FALKORDB_ALLOWED_HOSTS, Value: !Ref AllowedDatabaseHosts }
           Secrets:
             - { Name: AUTH_SECRET, ValueFrom: !Sub "${BrowserSecrets}:AUTH_SECRET::" }
             - { Name: ENCRYPTION_KEY, ValueFrom: !Sub "${BrowserSecrets}:ENCRYPTION_KEY::" }

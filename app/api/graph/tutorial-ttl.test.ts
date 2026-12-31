@@ -60,8 +60,23 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
   });
 
   it("leaves a key that is not a graph alone, even when it has an expiry", async () => {
-    const wrongType = () => { throw new ErrorReply("WRONGTYPE Operation against a key holding the wrong kind of value"); };
-    assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "persistent");
+    for (const message of [
+      "WRONGTYPE Operation against a key holding the wrong kind of value",
+      "Existing key has wrong Redis type",
+    ]) {
+      const wrongType = () => { throw new ErrorReply(message); };
+      assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: wrongType }), "tutorial-social-demo-a1"), "not-graph");
+    }
+  });
+
+  it("detects a persistent key that is not a graph even when PTTL is -1", async () => {
+    for (const message of [
+      "WRONGTYPE Operation against a key holding the wrong kind of value",
+      "Existing key has wrong Redis type",
+    ]) {
+      const wrongType = () => { throw new ErrorReply(message); };
+      assert.equal(await tutorialDemoGraphExpiry(fakeClient({ pttl: -1, roQuery: wrongType }), "tutorial-social-demo-a1"), "not-graph");
+    }
   });
 
   it("reports a graph that expired between the two reads as missing", async () => {
@@ -74,6 +89,8 @@ describe("tutorialDemoGraphExpiry (#2387)", () => {
     const down = () => { throw new Error("connect ECONNREFUSED"); };
     await assert.rejects(tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: busy }), "tutorial-social-demo-a1"), /Max pending/);
     await assert.rejects(tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: down }), "tutorial-social-demo-a1"), /ECONNREFUSED/);
+    const similar = () => { throw new ErrorReply("Existing key has wrong Redis type: unexpected detail"); };
+    await assert.rejects(tutorialDemoGraphExpiry(fakeClient({ pttl: 1_500_000, roQuery: similar }), "tutorial-social-demo-a1"), /unexpected detail/);
   });
 
   it("treats every other graph name as persistent without asking the server", async () => {
@@ -92,17 +109,14 @@ describe("renewTutorialDemoGraph (#2387)", () => {
     assert.equal(await renewTutorialDemoGraph(fakeClient({ expire: () => 0 }), "tutorial-social-demo-a1", 600), false);
   });
 
-  it("falls back to a plain renewal on a server older than Redis 7.0, which has no XX", async () => {
+  it("does not fall back to an unconditional renewal when XX is unsupported", async () => {
     const calls: Call[] = [];
-    const old = (_key: unknown, _ms: unknown, mode: unknown) => {
-      if (mode) throw new ErrorReply("ERR syntax error");
-      return 1;
-    };
-    assert.equal(await renewTutorialDemoGraph(fakeClient({ expire: old }, calls), "tutorial-social-demo-a1", 600), true);
-    assert.deepEqual(calls, [
-      ["pexpire", "tutorial-social-demo-a1", 600_000, "XX"],
-      ["pexpire", "tutorial-social-demo-a1", 600_000, undefined],
-    ]);
+    const unsupported = () => { throw new ErrorReply("ERR syntax error"); };
+    await assert.rejects(
+      renewTutorialDemoGraph(fakeClient({ expire: unsupported }, calls), "tutorial-social-demo-a1", 600),
+      /syntax error/,
+    );
+    assert.deepEqual(calls, [["pexpire", "tutorial-social-demo-a1", 600_000, "XX"]]);
   });
 
   it("does not hide a refused command or a lost connection behind the fallback", async () => {

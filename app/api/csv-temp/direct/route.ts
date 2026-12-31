@@ -10,6 +10,7 @@ import {
 import { generateCsvKey, hashOwner } from "@/app/lib/csv-key";
 import { CSV_UPLOAD_ENABLED } from "@/lib/graphUpload";
 import { getCsvMaxUploadBytes } from "@/app/lib/csv-temp-config";
+import { uploadUserId } from "@/app/lib/storageQuota";
 
 function sanitizeDirectUploadRequest(body: unknown): CsvDirectUploadRequest | null {
     if (!body || typeof body !== "object" || Array.isArray(body)) return null;
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
         );
     }
 
-    const owner = hashOwner(session.user.id);
+    const owner = hashOwner(uploadUserId(session.user));
     const key = generateCsvKey();
     const provider = getCsvStorageProvider();
 

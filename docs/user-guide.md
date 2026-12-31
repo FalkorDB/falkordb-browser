@@ -2,12 +2,40 @@
 
 Behavior details for everyday work in FalkorDB Browser. For a tour of every page and panel, see the [feature overview](../readme-browser.md).
 
+## Connection details
+
+Long deployment addresses in the header or mobile connection details are
+truncated to fit. The copy button still copies the full address and, for
+cluster or Sentinel deployments, the topology details.
+
+## Graph information and completion
+
+The Graph Info panel lists the selected graph's property keys. The main and
+query-history editors use those keys for property completion and retrieve
+available procedures from the connected server.
+
 ## Automatic query limiting
 
-When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a query
+When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a normal query
 whose final `RETURN` has none. A limit of 0 (shown as ∞) adds no `LIMIT`; trailing semicolons are still removed.
 
-- Trailing semicolons are removed before the limit is added.
+- The separate **Node Expansion Limit** in Settings controls how many rows a node's double-click
+  expansion can add; multiple relationships to the same neighbor may use multiple rows. It
+  defaults to 300 and does not change the ordinary query limit. A value
+  of 0 (shown as ∞) removes only the browser-added expansion limit. For a finite limit, the
+  browser requests one extra row to detect truncation and adds at most the configured number
+  of results to the canvas. The database's `RESULTSET_SIZE` cap remains independent and can
+  still limit an unlimited expansion. The browser warns when the extra row proves truncation
+  or when the response reaches a known positive server cap (more results may be hidden).
+  A `RESULTSET_SIZE` of -1 is unlimited. When the cap is zero, unavailable, changes across the
+  query, or cannot be tied to the query node in a cluster, completeness is unknown and the
+  browser does not warn solely for that uncertainty; actual truncation can go unnoticed. An
+  empty response still shows "No neighbors found". Matching cap readings before and after the
+  query reduce the chance of a concurrent configuration change causing a false completeness
+  status, but cannot detect a change that is reverted between those reads. Checking the server
+  cap avoids a full-neighbor count query, which would traverse every relationship and undermine
+  the expansion limit's performance benefit.
+- Trailing semicolons are removed before the query-result limit is added.
 - A non-`UNION` query whose final `RETURN` already has a `LIMIT` keeps it.
 - `UNION` queries are wrapped as `CALL { … } RETURN * LIMIT <n>`, even when a branch has its
   own `LIMIT`, so the limit applies to the combined result. A leading `CYPHER` parameter
@@ -35,7 +63,8 @@ The full server message is always shown — recognized errors display it directl
 toast shows a friendlier summary instead, you can expand **"See more"** to read the raw text and
 use **"Copy"** for one-click copy into a bug report. Where helpful, a hint includes a
 **"Learn more →"** link to the matching FalkorDB docs page, and the query-timeout hint deep-links
-straight to the **timeout field in Settings**. Hints are currently English-only; localization is a
+straight to the **timeout field in Settings**. Recognized syntax errors show their specific hint
+and link alongside the highlighted error position. Hints are currently English-only; localization is a
 deliberate follow-up (it pairs with introducing stable structured error codes).
 The logic lives in `lib/cypherSuggestions.ts`, `lib/cypherDiagnostics.ts`, and `lib/aiFix.ts`,
 with the static hint catalog (and its optional docs/deep-links) in `lib/cypherErrors.ts` and the
@@ -50,10 +79,20 @@ with the storage and URI handled for you. Whether `file://` can resolve depends 
 deployment and nothing the browser can see settles it, so it is assumed to work unless you
 set `LOAD_CSV_FILE_URI=false`.
 
+A **read-only session** cannot run `LOAD CSV` at all: that is a Read-Only user, or a Read-Write or
+Admin user who asks for read-only mode (`readOnly=true`). The server refuses the query before it runs
+(403, "Read-only users cannot run LOAD CSV"), since FalkorDB would otherwise let a read-only
+query read files in the database's import folder or fetch URLs. The check is deliberately
+strict: a read-only query that mentions "LOAD CSV" anywhere, even in a string or a comment, is
+refused too. Read-Write and Admin users running ordinary queries are unaffected.
+
 ## Cypher file uploads
 
 Cypher batch files can be up to 5 MiB. Larger files are rejected instead of being
 silently truncated; split an oversized batch into smaller files before uploading.
+If a processing response is lost, check the graph before retrying. When the staged
+file has already been processed or expired, the Browser warns you and clears the
+selection so you must deliberately select a file again.
 
 ## AI query optimization and drafts
 
@@ -149,6 +188,8 @@ empty until you explicitly select a connection that is confirmed successfully.
 The menu does not mark a replacement active while that selection is unconfirmed.
 If timeout configuration does not respond within five seconds, restoration uses
 the 60-second fallback.
+A restored tab opens on its saved view while its query runs again. If you pick
+another view in the meantime, it stays when the results arrive.
 
 ## Tutorial samples
 
@@ -172,7 +213,8 @@ the 60-second fallback.
 - If the connected user's ACL lacks `PEXPIRE`, the tutorial still runs and
   cleanup falls back to the ownership records above. A sample that still has its
   expiry cannot be renamed to a normal graph name (the rename would keep the
-  expiry); duplicate it to keep a copy.
+  expiry); duplicate it to keep a copy. An expiring non-graph key with a tutorial
+  name is rejected by graph rename and expiry renewal.
 - Unconfirmed creations are retained for manual verification, with a notice at
   most once per connection per browser session. The app never deletes them
   automatically, even after a timeout or reload; only their server-side expiry
@@ -201,6 +243,13 @@ unsaved changes intact.
 ## Personal access tokens
 
 Custom expiration dates use the selected local calendar day, ending at
-23:59:59.999 in the browser's timezone, including daylight-saving transitions.
+23:59:59.999 in the browser's timezone, including daylight-saving transitions,
+and must be within 366 days. Tokens can also be created without an expiration.
 If copying a newly generated token fails, the token remains visible so you can
 select and copy it manually.
+
+## Support widget
+
+On desktop, the floating support widget does not cover controls: token revocation
+controls leave room for it, and the chat panel sits above it so its send button stays
+reachable.

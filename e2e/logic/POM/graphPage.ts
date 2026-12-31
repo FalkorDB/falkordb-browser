@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
 import { Download, Locator, expect } from "@playwright/test";
+import type { FalkorDBCanvas, ViewportState } from "@falkordb/canvas";
 import {
   pollForElementContent,
   waitForElementToBeVisible,
@@ -457,14 +458,13 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("toast").getByRole("button", { name: "Undo" });
   }
 
-  private get skeleton(): Locator {
-    return this.page.locator("#skeleton").first();
-  }
-
-  // Wait for the canvas engine to report "stopped" status.
+  /**
+   * Wait for the canvas engine to report "stopped" and for the fit that follows it.
+   * The canvas schedules that fit (its `zoomToFitDelay`, 50 ms) no later than it
+   * reports "stopped", and it would undo a zoom or move a node about to be clicked.
+   * A page timer of the same length started afterwards fires after it.
+   */
   async waitForCanvasAnimationToEnd(timeout = 4500): Promise<void> {
-    await waitForElementToBeVisible(this.skeleton);
-
     const canvasContainer = this.page.locator("falkordb-canvas");
     const canvasCount = await canvasContainer.count();
 
@@ -476,6 +476,9 @@ export default class GraphPage extends BasePage {
 
     await expect(this.canvasElement, `Canvas animation did not stop within ${timeout}ms`)
       .toHaveAttribute("data-engine-status", "stopped", { timeout });
+    await this.page.evaluate(() => new Promise<void>((resolve) => {
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())), 50);
+    }));
   }
 
   async getCanvasScaling(): Promise<{ scaleX: number; scaleY: number }> {
@@ -548,9 +551,7 @@ export default class GraphPage extends BasePage {
     return this.readNodesScreenPositions();
   }
 
-  /** Positions without waiting out the force simulation. `waitForCanvasAnimationToEnd`
-   *  costs a flat five seconds once the graph has loaded — too much to spend again on a
-   *  re-read that only has a camera move to wait for. */
+  /** Positions without waiting out the force simulation. */
   async readNodesScreenPositions(): Promise<any[]> {
     await this.page.waitForTimeout(500);
 
@@ -622,14 +623,70 @@ export default class GraphPage extends BasePage {
     });
   }
 
+  /** Where node `id` is once the pointer hits the renderer's inner canvas there and resolves to that node's
+   *  tooltip. The projected position can settle before the hit-test canvas catches up, so a click made from a
+   *  position snapshot alone can miss the node. */
+  protected async hittableNodePosition(id: number, action: string): Promise<{ screenX: number; screenY: number }> {
+    const caption = await this.page.evaluate((nodeId) => {
+      const canvas = document.querySelector("falkordb-canvas");
+      const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
+      const label = canvas?.getGraph()?.nodeLabel();
+      if (!node || typeof label !== "function") {
+        throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
+      }
+      return String(label(node));
+    }, id);
+
+    const seen: { position?: { screenX: number; screenY: number } } = {};
+    await expect.poll(async () => {
+      const current = (await this.snapshotNodesScreenPositions())
+        .find((node) => node.id === id && node.isVisible);
+      seen.position = current;
+      if (!current) return null;
+      const receivesPointer = await this.canvasElement.evaluate((canvas, { screenX, screenY }) => {
+        const root = canvas.getRootNode();
+        if (!(root instanceof ShadowRoot)) {
+          throw new Error("Expected the 2D graph canvas to be inside a shadow root");
+        }
+        return document.elementFromPoint(screenX, screenY) === root.host
+          && root.elementFromPoint(screenX, screenY) === canvas;
+      }, current);
+      if (!receivesPointer) return null;
+
+      await this.page.mouse.move(current.screenX, current.screenY);
+      return (await this.nodeCanvasToolTip.filter({ visible: true }).allTextContents())[0] ?? "";
+    }, { message: `the pointer must hit the inner canvas and resolve to node ${id} before ${action}` }).toBe(caption);
+
+    if (!seen.position) throw new Error(`Node ${id} is no longer visible`);
+    return seen.position;
+  }
+
+  /**
+   * Moves the pointer to a canvas position. For a position on a node, waits until the canvas finds
+   * the closest one there, and returns where that node is now.
+   */
+  protected async pointAt(x: number, y: number): Promise<{ x: number; y: number }> {
+    const [closest] = (await this.snapshotNodesScreenPositions())
+      .map(({ id, screenX, screenY }) => ({ id, distance: Math.hypot(screenX - x, screenY - y) }))
+      .filter(({ distance }) => distance < 10)
+      .sort((first, second) => first.distance - second.distance);
+    if (!closest) {
+      await this.page.mouse.move(x, y);
+      return { x, y };
+    }
+    const { screenX, screenY } = await this.hittableNodePosition(closest.id, "the pointer acts on it");
+    return { x: screenX, y: screenY };
+  }
+
   /** Selects a canvas element. The app defers selection until the
    *  double-click window has passed, so this waits it out. `additive` holds
    *  Shift, which is what ForceGraph reads to extend a selection instead of
    *  replacing it; `mouse.click` takes no modifiers, so the key is held. */
   async elementClick(x: number, y: number, additive = false): Promise<void> {
+    const point = await this.pointAt(x, y);
     if (additive) await this.page.keyboard.down("Shift");
     try {
-      await this.page.mouse.click(x, y);
+      await this.page.mouse.click(point.x, point.y);
     } finally {
       if (additive) await this.page.keyboard.up("Shift");
     }
@@ -639,7 +696,8 @@ export default class GraphPage extends BasePage {
   /** Expands/collapses a node. The second click lands inside the double-click
    *  window, so the pending selection is cancelled and only the expand runs. */
   async elementDoubleClick(x: number, y: number): Promise<void> {
-    await this.page.mouse.dblclick(x, y);
+    const point = await this.pointAt(x, y);
+    await this.page.mouse.dblclick(point.x, point.y);
     await this.page.waitForTimeout(400);
   }
 
@@ -840,11 +898,11 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("graphTab");
   }
 
-  private get tableTab(): Locator {
+  public get tableTab(): Locator {
     return this.page.getByTestId("tableTab");
   }
 
-  protected get schemaTab(): Locator {
+  public get schemaTab(): Locator {
     return this.page.getByTestId("schemaTab");
   }
 
@@ -871,6 +929,10 @@ export default class GraphPage extends BasePage {
 
   public get editorMaximize(): Locator {
     return this.page.getByTestId(`editorMaximize`);
+  }
+
+  public get editorMinimize(): Locator {
+    return this.page.getByTestId("editorMinimize");
   }
 
   // QUERY HISTORY
@@ -1334,6 +1396,37 @@ export default class GraphPage extends BasePage {
       const drawn = canvas.getGraph() === undefined ? "3d" : "2d";
       return canvas.getDimension() === drawn ? drawn : null;
     });
+  }
+
+  private get graphCanvas(): Locator {
+    return this.graphCanvasWrapper.locator("falkordb-canvas");
+  }
+
+  async getCanvasNodesCount(): Promise<number> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getGraphData().nodes.length);
+  }
+
+  async getCanvasViewport(): Promise<ViewportState> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getViewport());
+  }
+
+  async setCanvasViewport(viewport: ViewportState): Promise<void> {
+    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).setViewport(target), viewport);
+  }
+
+  /** Records the rounded `centerX` of every viewport the app applies from now on; returns a reader for them. */
+  async recordCanvasViewports(): Promise<() => Promise<number[]>> {
+    const applied = await this.graphCanvas.evaluateHandle((element) => {
+      const canvas = element as FalkorDBCanvas;
+      const setViewport = canvas.setViewport.bind(canvas);
+      const centers: number[] = [];
+      canvas.setViewport = (viewport) => {
+        if (viewport) centers.push(Math.round(viewport.centerX));
+        setViewport(viewport);
+      };
+      return centers;
+    });
+    return () => applied.jsonValue();
   }
 
   /**
@@ -2209,7 +2302,7 @@ export default class GraphPage extends BasePage {
     toX: number,
     toY: number
   ): Promise<void> {
-    await this.page.mouse.move(fromX, fromY);
+    await this.pointAt(fromX, fromY);
     await this.page.mouse.down();
     await this.page.mouse.move(toX, toY);
     await this.page.mouse.up();

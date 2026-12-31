@@ -293,6 +293,48 @@ test("a failed selection rolls back without remembering the rejected target", as
     assert.equal(gate.pending, 0);
 });
 
+for (const retryId of ["a", "b"]) {
+    test(`an unconfirmed switch blocks graph reads until a confirmed retry to ${retryId}`, async () => {
+        const switchGate = connectionSwitch.createConnectionSwitchGate();
+        const graphReads = createConnectionGraphReadGate();
+        let active: string | null = "a";
+        let pinned: string | null = "a";
+        let updates = 0;
+        const environment = {
+            getActive: () => active,
+            begin: () => switchGate.begin(),
+            finish: (ticket: number) => switchGate.finish(ticket),
+            isLatest: (ticket: number) => switchGate.isLatest(ticket),
+            pin: (id: string | null) => { pinned = id; },
+            remember: () => {},
+            publish: (id: string | null) => {
+                active = id;
+                if (id !== null) graphReads.release();
+            },
+            isUnconfirmed: () => graphReads.capture() === null,
+            holdUnconfirmed: () => { graphReads.block(); },
+            update: (id: string) => switchSessionConnection(async () => {
+                updates += 1;
+                return updates === 1
+                    ? { activeConnectionId: id }
+                    : { activeConnectionId: id, connectionUpdateAccepted: true };
+            }, id),
+        };
+        const selector = connectionSwitch.createConnectionSelector(environment);
+
+        await assert.rejects(selector.select("b"), ConnectionSwitchRejectedError);
+        assert.equal(pinned, null);
+        assert.equal(graphReads.capture(), null);
+        assert.equal(active, "a");
+
+        assert.equal(await selector.select(retryId), true);
+        assert.equal(pinned, retryId);
+        assert.equal(active, retryId);
+        assert.notEqual(graphReads.capture(), null);
+        assert.equal(updates, 2);
+    });
+}
+
 test("a different selection is rejected while a switch is in progress", async () => {
     const gate = connectionSwitch.createConnectionSwitchGate();
     const firstUpdate = Promise.withResolvers<void>();
