@@ -28,7 +28,7 @@ export async function POST(
     const { graph: graphId, element, key: routeKey } = await params;
     const key = request.nextUrl.searchParams.get("propertyKey") ?? routeKey;
 
-    if (!key) {
+    if (!key.trim()) {
       return NextResponse.json(
         { message: "Property key must not be empty" },
         { status: 400, headers: getCorsHeaders(request) }

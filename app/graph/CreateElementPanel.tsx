@@ -7,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useToast } from "@/components/ui/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { cn, Node, Value } from "@/lib/utils";
+import { hasAttributeKey, normalizeAttributeKey } from "@/lib/attributeKey";
 import { getNodeDisplayText } from "@falkordb/canvas";
 import useIsMobile from "@/lib/useIsMobile";
 import Button from "../components/ui/Button";
@@ -231,7 +232,8 @@ export default function CreateElementPanel(props: Props) {
     };
 
     const handleAddAttribute = () => {
-        if (!newKey || newVal === "") {
+        const normalizedKey = normalizeAttributeKey(newKey);
+        if (!normalizedKey || newVal === "") {
             toast({
                 title: "Error",
                 description: "Key or value cannot be empty",
@@ -241,7 +243,7 @@ export default function CreateElementPanel(props: Props) {
             return;
         }
 
-        if (attributes.some(([key]) => key === newKey)) {
+        if (hasAttributeKey(attributes.map(([key]) => key), normalizedKey)) {
             toast({
                 title: "Error",
                 description: "An attribute with this key already exists",
@@ -251,7 +253,7 @@ export default function CreateElementPanel(props: Props) {
             return;
         }
 
-        setAttributes(prev => [...prev, [newKey, newVal]]);
+        setAttributes(prev => [...prev, [normalizedKey, newVal]]);
         setNewKey("");
         setNewVal("");
         setNewType("string");

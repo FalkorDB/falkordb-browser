@@ -1923,14 +1923,14 @@ const swaggerSpec = {
             schema: {
               type: "string"
             },
-            description: "Property key name, or property when propertyKey is supplied"
+            description: "Property key name, or property when propertyKey is supplied. Must contain a non-whitespace character"
           },
           {
             in: "query",
             name: "propertyKey",
             required: false,
             schema: { type: "string", minLength: 1 },
-            description: "Exact property name to set; overrides the key in the path. An empty value is rejected with 400"
+            description: "Exact property name to set; overrides the key in the path. Empty or whitespace-only values are rejected with 400"
           }
         ],
         requestBody: {

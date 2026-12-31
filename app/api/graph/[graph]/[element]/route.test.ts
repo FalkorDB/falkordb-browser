@@ -22,6 +22,7 @@ registerHooks({
             if (specifier === "@/app/api/auth/[...nextauth]/options") return { url: authModule, shortCircuit: true };
             if (specifier === "next/server") return nextResolve("next/server.js", context);
             if (specifier === "@/lib/cypher") return nextResolve(new URL("../../../../../lib/cypher.ts", import.meta.url).href, context);
+            if (specifier === "@/lib/attributeKey") return nextResolve(new URL("../../../../../lib/attributeKey.ts", import.meta.url).href, context);
             if (specifier === "@/lib/graphValues") return nextResolve(new URL("../../../../../lib/graphValues.ts", import.meta.url).href, context);
             if (specifier === "@/lib/graphExpansion") return nextResolve(new URL("../../../../../lib/graphExpansion.ts", import.meta.url).href, context);
             if (["../../../validate-body", "../../../utils", "../../../../validate-body", "../../../../utils"].includes(specifier)) return nextResolve(`${specifier}.ts`, context);
@@ -328,6 +329,19 @@ test("updates and deletes properties for nodes and relationships", async () => {
         { query: "MATCH ()-[e]->() WHERE ID(e) = $id SET e.`original` = $value", params: { id: 42, value: "hello" } },
         { query: "MATCH (n) WHERE ID(n) = $id SET n.`original` = NULL", params: { id: 42 } },
         { query: "MATCH ()-[e]->() WHERE ID(e) = $id SET e.`original` = NULL", params: { id: 42 } },
+    ]);
+});
+
+test("rejects whitespace-only property keys and preserves exact existing keys", async () => {
+    const calls = session();
+    const updated = await attribute.POST(request("POST", { type: true, value: "Bob" }, "?propertyKey=%20name%20"), attributeParams);
+    const blank = await attribute.POST(request("POST", { type: true, value: "Bob" }, "?propertyKey=%20%20"), attributeParams);
+    assert.equal(updated.status, 200);
+    assert.deepEqual(await updated.json(), { message: "Attribute updated successfully" });
+    assert.equal(blank.status, 400);
+    assert.deepEqual(await blank.json(), { message: "Property key must not be empty" });
+    assert.deepEqual(calls.map(({ query, params: queryParams }) => ({ query, params: queryParams })), [
+        { query: "MATCH (n) WHERE ID(n) = $id SET n.` name ` = $value", params: { id: 42, value: "Bob" } },
     ]);
 });
 

@@ -117,7 +117,7 @@ test.describe("Data panel Tests", () => {
     await apicalls.removeGraph(graphName);
   });
 
-  test(`@readwrite Rejects duplicate attribute without overwriting existing value`, async () => {
+  test(`@readwrite Rejects duplicate attribute after trimming the key without overwriting existing value`, async () => {
     const graphName = getRandomString("duplicateattribute");
     await apicalls.addGraph(graphName);
     graphToRemove = graphName;
@@ -133,11 +133,12 @@ test.describe("Data panel Tests", () => {
     await graph.searchElementInCanvas("Alice");
 
     await graph.clickDataPanelAddAttribute();
-    await graph.fillDataPanelAddAttributeKey("name");
+    await graph.fillDataPanelAddAttributeKey(" name ");
     await graph.fillDataPanelAddAttributeValue("Bob");
     const page = await browser.getPage();
     const propertyWrites: string[] = [];
-    const matchesProperty = isPropertyWrite(graphName, "name");
+    const matchesProperty = (url: URL) =>
+      isPropertyWrite(graphName, "name")(url) || isPropertyWrite(graphName, " name ")(url);
     page.on("request", (request) => {
       if (request.method() === "POST" && matchesProperty(new URL(request.url()))) {
         propertyWrites.push(request.url());
