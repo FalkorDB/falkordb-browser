@@ -11,6 +11,11 @@ It allows a developer to interact with graphs loaded to FaklorDB, explore how sp
   - Visualize query results containing nodes/edges as an interactive graph.
   - Pan/zoom and interact with nodes and relationships.
   - Toggle visibility by **labels** and **relationship types**.
+- **Node expansion**
+  - Double-click a node to add its neighbors to the canvas.
+  - Configure expansion row limits independently from ordinary query limits; the canvas
+    warns when truncation is detected or a known database result cap is reached. If the
+    database cap cannot be verified, truncation can go unnoticed.
 - **Element search (in-canvas search)**
   - Search nodes/edges by:
     - node properties (string prefix match),
@@ -116,7 +121,7 @@ The `/settings` area includes multiple sections:
 - **Users** (Admin)
   - List users and adjust roles.
   - Add and delete users.
-  - Changing your own password signs you out and prefills the database connection. Existing TLS material is retained server-side in a five-minute, HttpOnly handoff, so enter only the new password; TLS secrets and the handoff reference are not placed in the URL or browser-readable page state. If automatic sign-out fails, sign out manually to continue with the same connection details. If you switch to another connection before the change completes, you stay signed in to it and a warning names the closed connection to add again with the new password. If FalkorDB rejects the ACL save, a warning says it failed; if the save cannot be confirmed (for example, the connection drops), the warning says it may already be saved.
+  - Changing your own password signs you out and prefills the database connection. A password already accepted for your user is rejected without changing the user or signing you out. If a shared session ends while the change completes, the initiating tab reports the result without overwriting an edited form or explicit connection target. Existing TLS material is retained server-side in a five-minute, HttpOnly handoff, so enter only the new password; TLS secrets and the handoff reference are not placed in the URL or browser-readable page state. If automatic sign-out fails, sign out manually to continue with the same connection details. If you switch to another connection before the change completes, you stay signed in to it and a warning names the closed connection to add again with the new password. If FalkorDB rejects the ACL save, a warning says it failed; if the save cannot be confirmed (for example, the connection drops), the warning says it may already be saved.
 - **Personal Access Tokens**
   - Generate tokens (with optional expiration).
   - Tokens are shown once at creation (copy-to-clipboard UX).

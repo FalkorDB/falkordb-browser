@@ -1,7 +1,35 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { updateGraphElementAttribute, login, addConnection, authCredentials, optimizeRequest, updateUser, expireTutorialGraph } from "./validate-body.ts";
+import { z } from "zod";
+import {
+  addConnection,
+  addGraphElementLabel,
+  authCredentials,
+  chatRequest,
+  createToken,
+  createUser,
+  deleteGraphElementAttribute,
+  deleteUdf,
+  expireTutorialGraph,
+  fixRequest,
+  loadUdf,
+  login,
+  MAX_TOKEN_TTL_SECONDS,
+  optimizeRequest,
+  removeGraphElementLabel,
+  renameGraph,
+  revokeToken,
+  updateGraphConfig,
+  updateGraphElementAttribute,
+  updateUser,
+  validateBody,
+} from "./validate-body.ts";
 import { CALENDAR_DATE_ERROR } from "../../lib/graphValues.ts";
+import {
+  UDF_CHAT_MAX_FUNCTIONS_PER_LIBRARY,
+  UDF_CHAT_MAX_LIBRARIES,
+  UDF_CHAT_MAX_NAME_LENGTH,
+} from "../../app/utils.ts";
 
 const parse = (body: unknown) => updateGraphElementAttribute.safeParse(body);
 
@@ -134,9 +162,113 @@ const KEY = Buffer.from("-----BEGIN PRIVATE KEY-----").toString("base64");
 const messages = (result: { success: boolean; error?: { issues: { message: string }[] } }) =>
   result.success ? [] : result.error!.issues.map((i) => i.message);
 
+function validationError(schema: z.ZodTypeAny, data: unknown): string {
+  const result = validateBody(schema, data);
+  if (result.success) {
+    assert.fail("Expected the request body to be rejected");
+  }
+  return result.error;
+}
+
 describe("updateUser", () => {
   it("rejects the literal undefined password that credentials sign-in treats as absent", () => {
     assert.equal(updateUser.safeParse({ role: "Admin", password: "undefined" }).success, false);
+  });
+});
+
+describe("required-field validation messages", () => {
+  const cases: {
+    name: string;
+    schema: z.ZodTypeAny;
+    field: string;
+    validData: Record<string, unknown>;
+    requiredMessage: string;
+    invalidTypeMessage: string;
+  }[] = [
+    { name: "createUser username", schema: createUser, field: "username", validData: { username: "alice", password: "secret", role: "Admin" }, requiredMessage: "Username is required", invalidTypeMessage: "Invalid Username" },
+    { name: "createUser password", schema: createUser, field: "password", validData: { username: "alice", password: "secret", role: "Admin" }, requiredMessage: "Password is required", invalidTypeMessage: "Invalid Password" },
+    { name: "createUser role", schema: createUser, field: "role", validData: { username: "alice", password: "secret", role: "Admin" }, requiredMessage: "Role is required", invalidTypeMessage: "Invalid Role" },
+    { name: "updateUser role", schema: updateUser, field: "role", validData: { role: "Admin" }, requiredMessage: "Role is required", invalidTypeMessage: "Invalid Role" },
+    { name: "renameGraph sourceName", schema: renameGraph, field: "sourceName", validData: { sourceName: "people" }, requiredMessage: "Source name is required", invalidTypeMessage: "Invalid Source name" },
+    { name: "addGraphElementLabel label", schema: addGraphElementLabel, field: "label", validData: { label: "Person" }, requiredMessage: "Label is required", invalidTypeMessage: "Invalid Label" },
+    { name: "removeGraphElementLabel label", schema: removeGraphElementLabel, field: "label", validData: { label: "Person" }, requiredMessage: "Label is required", invalidTypeMessage: "Invalid Label" },
+    { name: "deleteGraphElementAttribute type", schema: deleteGraphElementAttribute, field: "type", validData: { type: true }, requiredMessage: "Type is required", invalidTypeMessage: "Invalid Type" },
+    { name: "loadUdf code", schema: loadUdf, field: "code", validData: { code: "RETURN 1" }, requiredMessage: "Code is required", invalidTypeMessage: "Invalid Code" },
+    { name: "deleteUdf name", schema: deleteUdf, field: "name", validData: { name: "myFunction" }, requiredMessage: "Name is required", invalidTypeMessage: "Invalid Name" },
+    { name: "updateGraphConfig value", schema: updateGraphConfig, field: "value", validData: { value: "100" }, requiredMessage: "Value is required", invalidTypeMessage: "Invalid Value" },
+    { name: "chatRequest messages", schema: chatRequest, field: "messages", validData: { messages: [{ role: "user", content: "hello" }], graphName: "people", model: "model" }, requiredMessage: "Messages are required", invalidTypeMessage: "Invalid Messages" },
+    { name: "chatRequest graphName", schema: chatRequest, field: "graphName", validData: { messages: [{ role: "user", content: "hello" }], graphName: "people", model: "model" }, requiredMessage: "Graph name is required", invalidTypeMessage: "Invalid Graph name" },
+    { name: "fixRequest query", schema: fixRequest, field: "query", validData: { query: "MATCH (n) RETURN n", errorMessage: "syntax error", model: "model" }, requiredMessage: "Query is required", invalidTypeMessage: "Invalid Query" },
+    { name: "fixRequest errorMessage", schema: fixRequest, field: "errorMessage", validData: { query: "MATCH (n) RETURN n", errorMessage: "syntax error", model: "model" }, requiredMessage: "Error message is required", invalidTypeMessage: "Invalid Error message" },
+    { name: "fixRequest model", schema: fixRequest, field: "model", validData: { query: "MATCH (n) RETURN n", errorMessage: "syntax error", model: "model" }, requiredMessage: "Model is required", invalidTypeMessage: "Invalid Model" },
+    { name: "revokeToken token", schema: revokeToken, field: "token", validData: { token: "secret" }, requiredMessage: "Token is required", invalidTypeMessage: "Invalid Token" },
+  ];
+
+  for (const { name, schema, field, validData, requiredMessage, invalidTypeMessage } of cases) {
+    it(`distinguishes missing from invalid ${name}`, () => {
+      const missing = { ...validData };
+      delete missing[field];
+      assert.equal(validationError(schema, missing), `${field}: ${requiredMessage}`);
+      assert.equal(
+        validationError(schema, { ...validData, [field]: 42 }),
+        `${field}: ${invalidTypeMessage}`,
+      );
+    });
+  }
+});
+
+describe("chatRequest UDF catalog", () => {
+  const request = {
+    messages: [{ role: "user", content: "hello" }],
+    graphName: "people",
+    model: "model",
+  };
+
+  it("trims valid UDF names and rejects invalid or oversized names", () => {
+    const result = chatRequest.safeParse({
+      ...request,
+      udfs: [{ name: " library ", functions: [{ name: " function " }] }],
+    });
+
+    assert.equal(result.success, true);
+    if (result.success) {
+      assert.deepEqual(result.data.udfs, [{ name: "library", functions: [{ name: "function" }] }]);
+    }
+
+    for (const udfs of [
+      [{ name: "not-a-name", functions: [] }],
+      [{ name: "library", functions: [{ name: "not a function" }] }],
+      [{ name: "x".repeat(UDF_CHAT_MAX_NAME_LENGTH + 1), functions: [] }],
+    ]) {
+      assert.equal(chatRequest.safeParse({ ...request, udfs }).success, false);
+    }
+  });
+
+  it("rejects UDF catalogs and per-library function lists above their limits", () => {
+    const tooManyLibraries = Array.from({ length: UDF_CHAT_MAX_LIBRARIES + 1 }, (_, index) => ({
+      name: `library${index}`,
+      functions: [],
+    }));
+    const tooManyFunctions = [{
+      name: "library",
+      functions: Array.from({ length: UDF_CHAT_MAX_FUNCTIONS_PER_LIBRARY + 1 }, (_, index) => ({
+        name: `function${index}`,
+      })),
+    }];
+
+    assert.equal(chatRequest.safeParse({ ...request, udfs: tooManyLibraries }).success, false);
+    assert.equal(chatRequest.safeParse({ ...request, udfs: tooManyFunctions }).success, false);
+  });
+});
+
+it("returns a generic error when a schema throws outside of validation", () => {
+  const schema = z.string().transform(() => {
+    throw new Error("internal details");
+  });
+
+  assert.deepEqual(validateBody(schema, "valid input"), {
+    success: false,
+    error: "Validation failed",
   });
 });
 
@@ -215,6 +347,107 @@ describe("expireTutorialGraph (#2387)", () => {
   it("rejects a missing, non-numeric or out-of-range ttl", () => {
     for (const body of [{}, { ttl: "1800" }, { ttl: 59 }, { ttl: 86_401 }, { ttl: 90.5 }]) {
       assert.equal(expireTutorialGraph.safeParse(body).success, false);
+    }
+  });
+});
+
+describe("createToken", () => {
+  it("rejects an unparsable expiration date", () => {
+    const result = createToken.safeParse({ name: "x", expiresAt: "not-a-date" });
+    assert.equal(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.issues[0].message, /invalid expiration date/i);
+    }
+  });
+
+  it("rejects an expiration date more than 1 year in the future", () => {
+    const result = createToken.safeParse({ name: "x", expiresAt: "9999-01-01T00:00:00Z" });
+    assert.equal(result.success, false);
+    if (!result.success) {
+      assert.match(result.error.issues[0].message, /1 year/i);
+    }
+  });
+
+  it("accepts a valid future expiration date within 1 year and a null expiration", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00Z") });
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: "2026-01-02T00:00:00Z" }).success, true);
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: null }).success, true);
+    assert.equal(createToken.safeParse({ name: "x", ttlSeconds: 60 }).success, true);
+  });
+});
+
+describe("token expiration date validation", () => {
+  it("rejects an invalid expiration date on both token creation routes", () => {
+    for (const result of [
+      createToken.safeParse({ name: "x", expiresAt: "not-a-date" }),
+      login.safeParse({ expiresAt: "not-a-date" }),
+    ]) {
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.deepEqual(
+          result.error.issues.map(({ message }) => message),
+          ["Invalid expiration date"],
+        );
+      }
+    }
+  });
+
+  it("rejects impossible calendar dates while accepting valid leap and non-leap dates", (t) => {
+    t.mock.timers.enable({
+      apis: ["Date"],
+      now: Date.parse("2028-01-01T00:00:00.000Z"),
+    });
+
+    const schemas = [
+      { schema: createToken, body: { name: "x" } },
+      { schema: login, body: {} },
+    ];
+
+    for (const { schema, body } of schemas) {
+      for (const expiresAt of [
+        "2000-02-29T12:00:00Z",
+        "2027-02-28T12:00:00Z",
+        "2028-02-29T12:00:00Z",
+      ]) {
+        assert.equal(schema.safeParse({ ...body, expiresAt }).success, true);
+      }
+      for (const expiresAt of [
+        "2027-02-29T12:00:00Z",
+        "2028-02-30T12:00:00Z",
+        "2100-02-29T12:00:00Z",
+      ]) {
+        const result = schema.safeParse({ ...body, expiresAt });
+        assert.equal(result.success, false);
+        if (!result.success) {
+          assert.deepEqual(
+            result.error.issues.map(({ message }) => message),
+            ["Invalid expiration date"],
+          );
+        }
+      }
+    }
+  });
+
+  it("accepts the maximum lifetime and rejects one millisecond beyond it on both routes", (t) => {
+    t.mock.timers.enable({
+      apis: ["Date"],
+      now: Date.parse("2025-01-01T00:00:00.000Z"),
+    });
+
+    const maximumExpiration = new Date(Date.now() + MAX_TOKEN_TTL_SECONDS * 1000).toISOString();
+    const overMaximumExpiration = new Date(Date.parse(maximumExpiration) + 1).toISOString();
+    const schemas = [
+      { schema: createToken, body: { name: "x" } },
+      { schema: login, body: {} },
+    ];
+
+    for (const { schema, body } of schemas) {
+      assert.equal(schema.safeParse({ ...body, expiresAt: maximumExpiration }).success, true);
+      const result = schema.safeParse({ ...body, expiresAt: overMaximumExpiration });
+      assert.equal(result.success, false);
+      if (!result.success) {
+        assert.match(result.error.issues[0].message, /1 year/i);
+      }
     }
   });
 });

@@ -43,6 +43,10 @@ export default class MobileGraphPage extends GraphPage {
     return this.page.getByTestId("chatToggleButton");
   }
 
+  public get chatCloseButton(): Locator {
+    return this.page.getByTestId("chatCloseButton");
+  }
+
   public get canvasToolsToggle(): Locator {
     return this.page.getByTestId("canvasToolsToggle");
   }
@@ -142,6 +146,26 @@ export default class MobileGraphPage extends GraphPage {
     const box = await locator.boundingBox();
     if (!box) throw new Error("the element has no box to press");
     await this.longPressCanvas(box.x + box.width / 2, box.y + box.height / 2);
+  }
+
+  async holdUntilSelected(row: Locator, selectedCount: Locator): Promise<void> {
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    if (!box) throw new Error("the history row has no box to press");
+    const cdp = await this.page.context().newCDPSession(this.page);
+    try {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      try {
+        await expect(selectedCount).toHaveText("1");
+      } finally {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }
+    } finally {
+      await cdp.detach();
+    }
   }
 
   public get layoutMenu(): Locator {
@@ -265,6 +289,12 @@ export default class MobileGraphPage extends GraphPage {
     await expect
       .poll(() => this.isSheetOpen(this.graphInfoSheet))
       .toBe(true);
+  }
+
+  async closeChatSheetIfOpen(): Promise<void> {
+    if (!await this.isSheetOpen(this.chatSheet)) return;
+    await this.chatCloseButton.click();
+    await expect.poll(() => this.isSheetOpen(this.chatSheet)).toBe(false);
   }
 
   /**

@@ -1,6 +1,8 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "../infra/coverage";
 import urls from "../config/urls.json";
+import SettingsBrowserPage from "../logic/POM/settingsBrowserPage";
+import SettingsTabsPage from "../logic/POM/settingsTabsPage";
 
 // FormComponent is the browser's adapter over the design system form. These
 // pin the behaviour it has to keep: when errors show, how cross-field and
@@ -153,4 +155,31 @@ test.describe("@admin Add user form validation", () => {
         await page.getByRole("button", { name: "Remove movies" }).click();
         await expect(page.getByRole("button", { name: "Remove movies" })).toHaveCount(0);
     });
+});
+
+test("@admin a tab clicked while the settings load opens without an unsaved changes prompt", async ({ page }) => {
+    // Without a saved timeout the settings wait for the server's configuration, here until the Users tab shows.
+    const config = Promise.withResolvers<void>();
+    await page.route("**/api/graph/config", async route => {
+        await config.promise;
+        await route.continue();
+    });
+    await page.addInitScript(() => {
+        localStorage.setItem("tutorial", "false");
+        localStorage.setItem("whatsNewSeen", "v9999.0.0");
+        localStorage.removeItem("timeout");
+        // The app gives up on the configuration after a while. Here only the test decides when it arrives.
+        AbortSignal.timeout = () => new AbortController().signal;
+    });
+    const settings = new SettingsBrowserPage(page);
+    const tabs = new SettingsTabsPage(page);
+    await settings.watchForUnsavedChanges();
+    await page.goto(urls.settingsUrl);
+    await settings.expectSettingsLoading();
+    config.resolve();
+    await settings.waitForSettingsLoaded();
+    await settings.expectNoUnsavedChangesSeen();
+
+    await tabs.clickUsersTab();
+    await expect.poll(() => tabs.getCurrentTabText()).toBe("> Users");
 });

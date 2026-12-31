@@ -42,7 +42,7 @@ const legacyWorkflow = (file) => file.endsWith('/playwright.yml')
   ? LEGACY_PLAYWRIGHT : readFileSync(`${ROOT}${file}`, 'utf8');
 
 // A job as GitHub lists it, it and its steps each ending in `conclusion`.
-const job = (name, steps, conclusion = 'success') => ({ name, conclusion, steps: steps.map((step) => ({ name: step, conclusion })) });
+const job = (name, steps, conclusion = 'success') => ({ name, conclusion, run_attempt: 1, steps: steps.map((step) => ({ name: step, conclusion })) });
 // A coverage workflow's coverage jobs, as `jobs` names them.
 const coverageJobs = (workflow, conclusion = 'success') => Object.entries(COVERAGE_WORKFLOWS[workflow].jobs)
   .map(([name, { steps }]) => job(name, ['Checkout', ...steps], conclusion));
@@ -184,7 +184,7 @@ test('counts a coverage job that did not produce its coverage as incomplete cove
 
 test('judges a coverage job by the steps that make its coverage', () => {
   const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'failure' }];
-  const judge = (steps) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', conclusion: 'failure', steps }]]]));
+  const judge = (steps) => unsuccessful(['Mobile app'], runs, new Map([[1, [{ name: 'android', run_attempt: 1, conclusion: 'failure', steps }]]]));
   const step = (name, conclusion = 'success') => ({ name, conclusion });
   // The APK failed to build (a Gradle download, say): the coverage is complete.
   assert.deepEqual(judge([step('Run tests'), step('Build debug APK', 'failure'), step('Build the mobile coverage report')]), []);
@@ -197,6 +197,32 @@ test('judges a coverage job by the steps that make its coverage', () => {
   // The job itself is missing from the run.
   assert.deepEqual(unsuccessful(['Mobile app'], runs, new Map([[1, []]])), ['Mobile app: android']);
   assert.deepEqual(unsuccessful(['Mobile app'], runs, new Map()), ['Mobile app: android']);
+});
+
+test('judges a job a partial re-run carried over by the attempt that ran it', () => {
+  const runs = [{ id: 1, name: 'Mobile app', status: 'completed', conclusion: 'success' }];
+  const judge = (...jobs) => unsuccessful(['Mobile app'], runs, new Map([[1, jobs]]));
+  const android = coverageJobs('Mobile app')[0];
+  const ran = { ...android, run_attempt: 1 };
+  // GitHub lists a carried-over job without steps, in any order.
+  const carried = (attempt, conclusion = 'success') => ({ ...android, run_attempt: attempt, conclusion, steps: [] });
+  assert.deepEqual(judge(ran, carried(2)), []);
+  assert.deepEqual(judge(carried(3), carried(2), ran), []);
+  // The job succeeded, but a coverage step was skipped.
+  const skipped = { ...ran, steps: ran.steps.map((s, i) => i === 1 ? { ...s, conclusion: 'skipped' } : s) };
+  assert.deepEqual(judge(skipped, carried(2)), ['Mobile app: android']);
+  // Nothing shows the steps ran.
+  assert.deepEqual(judge(carried(1)), ['Mobile app: android']);
+  // A later attempt that did not succeed is not carried over.
+  for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
+    assert.deepEqual(judge(ran, carried(2, conclusion)), ['Mobile app: android']);
+  }
+  // A full re-run that failed before it made the job has other jobs only.
+  assert.deepEqual(judge(ran, { ...job('setup', ['Checkout'], 'failure'), run_attempt: 2 }), ['Mobile app: android']);
+  // A job that ran again counts by its latest attempt only.
+  const failing = { ...coverageJobs('Mobile app', 'failure')[0], run_attempt: 1 };
+  assert.deepEqual(judge(failing, { ...ran, run_attempt: 2 }), []);
+  assert.deepEqual(judge(ran, { ...failing, run_attempt: 2 }), ['Mobile app: android']);
 });
 
 test("finds a coverage job's upload missing though its flag was uploaded", () => {
@@ -331,7 +357,12 @@ test('names only coverage jobs, steps and uploads the workflow files have', () =
   }
   // The matrices the job names count on.
   assertMatrixDimensions(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8'));
-  assert.match(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'), /os: \[ubuntu-latest,/);
+  // Both of the desktop matrices (a pull request's and every other event's), in full: each must hold build (ubuntu-latest).
+  const desktopOs = /^ +os: (.+)$/m.exec(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'))[1];
+  const matrices = /^\$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(.+?)' \|\| '(.+?)'\) \}\}$/.exec(desktopOs);
+  assert.ok(matrices, `unrecognized desktop matrix: ${desktopOs}`);
+  assert.deepEqual(JSON.parse(matrices[1]), ['ubuntu-latest']);
+  assert.deepEqual(JSON.parse(matrices[2]), ['ubuntu-latest', 'macos-latest', 'macos-15-intel', 'windows-latest']);
 });
 
 test('checks every coverage upload the workflow files make', () => {
@@ -516,8 +547,9 @@ function world({
 }
 const ALL_DONE = [run('Build'), run('Playwright Tests'), run('Desktop app')];
 
+const SMOKE_STEPS = ['Run smoke tests against FalkorDB', 'Verify expansion against disposable FalkorDB', 'Build the smoke coverage report'];
 const MATRIX_JOBS = [
-  ...[4, 6].map((line) => job(`Smoke tests (FalkorDB ${line}.x)`, ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'])),
+  ...[4, 6].map((line) => job(`Smoke tests (FalkorDB ${line}.x)`, SMOKE_STEPS)),
   ...[4, 6].flatMap((line) => [
     ...[1, 2, 3, 4, 5, 6].map((n) => job(`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, [`Run Playwright tests (shard ${n} of 6)`, 'Stop the server', 'Build the e2e coverage report'])),
     ...['stateless', 'TLS', 'cluster'].map((type) => job(`Run ${type} tests (FalkorDB ${line}.x)`, [`Run ${type} tests`, 'Stop the server', 'Build the e2e coverage report'])),
@@ -544,6 +576,7 @@ jobs:
         falkordb: [4, 6]
     steps:
       - name: Run smoke tests against FalkorDB
+      - name: Verify expansion against disposable FalkorDB
       - name: Build the smoke coverage report
       - uses: codecov/codecov-action@v7
         with:
@@ -653,6 +686,17 @@ const matrixWorld = (options = {}) => world({
   ...options,
 });
 
+test('gate: passes after a partial re-run, reading the steps from the earlier attempt', async () => {
+  const jobsOf = (r) => coverageJobs(r.name).flatMap((j) => [{ ...j, run_attempt: 2, steps: [] }, { ...j, run_attempt: 1 }]);
+  const { args, posted } = world({ runs: ALL_DONE, jobsOf });
+  const paths = [];
+  assert.equal(await gate({ ...args, gh: (path) => { paths.push(path); return args.gh(path); } }), true, posted.join());
+  const jobCalls = paths.filter((path) => path.includes('/jobs?'));
+  assert.ok(jobCalls.length > 0);
+  // GitHub returns only the latest attempt unless asked for all.
+  assert.ok(jobCalls.every((path) => path.includes('filter=all')));
+});
+
 test('matrix fixture check rejects missing matrix dimensions', () => {
   for (const id of ['smoke-tests', 'test-shards', 'run-stateless-tests', 'run-tls-tests', 'run-cluster-tests', 'run-smoke-docker-tests']) {
     const start = MATRIX_WORKFLOW.indexOf(`  ${id}:\n`);
@@ -684,6 +728,18 @@ test('choosesLines recognizes matrices that take the decide job\'s lines', () =>
   assert.equal(choosesLines(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8')), true);
   assert.equal(choosesLines(MATRIX_WORKFLOW), false);
   assert.deepEqual(Object.keys(MATRIX_PLAYWRIGHT_6X), Object.keys(MATRIX_PLAYWRIGHT).filter((n) => n.includes('(FalkorDB 6.x')));
+});
+
+test('gate: a full re-run that tests 6.x only does not need the 4.x jobs of an earlier attempt', async () => {
+  const failed4x = MATRIX_JOBS.filter((j) => j.name.includes('(FalkorDB 4.x')).map((j) => ({ ...j, conclusion: 'failure', steps: [] }));
+  const again = JOBS_6X.map((j) => ({ ...j, run_attempt: 2 }));
+  const rerun = linesWorld({ jobsOf: playwrightOnly([...failed4x, ...JOBS_6X, ...again]) });
+  assert.equal(await gate(rerun.args), true, rerun.posted.join());
+  // A partial re-run lists the 4.x jobs again, so they still count.
+  const carried4x = failed4x.map((j) => ({ ...j, run_attempt: 2 }));
+  const partial = linesWorld({ jobsOf: playwrightOnly([...failed4x, ...JOBS_6X, ...again, ...carried4x]) });
+  assert.equal(await gate(partial.args), false);
+  assert.match(partial.posted[0], /failure:.*FalkorDB 4\.x/);
 });
 
 test('gate: a pull request the line policy allows to test 6.x only passes on its own uploads', async () => {
@@ -1063,6 +1119,16 @@ test('gate: incomplete matrix coverage shapes fail closed', async () => {
     });
     await assert.rejects(gate(incomplete.args), /Unrecognized FalkorDB matrix coverage job/);
   }
+});
+
+test('a failed expansion check fails its smoke job, although the coverage report after it was built', () => {
+  const playwright = run('Playwright Tests');
+  const failedWith = (failedStep) => unsuccessful([playwright.name], [playwright], new Map([[playwright.id,
+    MATRIX_JOBS.map((j) => j.name !== 'Smoke tests (FalkorDB 6.x)' ? j
+      : { ...j, steps: j.steps.map((s) => ({ ...s, conclusion: s.name === failedStep ? 'failure' : 'success' })) })]]),
+  { [playwright.name]: { jobs: MATRIX_PLAYWRIGHT } });
+  assert.deepEqual(failedWith(undefined), []);
+  assert.deepEqual(failedWith('Verify expansion against disposable FalkorDB'), ['Playwright Tests: Smoke tests (FalkorDB 6.x)']);
 });
 
 test('gate: alternate matrix names cannot downgrade coverage to legacy', async () => {

@@ -112,6 +112,21 @@ test.describe('@Config Settings users tests', () => {
         expect(mock.requests).toEqual([{ method: "PATCH", body }, { method: "PATCH", body }]);
     });
 
+    test("@admin Edit user -> same password rejected -> show error and keep the form open", async () => {
+        const settingsUsersPage = await browser.createNewPage(SettingsUsersPage);
+        const username = getRandomString("user");
+        const message = "New password must be different from the current password";
+        const mock = await mockUserRequests(await browser.getPage(), [{ username, role: user.ReadWrite, keys: ["*"] }], { status: 400, message });
+        await browser.navigateTo(urls.settingsUrl);
+        await settingsUsersPage.navigateToUserTab();
+        await settingsUsersPage.editUser(username, { password: user.password, confirmPassword: user.password });
+
+        expect(await settingsUsersPage.getErrorToastText()).toBe(message);
+        expect(await settingsUsersPage.isUserFormVisible()).toBe(true);
+        expect(await settingsUsersPage.getEditPasswordFieldValue()).toBe(user.password);
+        expect(mock.saves()).toBe(0);
+    });
+
     test("@admin Escape outside a dialog on the Users tab navigates back", async () => {
         const header = await browser.createNewPage(HeaderComponent);
         const page = await browser.getPage();
@@ -560,6 +575,258 @@ test.describe('@Config Settings users tests', () => {
         }
     });
 
+    for (const scenario of ["untouched", "interacted", "explicit target", "transient authenticated session", "auto-connect pending", "auto-connect failed"] as const) {
+        test(`@admin Self-password change after shared sign-out: ${scenario}`, async ({ browser: playwrightBrowser }) => {
+            const username = getRandomString("passwordRace");
+            const oldPassword = `Old1!${crypto.randomUUID()}`;
+            const newPassword = `New1!${crypto.randomUUID()}`;
+            const origin = new URL(urls.loginUrl).origin;
+            const context = await playwrightBrowser.newContext({
+                storageState: { cookies: [], origins: [] },
+                extraHTTPHeaders: { Origin: origin },
+            });
+            let releasePatch: (() => void) | undefined;
+            let releaseAutoConnect: (() => void) | undefined;
+            let releaseDiscovery: (() => void) | undefined;
+            let created = false;
+            try {
+                const createdUser = await apiCall.createUserWithStatus({ username, role: "Admin", password: oldPassword }, "admin");
+                expect(createdUser.status).toBe(201);
+                created = true;
+                const csrf = await context.request.get(`${origin}/api/auth/csrf`);
+                expect(csrf.ok()).toBe(true);
+                const signIn = await context.request.post(`${origin}/api/auth/callback/credentials`, {
+                    headers: { "X-Auth-Return-Redirect": "1" },
+                    form: {
+                        host: "localhost", port: 6379, username, password: oldPassword, tls: "false",
+                        csrfToken: (await csrf.json()).csrfToken, callbackUrl: origin,
+                    },
+                });
+                expect(signIn.ok()).toBe(true);
+                const initialSession = await (await context.request.get(`${origin}/api/auth/session`)).json();
+                expect(initialSession.user.username).toBe(username);
+
+                const page = await context.newPage();
+                const sibling = await context.newPage();
+                if (scenario.startsWith("auto-connect")) {
+                    await page.route("**/api/connections/preconfigured", route => route.fulfill({
+                        json: { configured: true, autoConnect: true, host: "localhost", port: 6379, tls: false },
+                    }));
+                    if (scenario === "auto-connect pending") {
+                        const held = new Promise<void>(resolve => { releaseAutoConnect = resolve; });
+                        await page.route("**/api/auth/callback/credentials*", async route => {
+                            await held;
+                            await route.continue();
+                        });
+                    }
+                }
+                await sibling.goto(urls.settingsUrl);
+                await new SettingsUsersPage(sibling).navigateToUserTab();
+                await page.goto(urls.settingsUrl);
+                const usersPage = new SettingsUsersPage(page);
+                await usersPage.navigateToUserTab();
+                await usersPage.searchForElement(username);
+                await usersPage.clickUserCheckboxBtn(username);
+                await usersPage.clickOnEditUserBtn();
+                await usersPage.fillEditUserForm({ password: newPassword });
+
+                let reportPatch!: (status: number) => void;
+                let reportPatchError!: (error: unknown) => void;
+                const patchCompleted = new Promise<number>((resolve, reject) => {
+                    reportPatch = resolve;
+                    reportPatchError = reject;
+                });
+                const held = new Promise<void>(resolve => { releasePatch = resolve; });
+                await page.route(`**/api/user/${username}`, async route => {
+                    if (route.request().method() !== "PATCH") return route.fallback();
+                    try {
+                        const response = await route.fetch();
+                        reportPatch(response.status());
+                        await held;
+                        await route.fulfill({ response, json: { ...await response.json(), aclSaveStatus: "failed" } });
+                    } catch (error) {
+                        reportPatchError(error);
+                        throw error;
+                    }
+                });
+                await usersPage.clickOnSubmitEditUser();
+                expect(await patchCompleted).toBe(200);
+                const autoConnectStarted = scenario === "auto-connect pending"
+                    ? page.waitForRequest(request => request.url().includes("/api/auth/callback/credentials") && request.method() === "POST")
+                    : undefined;
+                if (scenario === "transient authenticated session") {
+                    const csrf = await context.request.get(`${origin}/api/auth/csrf`);
+                    expect(csrf.ok()).toBe(true);
+                    const signOut = await context.request.post(`${origin}/api/auth/signout`, {
+                        headers: { "X-Auth-Return-Redirect": "1" },
+                        form: { csrfToken: (await csrf.json()).csrfToken, callbackUrl: origin },
+                    });
+                    expect(signOut.ok()).toBe(true);
+                    expect((await (await context.request.get(`${origin}/api/auth/session`)).json())?.user).toBeUndefined();
+                    await sibling.evaluate(() => {
+                        const channel = new BroadcastChannel("next-auth");
+                        channel.postMessage({ event: "session", data: { trigger: "signout" } });
+                        channel.close();
+                    });
+                } else {
+                    const invalidation = sibling.waitForResponse(response =>
+                        response.status() === 401 && response.headers()["x-session-invalid"] === "1");
+                    await sibling.reload();
+                    await invalidation;
+                    await expect(sibling).toHaveURL(url => url.pathname === "/login");
+                }
+                await expect(page).toHaveURL(url => url.pathname === "/login");
+                const login = new LoginPage(page);
+                if (scenario === "interacted") {
+                    await login.hostField.fill("draft.example");
+                } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
+                    await login.replaceUrlHost("explicit.example");
+                    await expect(login.hostField).toHaveValue("explicit.example");
+                    if (scenario === "transient authenticated session") {
+                        let returnStaleSession = true;
+                        await page.route("**/api/**", route => route.abort());
+                        await page.route("**/api/auth/session", route => returnStaleSession
+                            ? route.fulfill({ json: initialSession })
+                            : route.continue());
+                        const discoveryHeld = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+                        const discoveryStarted = page.waitForRequest(request =>
+                            new URL(request.url()).pathname === "/api/connections");
+                        await page.route("**/api/connections", async route => {
+                            await discoveryHeld;
+                            await route.abort();
+                        });
+                        await page.evaluate(() => {
+                            const channel = new BroadcastChannel("next-auth");
+                            channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+                            channel.close();
+                        });
+                        await discoveryStarted;
+                        if (!releasePatch) throw new Error("PATCH response barrier was not initialized");
+                        releasePatch();
+                        releasePatch = undefined;
+                        await expect(usersPage.warningToastDescription).toContainText(`Your password for ${username}@localhost:6379 was changed.`);
+                        returnStaleSession = false;
+                        await page.evaluate(() => {
+                            const channel = new BroadcastChannel("next-auth");
+                            channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+                            channel.close();
+                        });
+                    }
+                } else if (scenario === "auto-connect pending") {
+                    await autoConnectStarted;
+                    await expect(login.autoConnecting).toBeVisible();
+                } else if (scenario === "auto-connect failed") {
+                    await expect(login.autoConnectError).toBeVisible();
+                }
+                if (scenario !== "transient authenticated session") {
+                    if (!releasePatch) throw new Error("PATCH response barrier was not initialized");
+                    releasePatch();
+                    releasePatch = undefined;
+                }
+
+                if (scenario === "interacted") {
+                    await expect(usersPage.warningToastDescription).toContainText(`Your password for ${username}@localhost:6379 was changed.`);
+                    await expect(usersPage.warningToastDescription).toContainText("ACL SAVE failed");
+                }
+                if (scenario === "auto-connect pending") {
+                    await expect(login.passwordChangedMessage).toBeVisible();
+                    await expect(login.aclSaveWarning).toContainText("ACL SAVE failed");
+                    if (!releaseAutoConnect) throw new Error("Auto-connect barrier was not initialized");
+                    releaseAutoConnect();
+                    releaseAutoConnect = undefined;
+                    await expect(login.autoConnectError).toBeVisible();
+                }
+                await expect(login.passwordChangedMessage).toBeVisible();
+                await expect(login.aclSaveWarning).toContainText("ACL SAVE failed");
+                if (scenario === "untouched" || scenario === "auto-connect failed") {
+                    await expect(login.usernameField).toHaveValue(username);
+                    expect(await login.getHost()).toBe("localhost");
+                    expect(await login.getPort()).toBe("6379");
+                    await expect(login.tlsToggle).not.toBeChecked();
+                } else if (scenario === "interacted") {
+                    await expect(login.hostField).toHaveValue("draft.example");
+                } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
+                    await expect(login.hostField).toHaveValue("explicit.example");
+                }
+                if (scenario === "untouched") {
+                    await login.replaceUrlHost("explicit.example");
+                    await expect(login.hostField).toHaveValue("explicit.example");
+                    await expect(login.usernameField).toHaveValue("");
+                }
+                if (scenario === "auto-connect failed") {
+                    const retryHeld = new Promise<void>(resolve => { releaseAutoConnect = resolve; });
+                    await page.route("**/api/auth/callback/credentials*", async route => {
+                        await retryHeld;
+                        await route.continue();
+                    });
+                    const retry = page.waitForRequest(request =>
+                        request.url().includes("/api/auth/callback/credentials") && request.method() === "POST", { timeout: 5000 });
+                    await login.autoConnectRetry.click();
+                    await retry;
+                    // The form would allow a second sign-in to compete with this one.
+                    await expect(login.autoConnecting).toBeVisible();
+                    await expect(login.logInButton).toBeHidden();
+                    await expect(login.passwordChangedMessage).toBeVisible();
+                    if (!releaseAutoConnect) throw new Error("Auto-connect barrier was not initialized");
+                    releaseAutoConnect();
+                    releaseAutoConnect = undefined;
+                    await expect(login.autoConnectError).toBeVisible();
+                    await expect(login.usernameField).toHaveValue(username);
+                }
+            } finally {
+                releasePatch?.();
+                releaseAutoConnect?.();
+                releaseDiscovery?.();
+                await context.close();
+                if (created) await removeUsers(apiCall, username);
+            }
+        });
+    }
+
+    test("@admin API Test: an unverifiable self-password change returns 502 without changing the user", async ({ playwright }) => {
+        const username = getRandomString("passwordVerify");
+        const oldPassword = `Old1!${crypto.randomUUID()}`;
+        const newPassword = `New1!${crypto.randomUUID()}`;
+        const origin = new URL(urls.loginUrl).origin;
+        const request = await playwright.request.newContext({
+            baseURL: origin,
+            storageState: { cookies: [], origins: [] },
+            extraHTTPHeaders: { Origin: origin },
+        });
+        const admin = createClient({ socket: { host: "localhost", port: 6379 } });
+        let created = false;
+        try {
+            expect((await apiCall.createUserWithStatus({ username, role: "Admin", password: oldPassword }, "admin")).status).toBe(201);
+            created = true;
+            const csrf = await request.get("/api/auth/csrf");
+            const signIn = await request.post("/api/auth/callback/credentials", {
+                headers: { "X-Auth-Return-Redirect": "1" },
+                form: {
+                    host: "localhost", port: 6379, username, password: oldPassword, tls: "false",
+                    csrfToken: (await csrf.json()).csrfToken, callbackUrl: origin,
+                },
+            });
+            expect(signIn.ok()).toBe(true);
+            expect((await (await request.get("/api/auth/session")).json()).user.username).toBe(username);
+
+            await admin.connect();
+            await admin.sendCommand(["ACL", "SETUSER", username, "-acl|getuser"]);
+            const before = await admin.sendCommand(["ACL", "GETUSER", username]);
+            const response = await request.patch(`/api/user/${encodeURIComponent(username)}`, {
+                data: { role: user.ReadOnly, keys: ["restricted:*"], password: newPassword },
+            });
+            expect(response.status()).toBe(502);
+            expect(await response.json()).toEqual({ message: "Unable to verify the current password. The user was not changed." });
+            expect(await admin.sendCommand(["ACL", "GETUSER", username])).toEqual(before);
+            expect((await (await request.get("/api/auth/session")).json()).user.username).toBe(username);
+            expect((await request.storageState()).cookies.find(cookie => cookie.name === REAUTHENTICATION_HANDOFF_COOKIE)).toBeUndefined();
+        } finally {
+            if (admin.isOpen) await admin.quit();
+            await request.dispose();
+            if (created) await removeUsers(apiCall, username);
+        }
+    });
+
     test("@admin Searching before the user list loads selects only the clicked user", async () => {
         const username = getRandomString('user');
         await apiCall.createUsers({ username, password: user.password, role: user.ReadWrite });
@@ -867,6 +1134,18 @@ test.describe('@Config Settings users tests', () => {
             expect((await apiCall.createUserWithStatus({ username, role: "Admin", password: oldPassword }, "admin")).status).toBe(201);
             expect((await apiCall.createUserWithStatus({ username: otherUser, role: user.ReadWrite, password: oldPassword }, "admin")).status).toBe(201);
             expect(await signIn(oldPassword)).toMatchObject({ user: { username } });
+
+            const samePasswordEdit = await request.patch(`/api/user/${encodeURIComponent(username)}`, {
+                data: { role: user.ReadOnly, keys: ["restricted:*"], password: oldPassword },
+            });
+            expect(samePasswordEdit.status()).toBe(400);
+            expect(await samePasswordEdit.json()).toEqual({ message: "New password must be different from the current password" });
+            expect(await getHandoffCookie()).toBeUndefined();
+            expect((await (await request.get("/api/auth/session")).json()).user.username).toBe(username);
+            const usersAfterRejectedEdit = await request.get("/api/user");
+            expect((await usersAfterRejectedEdit.json()).result).toContainEqual(
+                expect.objectContaining({ username, role: "Admin", keys: ["*"] }),
+            );
 
             const otherEdit = await request.patch(`/api/user/${encodeURIComponent(otherUser)}`, {
                 data: { role: user.ReadWrite, password: newPassword },

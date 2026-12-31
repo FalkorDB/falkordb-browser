@@ -44,6 +44,7 @@ const {
   fetchOptions,
   formatSyntaxError,
   getConnectionEpoch,
+  getDefaultQuery,
   getGraphListGeneration,
   getMemoryUsage,
   getMetaStats,
@@ -61,6 +62,7 @@ const {
   securedFetch,
   setActiveConnectionIdGlobal,
   supersedeGraphLists,
+  normalizeCaptionKeys,
   toUserFriendlyMessage,
 } = await import("./utils.ts");
 
@@ -127,11 +129,44 @@ describe("formatSyntaxError", () => {
   });
 });
 
+describe("getDefaultQuery", () => {
+  it("uses the graph query fallback when no saved query is available", () => {
+    const defaultQuery = "MATCH (n) OPTIONAL MATCH (n)-[e]-(m) RETURN * LIMIT 100";
+
+    assert.equal(getDefaultQuery(), defaultQuery);
+    assert.equal(getDefaultQuery(""), defaultQuery);
+  });
+
+  it("preserves a saved graph query", () => {
+    assert.equal(getDefaultQuery("MATCH (n:Person) RETURN n"), "MATCH (n:Person) RETURN n");
+  });
+});
+
 it("preserves predefined login messages through the toast error sanitizer", () => {
   for (const code of ["credentials_required", "invalid_credentials", "connection_failed"]) {
     const message = new LoginError(code).message;
     assert.equal(toUserFriendlyMessage(message, 400).description, message);
   }
+});
+
+it("shows the reason a same-password edit was rejected", () => {
+  const message = "New password must be different from the current password";
+  assert.equal(toUserFriendlyMessage(message, 400).description, message);
+});
+
+it("shows the warning when a password change cannot be confirmed", () => {
+  const message = "Password change could not be confirmed. Your password may or may not have changed. If you need to sign in, try the new password, then the old password.";
+  assert.equal(toUserFriendlyMessage(message, 400).description, message);
+});
+
+it("shows why a self-password edit could not be verified", () => {
+  const message = "Unable to verify the current password. The user was not changed.";
+  assert.equal(toUserFriendlyMessage(message, 502).description, message);
+});
+
+it("preserves the missing staged upload warning", () => {
+  const message = "The staged upload was already submitted or has expired. Check the graph before uploading again.";
+  assert.equal(toUserFriendlyMessage(message, 404).description, message);
 });
 
 describe("prepareArg (#2209)", () => {
@@ -287,6 +322,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     assert.deepEqual(getQueryWithLimit(property, 300), [property, 5]);
   });
 
+  it("adds an outer limit when a later CALL branch remains unbounded", () => {
+    const query = "CALL { RETURN 1 AS x } RETURN x LIMIT 5 UNION CALL { RETURN 2 AS x } RETURN x";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
+  });
+
   it("recognises UNION after wildcard and keyword-named property projections", () => {
     for (const expression of ["*", "DISTINCT *", "n.return", "n . where", "n.as", "$return"]) {
       const query = `MATCH (n) RETURN ${expression} UNION MATCH (n) RETURN ${expression}`;
@@ -402,6 +442,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     const query = "CALL /* target */ db /* namespace */ . /* procedure */ labels() YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label LIMIT 1000";
     assert.deepEqual(getQueryWithLimit(query, 300), [query, 1000]);
 
+    for (const newline of ["\n", "\r\n"]) {
+      const lineCommentQuery = `CALL // target${newline} db // namespace${newline} . // procedure${newline} labels // invocation${newline} () YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label`;
+      assert.deepEqual(getQueryWithLimit(lineCommentQuery, 300), [`${lineCommentQuery} LIMIT 300`, 300]);
+    }
+
     const subquery = "CALL /* subquery */ { MATCH (n) RETURN n } RETURN n UNION MATCH (m) RETURN m";
     const [result] = getQueryWithLimit(subquery, 300);
     assert.equal(result.startsWith("CALL { CALL /* subquery */"), false);
@@ -413,6 +458,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
       const query = `MATCH ${pattern} RETURN n UNION ALL MATCH (m) RETURN m`;
       assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
     }
+  });
+
+  it("wraps UNION queries when CALL appears in a map-projection expression", () => {
+    const query = "MATCH (n) RETURN call {.x} UNION MATCH (m) RETURN m";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
   });
 
   it("keeps a CYPHER parameter header outside the UNION wrapper", () => {
@@ -473,6 +523,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
 
     const escapedProcedureQuery = "CALL `db`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
     assert.deepEqual(getQueryWithLimit(escapedProcedureQuery, 300), [`${escapedProcedureQuery} LIMIT 300`, 300]);
+  });
+
+  it("recognises escaped backticks in quoted CALL procedure names", () => {
+    const query = "CALL `db``internal`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
   });
 
   it("recognises Unicode procedure-name segments alongside UNION", () => {
@@ -608,6 +663,23 @@ describe("toUserFriendlyMessage database failures", () => {
       toUserFriendlyMessage("Unexpected backend failure", 503).description,
       "Something went wrong on the server. Please try again later.",
     );
+  });
+});
+
+describe("toUserFriendlyMessage empty messages", () => {
+  it("uses a safe fallback for each status class when the response has no message", () => {
+    const cases = [
+      ["", 401, "Your session has expired. Please sign in again."],
+      ["   ", 503, "Something went wrong on the server. Please try again later."],
+      [null, 400, "An unexpected error occurred. Please try again."],
+    ] as const;
+
+    for (const [message, status, description] of cases) {
+      assert.deepEqual(toUserFriendlyMessage(message, status), {
+        title: "Error",
+        description,
+      });
+    }
   });
 });
 
@@ -948,6 +1020,34 @@ describe("API URL normalization", () => {
     } finally {
       globalThis.EventSource = OriginalEventSource;
       setActiveConnectionIdGlobal(null);
+    }
+  });
+
+  it("stays quiet about a deleted graph only when the caller expects one", async () => {
+    const OriginalEventSource = globalThis.EventSource;
+    let listeners: Record<string, (event: MessageEvent) => void> = {};
+    globalThis.EventSource = class {
+      constructor() { listeners = {}; }
+
+      addEventListener(name: string, listener: (event: MessageEvent) => void) { listeners[name] = listener; }
+
+      close() {}
+    } as unknown as typeof EventSource;
+
+    try {
+      for (const [message, missingGraphExpected, expectedToasts] of [
+        ["ERR Invalid graph operation on empty key", true, 0],
+        ["ERR Invalid graph operation on empty key", false, 1],
+        ["Query timed out", true, 1],
+      ] as const) {
+        const toasts: unknown[] = [];
+        const result = getSSEGraphResult("api/graph/demo/count/nodes", t => { toasts.push(t); }, noopIndicator, { missingGraphExpected });
+        listeners.error({ data: JSON.stringify({ message, status: 400 }) } as MessageEvent);
+        await assert.rejects(result);
+        assert.equal(toasts.length, expectedToasts, `${message} (expected: ${missingGraphExpected})`);
+      }
+    } finally {
+      globalThis.EventSource = OriginalEventSource;
     }
   });
 
@@ -2769,3 +2869,19 @@ function installMockEventSource(): {
     },
   };
 }
+
+describe("normalizeCaptionKeys", () => {
+  it("keeps stored tuples and converts the old string format", () => {
+    assert.deepEqual(normalizeCaptionKeys([["name", true], "title"]), [["name", true], ["title", false]]);
+  });
+
+  it("drops malformed entries", () => {
+    assert.deepEqual(normalizeCaptionKeys([null, 3, [], [null, true], {}, ["name", "yes"]]), [["name", false]]);
+  });
+
+  it("falls back to the defaults when nothing usable is stored", () => {
+    for (const raw of [null, {}, "name"]) {
+      assert.deepEqual(normalizeCaptionKeys(raw), [["name", false], ["title", false]]);
+    }
+  });
+});

@@ -20,6 +20,41 @@ export default class HeaderComponent extends BasePage {
         return this.page.getByRole("button", { name: "Copy deployment info" });
     }
 
+    public get connectionDetailsButton(): Locator {
+        return this.page.getByTestId("headerDetails");
+    }
+
+    public async openConnectionDetails(): Promise<void> {
+        await this.connectionDetailsButton.click();
+    }
+
+    public async copyDeploymentInfo(): Promise<void> {
+        await this.copyDeploymentButton.click();
+    }
+
+    public deploymentAddress(address: string, mobile = false): Locator {
+        return (mobile ? this.deploymentDetails : this.page.getByRole("banner")).getByText(address, { exact: true });
+    }
+
+    public async deploymentLayout(address: string, mobile = false) {
+        const container = mobile ? this.deploymentDetails : this.page.getByRole("banner");
+        return container.evaluate((container, addressText) => {
+            const element = Array.from(container.querySelectorAll("p, span"))
+                .find((candidate) => candidate.textContent === addressText && candidate.children.length === 0);
+            const copy = container.querySelector('button[aria-label="Copy deployment info"]');
+            if (!element || !copy) return null;
+            const bounds = element.getBoundingClientRect();
+            const containerBounds = container.getBoundingClientRect();
+            const copyBounds = copy.getBoundingClientRect();
+            return {
+                addressHasWidth: bounds.width > 0,
+                addressTruncated: element.scrollWidth > element.clientWidth,
+                addressUsesEllipsis: getComputedStyle(element).textOverflow === "ellipsis",
+                copyInsideContainer: copyBounds.left >= containerBounds.left && copyBounds.right <= containerBounds.right,
+            };
+        }, address);
+    }
+
     private get falkorDBLogo(): Locator {
         return this.page.getByLabel("FalkorDB");
     }
@@ -30,6 +65,10 @@ export default class HeaderComponent extends BasePage {
 
     private get helpButton(): Locator {
         return this.page.getByRole("button", { name: "Help" })
+    }
+
+    public get helpMenu(): Locator {
+        return this.page.getByRole("menu", { name: "Help" });
     }
 
     public get releasesButton(): Locator {
@@ -68,11 +107,11 @@ export default class HeaderComponent extends BasePage {
         return this.page.locator('//div[@id="about"]');
     }
 
-    private get graphsCountLoader(): Locator {
+    public get graphsCountLoader(): Locator {
         return this.page.getByTestId("graphsCountLoader");
     }
 
-    private get graphsCountValue(): Locator {
+    public get graphsCountValue(): Locator {
         return this.page.getByTestId("graphsCountValue");
     }
 
@@ -80,9 +119,9 @@ export default class HeaderComponent extends BasePage {
         await interactWhenVisible(this.falkorDBLogo, (el) => el.click(), "Click FalkorDB Logo");
     }
 
-    async clickOnGraphsButton(): Promise<void> {
+    async clickOnGraphsButton(expectedUrl: string = urls.graphUrl): Promise<void> {
         await interactWhenVisible(this.graphsButton, (el) => el.click(), "Click Graphs Button", 1000, 15);
-        await waitForURL(this.page, urls.graphUrl);
+        await waitForURL(this.page, expectedUrl);
     }
 
     async clickOnHelpBtn(): Promise<void> {

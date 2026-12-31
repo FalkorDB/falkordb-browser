@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
-import { Download, Locator, expect } from "@playwright/test";
+import { Download, Locator, Response, expect } from "@playwright/test";
+import type { FalkorDBCanvas, ViewportState } from "@falkordb/canvas";
 import {
   pollForElementContent,
   waitForElementToBeVisible,
@@ -13,6 +14,10 @@ import BasePage from "@/e2e/infra/ui/basePage";
 import urls from "../../config/urls.json";
 
 export type Element = "Node" | "Relation";
+
+/** Matches the requests that expand a node of `graphName`. */
+export const isNodeExpansionUrl = (graphName: string) => (url: URL): boolean =>
+  url.pathname.startsWith(`/api/graph/${encodeURIComponent(graphName)}/`) && url.searchParams.has("expansionLimit");
 
 export interface Box {
   x: number;
@@ -108,6 +113,10 @@ export default class GraphPage extends BasePage {
 
   public get uploadCancel(): Locator {
     return this.page.getByTestId("uploadGraphCancel");
+  }
+
+  public get removeSelectedCypherFileButton(): Locator {
+    return this.page.getByRole("button", { name: "Remove selected Cypher file" });
   }
 
   public get uploadDialog(): Locator {
@@ -453,7 +462,12 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("toast").getByRole("button", { name: "Undo" });
   }
 
-  // Wait for the canvas engine to report "stopped" status.
+  /**
+   * Wait for the canvas engine to report "stopped" and for the fit that follows it.
+   * The canvas schedules that fit (its `zoomToFitDelay`, 50 ms) no later than it
+   * reports "stopped", and it would undo a zoom or move a node about to be clicked.
+   * A page timer of the same length started afterwards fires after it.
+   */
   async waitForCanvasAnimationToEnd(timeout = 4500): Promise<void> {
     const canvasContainer = this.page.locator("falkordb-canvas");
     const canvasCount = await canvasContainer.count();
@@ -466,6 +480,9 @@ export default class GraphPage extends BasePage {
 
     await expect(this.canvasElement, `Canvas animation did not stop within ${timeout}ms`)
       .toHaveAttribute("data-engine-status", "stopped", { timeout });
+    await this.page.evaluate(() => new Promise<void>((resolve) => {
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())), 50);
+    }));
   }
 
   async getCanvasScaling(): Promise<{ scaleX: number; scaleY: number }> {
@@ -610,14 +627,70 @@ export default class GraphPage extends BasePage {
     });
   }
 
+  /** Where node `id` is once the pointer hits the renderer's inner canvas there and resolves to that node's
+   *  tooltip. The projected position can settle before the hit-test canvas catches up, so a click made from a
+   *  position snapshot alone can miss the node. */
+  protected async hittableNodePosition(id: number, action: string): Promise<{ screenX: number; screenY: number }> {
+    const caption = await this.page.evaluate((nodeId) => {
+      const canvas = document.querySelector("falkordb-canvas");
+      const node = canvas?.getGraphData().nodes.find((entry) => entry.id === nodeId);
+      const label = canvas?.getGraph()?.nodeLabel();
+      if (!node || typeof label !== "function") {
+        throw new Error(`Cannot read the canvas tooltip for node ${nodeId}`);
+      }
+      return String(label(node));
+    }, id);
+
+    const seen: { position?: { screenX: number; screenY: number } } = {};
+    await expect.poll(async () => {
+      const current = (await this.snapshotNodesScreenPositions())
+        .find((node) => node.id === id && node.isVisible);
+      seen.position = current;
+      if (!current) return null;
+      const receivesPointer = await this.canvasElement.evaluate((canvas, { screenX, screenY }) => {
+        const root = canvas.getRootNode();
+        if (!(root instanceof ShadowRoot)) {
+          throw new Error("Expected the 2D graph canvas to be inside a shadow root");
+        }
+        return document.elementFromPoint(screenX, screenY) === root.host
+          && root.elementFromPoint(screenX, screenY) === canvas;
+      }, current);
+      if (!receivesPointer) return null;
+
+      await this.page.mouse.move(current.screenX, current.screenY);
+      return (await this.nodeCanvasToolTip.filter({ visible: true }).allTextContents())[0] ?? "";
+    }, { message: `the pointer must hit the inner canvas and resolve to node ${id} before ${action}` }).toBe(caption);
+
+    if (!seen.position) throw new Error(`Node ${id} is no longer visible`);
+    return seen.position;
+  }
+
+  /**
+   * Moves the pointer to a canvas position. For a position on a node, waits until the canvas finds
+   * the closest one there, and returns where that node is now.
+   */
+  protected async pointAt(x: number, y: number): Promise<{ x: number; y: number }> {
+    const [closest] = (await this.snapshotNodesScreenPositions())
+      .map(({ id, screenX, screenY }) => ({ id, distance: Math.hypot(screenX - x, screenY - y) }))
+      .filter(({ distance }) => distance < 10)
+      .sort((first, second) => first.distance - second.distance);
+    if (!closest) {
+      await this.page.mouse.move(x, y);
+      return { x, y };
+    }
+    const { screenX, screenY } = await this.hittableNodePosition(closest.id, "the pointer acts on it");
+    return { x: screenX, y: screenY };
+  }
+
   /** Selects a canvas element. The app defers selection until the
    *  double-click window has passed, so this waits it out. `additive` holds
    *  Shift, which is what ForceGraph reads to extend a selection instead of
    *  replacing it; `mouse.click` takes no modifiers, so the key is held. */
   async elementClick(x: number, y: number, additive = false): Promise<void> {
+    const point = await this.pointAt(x, y);
     if (additive) await this.page.keyboard.down("Shift");
     try {
-      await this.page.mouse.click(x, y);
+      await this.page.mouse.click(point.x, point.y);
     } finally {
       if (additive) await this.page.keyboard.up("Shift");
     }
@@ -627,8 +700,56 @@ export default class GraphPage extends BasePage {
   /** Expands/collapses a node. The second click lands inside the double-click
    *  window, so the pending selection is cancelled and only the expand runs. */
   async elementDoubleClick(x: number, y: number): Promise<void> {
-    await this.page.mouse.dblclick(x, y);
+    const point = await this.pointAt(x, y);
+    await this.page.mouse.dblclick(point.x, point.y);
     await this.page.waitForTimeout(400);
+  }
+
+  async waitForCanvasNodeCount(count: number): Promise<void> {
+    await this.page.waitForFunction((expected) => {
+      const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+      return data?.nodes?.length === expected;
+    }, count);
+  }
+
+  /** Shows only the `Hub` node called `name`, expands it and returns the answer to its expansion. */
+  async queryAndExpandHub(graphName: string, name: string): Promise<Response> {
+    await this.insertQuery(`MATCH (hub:Hub {name:'${name}'}) RETURN hub LIMIT 1`);
+    await this.clickRunQuery(false);
+    // By name: the canvas may still show the single node of the previous query.
+    await this.page.waitForFunction((hub) => {
+      const nodes = (window as unknown as { graph?: () => { nodes?: { data?: { name?: string } }[] } }).graph?.().nodes;
+      return nodes?.length === 1 && nodes[0].data?.name === hub;
+    }, name);
+    await this.clickCenterControl();
+    const [node] = await this.readNodesScreenPositions();
+    const matchesExpansion = isNodeExpansionUrl(graphName);
+    const expansion = this.page.waitForResponse((response) =>
+      response.request().method() === "GET" && matchesExpansion(new URL(response.url())));
+    await this.elementDoubleClick(node.screenX, node.screenY);
+    return expansion;
+  }
+
+  /** Makes the canvas refuse 2D from the moment an expansion is answered, so its result cannot be drawn. */
+  async failSwitchTo2DDuringExpansion(isExpansion: (url: URL) => boolean): Promise<void> {
+    await this.page.route(isExpansion, async (route) => {
+      const response = await route.fetch();
+      await this.page.evaluate(() => {
+        const canvas = document.querySelector("falkordb-canvas");
+        if (!canvas) throw new Error("The canvas is not mounted");
+        canvas.setDimension = async () => { throw new Error("2D is unavailable"); };
+      });
+      await route.fulfill({ response });
+    });
+  }
+
+  /** The warnings that an expansion did not, or may not, show every neighbor. */
+  public get expansionWarning(): Locator {
+    return this.toast.filter({ hasText: /Expansion (?:limited|may be incomplete)/ });
+  }
+
+  async closeExpansionWarning(): Promise<void> {
+    await this.expansionWarning.locator("[toast-close]").click();
   }
 
   async getNodesCount(): Promise<string | null> {
@@ -828,11 +949,11 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("graphTab");
   }
 
-  private get tableTab(): Locator {
+  public get tableTab(): Locator {
     return this.page.getByTestId("tableTab");
   }
 
-  protected get schemaTab(): Locator {
+  public get schemaTab(): Locator {
     return this.page.getByTestId("schemaTab");
   }
 
@@ -859,6 +980,10 @@ export default class GraphPage extends BasePage {
 
   public get editorMaximize(): Locator {
     return this.page.getByTestId(`editorMaximize`);
+  }
+
+  public get editorMinimize(): Locator {
+    return this.page.getByTestId("editorMinimize");
   }
 
   // QUERY HISTORY
@@ -1324,6 +1449,37 @@ export default class GraphPage extends BasePage {
     });
   }
 
+  private get graphCanvas(): Locator {
+    return this.graphCanvasWrapper.locator("falkordb-canvas");
+  }
+
+  async getCanvasNodesCount(): Promise<number> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getGraphData().nodes.length);
+  }
+
+  async getCanvasViewport(): Promise<ViewportState> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getViewport());
+  }
+
+  async setCanvasViewport(viewport: ViewportState): Promise<void> {
+    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).setViewport(target), viewport);
+  }
+
+  /** Records the rounded `centerX` of every viewport the app applies from now on; returns a reader for them. */
+  async recordCanvasViewports(): Promise<() => Promise<number[]>> {
+    const applied = await this.graphCanvas.evaluateHandle((element) => {
+      const canvas = element as FalkorDBCanvas;
+      const setViewport = canvas.setViewport.bind(canvas);
+      const centers: number[] = [];
+      canvas.setViewport = (viewport) => {
+        if (viewport) centers.push(Math.round(viewport.centerX));
+        setViewport(viewport);
+      };
+      return centers;
+    });
+    return () => applied.jsonValue();
+  }
+
   /**
    * Click the `index`th node while the canvas is in 3D, at its projected
    * screen position. Returns the node's id.
@@ -1406,6 +1562,30 @@ export default class GraphPage extends BasePage {
       (el) => el.click(),
       "Zoom Out Control"
     );
+  }
+
+  async offsetViewportFromNode(id: number, x: number, y: number): Promise<void> {
+    await this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, offset) => {
+      const canvas = element as FalkorDBCanvas;
+      const node = canvas.getGraphData().nodes.find(item => item.id === offset.id);
+      const viewport = canvas.getViewport();
+      if (!node || node.x === undefined || node.y === undefined || !viewport) {
+        throw new Error("Cannot position viewport without a rendered node");
+      }
+      canvas.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
+    }, { id, x, y });
+  }
+
+  async getNodeViewport(id: number): Promise<{
+    centerX: number; centerY: number; zoom: number; nodeX: number; nodeY: number;
+  } | null> {
+    return this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, nodeId) => {
+      const canvas = element as FalkorDBCanvas;
+      const node = canvas.getGraphData().nodes.find(item => item.id === nodeId);
+      const viewport = canvas.getViewport();
+      if (!node || node.x === undefined || node.y === undefined || !viewport) return null;
+      return { ...viewport, nodeX: node.x, nodeY: node.y };
+    }, id);
   }
 
   async clickCenterControl(): Promise<void> {
@@ -1946,6 +2126,10 @@ export default class GraphPage extends BasePage {
     await this.uploadFileInput.setInputFiles(file);
   }
 
+  async clickRemoveSelectedCypherFile(): Promise<void> {
+    await this.removeSelectedCypherFileButton.click();
+  }
+
   /** Submit the upload form without waiting for the outcome (e.g. a failure that keeps the dialog open). */
   async submitUpload(): Promise<void> {
     await interactWhenVisible(
@@ -2197,7 +2381,7 @@ export default class GraphPage extends BasePage {
     toX: number,
     toY: number
   ): Promise<void> {
-    await this.page.mouse.move(fromX, fromY);
+    await this.pointAt(fromX, fromY);
     await this.page.mouse.down();
     await this.page.mouse.move(toX, toY);
     await this.page.mouse.up();

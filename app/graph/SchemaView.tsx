@@ -7,7 +7,6 @@ import { NODE_SIZE } from "@falkordb/canvas";
 import { useToast } from "@/components/ui/use-toast";
 import ForceGraph from "@/app/components/ForceGraph";
 import {
-    CANVAS_AUTO_ZOOM_DELAY,
     CanvasLayout,
     GraphData,
     GraphRef,
@@ -24,6 +23,7 @@ import {
     getSchema,
     isAbortError,
 } from "@/lib/utils";
+import { isCanvasCameraSettled } from "@/lib/canvasCamera";
 import { normalizeDimension, normalizeDirection, normalizeLayout, type SchemaViewMeta } from "@/lib/useGraphTabs";
 import {
     BrowserSettingsContext,
@@ -473,11 +473,6 @@ function SchemaGraph({ cacheKey, storedMeta, selectedElements, setSelectedElemen
     // an effect here would only get to act after the canvas had already re-laid
     // the graph out.
     const renderedGraphRef = useRef(schemaGraph);
-    // A restored viewport only reaches the canvas for good once the zoomToFit
-    // that `setData` schedules has been overridden. Until then the canvas still
-    // reports the fit, so reading the camera back would save the very frame the
-    // restore is undoing.
-    const restorePendingUntilRef = useRef(graphData ? Date.now() + CANVAS_AUTO_ZOOM_DELAY : 0);
 
     if (renderedGraphRef.current !== schemaGraph) {
         renderedGraphRef.current = schemaGraph;
@@ -487,9 +482,10 @@ function SchemaGraph({ cacheKey, storedMeta, selectedElements, setSelectedElemen
         const positions = canvas ? captureCanvasLayout(canvas)?.positions : undefined;
 
         if (canvas && positions?.length) {
-            if (Date.now() >= restorePendingUntilRef.current) setViewport(canvas.getViewport());
+            // The relationships often arrive before the labels have been fitted.
+            // Saving the camera then would put that unfitted view back over the fit.
+            if (isCanvasCameraSettled(canvas)) setViewport(canvas.getViewport());
 
-            restorePendingUntilRef.current = Date.now() + CANVAS_AUTO_ZOOM_DELAY;
             setGraphData({ data: convertToCanvasData(schemaGraph.Elements, SCHEMA_NODE_SHAPE), positions });
         }
     }

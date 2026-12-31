@@ -1,9 +1,9 @@
 'use client';
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { withQuery } from "@/lib/editorEchoes";
+import { flushSync } from "react-dom";
 import * as monaco from "monaco-editor";
-import { Monaco } from "@monaco-editor/react";
 import { useTheme } from "next-themes";
 import { Download, History, Info, ListChecks, ListX, Star, StarX, Trash2, X } from "lucide-react";
 import { cn, getConnectionEpoch, getTheme, Query } from "@/lib/utils";
@@ -16,11 +16,11 @@ import Button from "../components/ui/Button";
 import HelpTip from "../components/ui/HelpTip";
 import EditorComponent from "../components/EditorComponent";
 import { LanguageConfig } from "../components/EditorComponent";
-import { CYPHER_LANGUAGE_NAME, STATIC_SUGGESTIONS } from "../components/CypherEditor";
-import { extractVariableCandidates } from "@/lib/cypherSuggestions";
+import { CYPHER_LANGUAGE_NAME } from "../components/CypherEditor";
+import { getHistorySuggestions } from "../components/cypherSuggestionItems";
 import { udfFunctionNames } from "@/lib/cypherLang";
 import useIsMobile from "@/lib/useIsMobile";
-import { createFalkorCypherEngine, attachGrammarLinting, registerGrammarCodeActions, getGrammarDiagnostics, toCompletionItems, type FalkorSchema } from "@/lib/falkordb-cypher";
+import { createFalkorCypherEngine, attachGrammarLinting, registerGrammarCodeActions, getGrammarDiagnostics, type FalkorSchema } from "@/lib/falkordb-cypher";
 import PaginationList from "../components/PaginationList";
 import { GraphContext, HistoryQueryContext, IndicatorContext, QueryLoadingContext, UDFContext, AiFixContext } from "../components/provider";
 import useQueryPreflight from "../components/useQueryPreflight";
@@ -44,8 +44,7 @@ const buildCypherBatch = (queries: Query[]) => queries.map(query => {
 interface Props {
     onClose: () => void;
     graphName: string;
-    /** Optional: language config from the main Cypher editor. When provided, the
-     *  history editor shares the same suggestion logic (same schema, same sorting). */
+    /** The main editor's suggestion logic and sorting, once that editor has published it. */
     languageConfig?: LanguageConfig;
 }
 
@@ -85,6 +84,8 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
     const [activeFilters, setActiveFilters] = useState<string[]>([]);
     const [favFilter, setFavFilter] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
+    // Any synchronous update also renders the edits still queued behind it.
+    const [, renderPendingEdits] = useReducer((count: number) => count + 1, 0);
     const [tab, setTab] = useState<Tab>("text");
     // Timestamps, not query text: the same text can be run many times, and text-keyed
     // selection makes delete/export/un-fav hit every repeat. `timestamp` is already the
@@ -108,13 +109,11 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
 
     // Refs so getSuggestions closure always reads fresh values without recreating the config
     const currentQueryRef = useRef(selectedHistoryQuery);
-    const graphRef = useRef(graph);
     const graphNameRef = useRef(graphName);
     useEffect(() => { currentQueryRef.current = selectedHistoryQuery; }, [selectedHistoryQuery]);
-    useEffect(() => { graphRef.current = graph; }, [graph]);
     useEffect(() => { graphNameRef.current = graphName; }, [graphName]);
-    // Keep the engine schema in sync so completion (once the grammar is generated)
-    // sees this graph's labels, relationship types, property keys, and UDFs.
+    // Keep the engine schema in sync so this editor's linting sees this graph's
+    // labels, relationship types, property keys, and UDFs.
     useEffect(() => {
         engineSchemaRef.current = {
             labels: Array.from(graph.GraphInfo.Labels.keys()).filter(Boolean) as string[],
@@ -124,95 +123,22 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
         };
     }, [graph, udfList]);
 
-    const udfSuggestions = useMemo(() =>
-        udfList.flatMap(([, libName, , functions]) =>
-            functions.map((fn: string) => ({
-                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                insertText: `${libName}.${fn}(\${0})`,
-                label: `${libName}.${fn}()`,
-                kind: monaco.languages.CompletionItemKind.Function,
-                detail: '(udf function)',
-            }))
-        ), [udfList]);
-    const udfSuggestionsRef = useRef(udfSuggestions);
-    useEffect(() => { udfSuggestionsRef.current = udfSuggestions; }, [udfSuggestions]);
-
-    // Stable language config — getSuggestions reads from refs so it never needs recreation.
-    // Shows graph-based suggestions (labels, relationships, property keys) only when the
-    // query’s graph name matches the currently selected graph.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    const historyLanguageConfig = useMemo((): LanguageConfig => ({
-        triggerCharacters: ['.'],
-        getSuggestions: async (monacoInstance: Monaco, context, model, position) => {
-            const g = graphRef.current;
-            const graphMatches = currentQueryRef.current?.graphName === graphNameRef.current;
-            const udfs = udfSuggestionsRef.current;
-
-            // Dot-triggered: property keys only (when graph matches)
-            if (context?.triggerCharacter === '.') {
-                if (!graphMatches) return [];
-                return (g.GraphInfo.PropertyKeys ?? []).map(key => ({
-                    insertText: key,
-                    label: key,
-                    kind: monacoInstance.languages.CompletionItemKind.Property,
-                    detail: '(property key)',
-                }));
-            }
-
-            // EditorComponent always overwrites `range`; use a loose type to avoid
-            // the strict `range` requirement on every push.
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const items: any[] = [...STATIC_SUGGESTIONS, ...udfs];
-
-            // Bound variables from the currently displayed query
-            const queryText = currentQueryRef.current?.text ?? "";
-            extractVariableCandidates(queryText).forEach(v => {
-                items.push({
-                    insertText: v,
-                    label: v,
-                    kind: monacoInstance.languages.CompletionItemKind.Variable,
-                    detail: '(variable)',
-                });
-            });
-
-            if (graphMatches) {
-                g.GraphInfo.Labels.forEach((_, name) => {
-                    if (!name) return;
-                    items.push({ insertText: name, label: name, kind: monacoInstance.languages.CompletionItemKind.Class, detail: '(label)' });
-                });
-                g.GraphInfo.Relationships.forEach((_, name) => {
-                    if (!name) return;
-                    items.push({ insertText: name, label: name, kind: monacoInstance.languages.CompletionItemKind.Interface, detail: '(relationship type)' });
-                });
-                (g.GraphInfo.PropertyKeys ?? []).forEach(key => {
-                    items.push({ insertText: key, label: key, kind: monacoInstance.languages.CompletionItemKind.Property, detail: '(property key)' });
-                });
-            }
-
-            // Grammar-aware completions from the engine (inert until the ANTLR
-            // grammar is generated), merged in and deduped by label.
-            if (model && position) {
-                const engineItems = toCompletionItems(monacoInstance, engineRef.current.getCompletions(model.getValue(), position.lineNumber, position.column - 1));
-                const seen = new Set(items.map(s => (typeof s.label === 'string' ? s.label : s.label.label)));
-                engineItems.forEach(s => {
-                    const l = typeof s.label === 'string' ? s.label : s.label.label;
-                    if (!seen.has(l)) items.push(s);
-                });
-            }
-
-            return items;
-        },
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }), []);
-
-    // Monaco tokenization is global per language id. If we pass through
-    // monarchTokensProvider from the main editor config here, mounting this
-    // history editor can clobber the main editor tokenizer registration.
-    const historyEditorLanguageConfig = useMemo((): LanguageConfig => {
-        if (!sharedLanguageConfig) return historyLanguageConfig;
+    // Monaco tokenization is global per language id; do not replace the main
+    // editor's tokenizer when mounting the history editor.
+    const historyEditorLanguageConfig = useMemo((): LanguageConfig | undefined => {
+        if (!sharedLanguageConfig) return undefined;
         const { monarchTokensProvider: _monarchTokensProvider, ...safeConfig } = sharedLanguageConfig;
-        return safeConfig;
-    }, [sharedLanguageConfig, historyLanguageConfig]);
+        const getSuggestions = safeConfig.getSuggestions;
+        if (!getSuggestions) return safeConfig;
+        return {
+            ...safeConfig,
+            getSuggestions: (...args) => getHistorySuggestions(() => getSuggestions(...args), () => ({
+                query: currentQueryRef.current,
+                selectedGraph: graphNameRef.current,
+                connectionEpoch: getConnectionEpoch(),
+            })),
+        };
+    }, [sharedLanguageConfig]);
 
     const afterSearchCallback = useCallback((newFilteredList: Query[]) => {
         setVisibleQueries(newFilteredList);
@@ -352,13 +278,19 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
         const lintDisposable = attachGrammarLinting(monaco, e, engineRef.current, setIsQueryValid);
         e.onDidDispose(() => lintDisposable.dispose());
 
+        const submitFromKeyboard = () => {
+            // The last edit may not have rendered yet, and Run would then send the text before it.
+            flushSync(renderPendingEdits);
+            submitQuery.current?.click();
+        };
+
         const actions: monaco.IDisposable[] = [];
 
         actions.push(e.addAction({
             id: 'run-history-shortcut',
             label: 'Run query',
             keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
-            run: () => { submitQuery.current?.click(); },
+            run: submitFromKeyboard,
         }));
 
         actions.push(e.addAction({
@@ -383,9 +315,7 @@ export default function QueryHistoryPanel({ onClose, graphName, languageConfig: 
             label: 'Submit Query',
             keybindings: [monaco.KeyCode.Enter],
             contextMenuOrder: 1.5,
-            run: async () => {
-                submitQuery.current?.click();
-            },
+            run: submitFromKeyboard,
             precondition: '!suggestWidgetVisible',
         }));
 

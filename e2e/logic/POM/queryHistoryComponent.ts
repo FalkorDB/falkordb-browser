@@ -142,17 +142,68 @@ export default class QueryHistory extends GraphPage {
         await interactWhenVisible(this.queryHistoryButton, (el) => el.click(), `query history button`);
     }
 
+    // Monaco picks Ctrl or Cmd from the user agent, and Playwright's desktop devices report
+    // Windows on every OS, so the run shortcut is Ctrl+Enter here even on a Mac.
     async pressMainEditorRunShortcut(): Promise<void> {
-        await this.page.keyboard.press("ControlOrMeta+Enter");
+        await this.page.keyboard.press("Control+Enter");
+    }
+
+    async blurMainEditor(): Promise<void> {
+        await this.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    }
+
+    /** Focuses the main editor and types `text` in the same task, so nothing can render in between unless the app forces it. */
+    async focusMainEditorAndType(text: string): Promise<void> {
+        await this.page.evaluate((typed) => {
+            const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+            const container = document.querySelector('[data-testid="editorContainer"]');
+            const editor = m?.editor.getEditors().find((e) => container?.contains(e.getContainerDomNode()));
+            if (!editor) throw new Error("Monaco editor not found");
+            editor.focus();
+            editor.trigger("keyboard", "type", { text: typed });
+        }, text);
+    }
+
+    /** Clicks the main editor's one-line view, after its text, and types `text`. */
+    async clickMainEditorLineAndType(text: string): Promise<void> {
+        await this.editorContainer.click({ position: { x: 60, y: 10 } });
+        await this.page.keyboard.type(text);
+    }
+
+    /** Types `text` at the end of the focused editor and presses `key` right after it, with nothing in between. */
+    async typeAtEndAndPress(text: string, key: string): Promise<void> {
+        await this.page.keyboard.press("Control+End");
+        await this.page.keyboard.type(text);
+        await this.page.keyboard.press(key);
+    }
+
+    /** Opens the main editor in its fullscreen dialog and closes it again. */
+    async maximizeAndMinimizeEditor(): Promise<void> {
+        await interactWhenVisible(this.editorMaximize, (el) => el.click(), "maximize editor");
+        await expect(this.dialogEditor).toBeVisible();
+        await this.clickMinimizeEditorDialog();
+        await expect(this.dialogEditor).toBeHidden();
+    }
+
+    /** Closes every open dialog. Escape can go to a layer above the dialog first, so press it until none is left. */
+    async closeDialogs(): Promise<void> {
+        await expect(async () => {
+            await this.page.keyboard.press("Escape");
+            await expect(this.editorDialog).toHaveCount(0, { timeout: 500 });
+        }).toPass();
     }
 
     async pressHistoryEditorRunShortcut(): Promise<void> {
         await this.historyPanelEditor.click();
-        await this.page.keyboard.press("ControlOrMeta+Enter");
+        await this.page.keyboard.press("Control+Enter");
     }
 
     async clickSelectQueryInHistory(queryNumber: string): Promise<void> {           
         await interactWhenVisible(this.selectQueryHistory(queryNumber), (el) => el.click(), `query history button`);
+    }
+
+    async doubleClickHistoryQuery(query: string): Promise<void> {
+        await this.selectQueryHistoryButton(query).dblclick();
     }
 
     /** Runs each query in turn from the main editor, leaving the history panel closed. */
@@ -177,9 +228,13 @@ export default class QueryHistory extends GraphPage {
     }
 
     async addHistoryQueryToFavorites(query: string, name: string): Promise<void> {
-        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
+        await this.clickHistoryFavorite(query);
         await interactWhenVisible(this.favoriteDialog.getByPlaceholder("Favorite name"), (el) => el.fill(name), "favorite name");
         await interactWhenVisible(this.favoriteDialog.getByRole("button", { name: "Save" }), (el) => el.click(), "save favorite");
+    }
+
+    async clickHistoryFavorite(query: string): Promise<void> {
+        await interactWhenVisible(this.historyFavButton(query), (el) => el.click(), `favorite star of ${query}`);
     }
 
     async clickHistoryFavFilter(): Promise<void> {
@@ -326,7 +381,7 @@ export default class QueryHistory extends GraphPage {
         return this.page.locator('[role="dialog"] .monaco-editor').first();
     }
 
-    /** The fullscreen dialog, opened by the editor's Maximize button. */
+    /** An open dialog, e.g. the fullscreen one opened by the editor's Maximize button. */
     public get editorDialog(): Locator {
         return this.page.getByRole("dialog");
     }
@@ -347,6 +402,13 @@ export default class QueryHistory extends GraphPage {
     /** Click inside the history panel Monaco editor to give it focus. */
     async clickHistoryPanelEditor(): Promise<void> {
         await interactWhenVisible(this.historyPanelEditor, (el) => el.click(), `history panel editor`);
+    }
+
+    /** Replaces the history panel editor's text with real key presses, which is what opens its suggestions. */
+    async typeInHistoryPanelEditor(text: string): Promise<void> {
+        await this.historyPanelEditor.getByRole("textbox").focus();
+        await this.page.keyboard.press("Control+a");
+        await this.page.keyboard.type(text);
     }
 
     /** Open the Monaco find widget in the focused editor via Ctrl+F. */

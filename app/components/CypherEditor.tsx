@@ -7,7 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { withQuery } from "@/lib/editorEchoes";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Monaco } from "@monaco-editor/react";
-import { SetStateAction, Dispatch, useEffect, useLayoutEffect, useRef, useState, useContext, useMemo, useCallback } from "react";
+import { SetStateAction, Dispatch, useEffect, useLayoutEffect, useRef, useState, useContext, useMemo, useCallback, useReducer } from "react";
+import { flushSync } from "react-dom";
 import * as monaco from "monaco-editor";
 import { History, Info, Maximize2, Minimize2, MoreHorizontal, Play, Sparkles, X } from "lucide-react";
 import useRouter from "@/lib/useAppRouter";
@@ -18,6 +19,7 @@ import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, HistoryQuery, prep
 import { BUILTIN_FUNCTIONS, CYPHER_KEYWORDS, FALLBACK_PROCEDURE_NAMES, udfFunctionNames } from "@/lib/cypherLang";
 import { codeActionEditsForMarkers, analyzeSchemaWarnings, type EditorDiagnostic } from "@/lib/cypherDiagnostics";
 import { extractVariableCandidates } from "@/lib/cypherSuggestions";
+import { isGraphMetadata } from "./cypherSuggestionItems";
 import { createFalkorCypherEngine, attachGrammarLinting, registerGrammarCodeActions, getGrammarDiagnostics, toCompletionItems, type FalkorSchema } from "@/lib/falkordb-cypher";
 import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
 import { detectProviderFromModel, getProviderDisplayName } from "@/lib/ai-provider-utils";
@@ -168,12 +170,16 @@ function disableCompactEditorShortcuts(e: monaco.editor.IStandaloneCodeEditor) {
 // Registers Shift+Enter for all CypherEditor instances.
 // Escape is registered separately per editor context (see handleEditorDidMount).
 function registerUniversalEditorBindings(e: monaco.editor.IStandaloneCodeEditor) {
-    /* eslint-disable no-bitwise */
     // Shift+Enter: always insert a raw newline regardless of suggest widget state.
-    e.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
-        e.trigger('keyboard', 'type', { text: '\n' });
+    // An action, not a command: commands apply to every editor on the page and outlive this one.
+    const newlineShortcut = e.addAction({
+        id: 'insert-newline',
+        label: 'Insert newline',
+        // eslint-disable-next-line no-bitwise
+        keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+        run: () => { e.trigger('keyboard', 'type', { text: '\n' }); },
     });
-    /* eslint-enable no-bitwise */
+    e.onDidDispose(() => newlineShortcut.dispose());
 }
 
 export default function CypherEditor({ graph, graphName, historyQuery, maximize, setMaximize, runQuery, setHistoryQuery, editorKey, isQueryLoading, onLanguageConfig }: Props) {
@@ -277,6 +283,8 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
 
     const [lineNumber, setLineNumber] = useState(1);
     const [blur, setBlur] = useState(false);
+    // Any synchronous update also renders the edits still queued behind it.
+    const [, renderPendingEdits] = useReducer((count: number) => count + 1, 0);
     const [editorMountVersion, setEditorMountVersion] = useState(0);
     const [schemaLabelsVersion, setSchemaLabelsVersion] = useState(0);
     // Bumped when the procedure fetch settles: procedures live in a ref, so the
@@ -591,7 +599,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 detail: '(function)',
             }));
             cachedSuggestionsRef.current = [];
-            if (monacoRef.current) updateTokenizer(monacoRef.current);
+            if (monacoRef.current) updateTokenizerRef.current?.(monacoRef.current);
             setProceduresVersion(v => v + 1);
         };
 
@@ -634,7 +642,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             // on the next autocomplete trigger.
             cachedSuggestionsRef.current = [];
             if (monacoRef.current) {
-                updateTokenizer(monacoRef.current);
+                updateTokenizerRef.current?.(monacoRef.current);
             }
             setProceduresVersion(v => v + 1);
         }).catch(() => {
@@ -1051,6 +1059,11 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
         });
     };
 
+    // The procedure fetch outlives the render that started it, and that render's
+    // updateTokenizer would rebuild the schema from labels read before they loaded.
+    const updateTokenizerRef = useRef<typeof updateTokenizer | null>(null);
+    updateTokenizerRef.current = updateTokenizer;
+
     // Invalidate the suggestion cache and rebuild the tokenizer when the graph, its info, or UDFs change.
     useEffect(() => {
         cachedSuggestionsRef.current = [];
@@ -1139,7 +1152,8 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                     resultItems.push({ remainder, isNamespace });
                 };
 
-                fullSug.forEach(s => {
+                // A label or property key may contain a dot; it is not a namespace.
+                fullSug.filter(s => !isGraphMetadata(s)).forEach(s => {
                     const rawLabel = (typeof s.label === 'string' ? s.label : s.label.label) as string;
                     // Case-insensitive: procedure/function namespaces are case-insensitive
                     // in FalkorDB (algo.SPpaths = ALGO.SPPATHS). Slice uses length so the
@@ -1211,6 +1225,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                         const partial = typedPath.slice(dotIdx + 1);           // 'sp'
 
                         const items = fullSug.filter(s => {
+                            if (isGraphMetadata(s)) return false;
                             const lbl = typeof s.label === 'string' ? s.label : s.label.label;
                             if (!lbl.toLowerCase().startsWith(namespacePart.toLowerCase())) return false;
                             // Also require the remainder to start with the typed partial so
@@ -1387,7 +1402,17 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 placeholderRef.current.style.display = 'none';
             }
 
-            setBlur(false);
+            // Rendered before the next key: the blurred editor shows newlines as spaces and
+            // ignores edits, so typing in that gap would be lost.
+            const blurredText = e.getValue();
+            flushSync(() => setBlur(false));
+            // A click places the caret after this, using its position in the one-line text.
+            if (e.getValue() !== blurredText) {
+                queueMicrotask(() => {
+                    const end = e.getModel()?.getFullModelRange().getEndPosition();
+                    if (end) e.setPosition(end);
+                });
+            }
         });
 
         e.onDidBlurEditorText(() => {
@@ -1436,11 +1461,22 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             },
         });
 
-        // eslint-disable-next-line no-bitwise
-        e.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+        const submitFromKeyboard = () => {
+            // The last edit may not have rendered yet, and Run would then send the text before it.
+            flushSync(renderPendingEdits);
             if (indicatorRef.current === "offline" || !queryRef.current || !graphNameRef.current || tutorialOpenRef.current) return;
             submitQuery.current?.click();
+        };
+
+        // An action for the same reason as Shift+Enter above.
+        const runShortcut = e.addAction({
+            id: 'run-shortcut',
+            label: 'Run query',
+            // eslint-disable-next-line no-bitwise
+            keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+            run: submitFromKeyboard,
         });
+        e.onDidDispose(() => runShortcut.dispose());
 
         // The compact bar uses Enter to submit and Up/Down to navigate history.
         // The fullscreen dialog editor (onEscape defined) should have standard
@@ -1452,10 +1488,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 // eslint-disable-next-line no-bitwise
                 keybindings: [monaco.KeyCode.Enter],
                 contextMenuOrder: 1.5,
-                run: async () => {
-                    if (indicatorRef.current === "offline" || !queryRef.current || !graphNameRef.current || tutorialOpenRef.current) return;
-                    submitQuery.current?.click();
-                },
+                run: submitFromKeyboard,
                 precondition: '!suggestWidgetVisible',
             });
 

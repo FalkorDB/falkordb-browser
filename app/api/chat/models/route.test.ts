@@ -213,6 +213,35 @@ test("reports local connection failures and cancelled requests", async (t) => {
     assert.match((await unavailable.json()).error, /Could not connect to Ollama at http:\/\/localhost:11434/);
 });
 
+test("times out stalled live model requests", async (t) => {
+    session();
+    t.mock.method(console, "error", () => {});
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => { markFetchStarted = resolve; });
+    let fetchSignal: AbortSignal | null | undefined;
+    t.mock.method(globalThis, "fetch", async (_input: string | URL | Request, init?: RequestInit) => {
+        fetchSignal = init?.signal;
+        markFetchStarted();
+        return await new Promise<Response>((_resolve, reject) => {
+            fetchSignal?.addEventListener("abort", () => reject(fetchSignal?.reason), { once: true });
+        });
+    });
+
+    const pending = POST(post({ key: "sk-test" }));
+    await fetchStarted;
+    t.mock.timers.tick(3_999);
+    assert.equal(fetchSignal?.aborted, false);
+
+    t.mock.timers.tick(1);
+    assert.equal(fetchSignal?.aborted, true);
+    const response = await pending;
+    assert.equal(response.status, 504);
+    assert.deepEqual(await response.json(), {
+        error: "Timed out loading live OpenAI models. Check the endpoint and try again.",
+    });
+});
+
 test("passes on a temporary refusal as 503 instead of calling it unauthorized", async () => {
     globalThis.__modelRouteSession = async () => NextResponse.json({ message: "Please try again." }, { status: 503 });
     for (const response of [await GET(new NextRequest("http://localhost/api/chat/models")), await POST(post({ source: "local" }))]) {

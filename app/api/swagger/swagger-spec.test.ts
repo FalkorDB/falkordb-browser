@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { z } from "zod";
 import swaggerSpec from "./swagger-spec.ts";
-import { fixRequest, optimizeRequest } from "../validate-body.ts";
+import { DEFAULT_NODE_EXPANSION_LIMIT, parseNodeExpansionLimit } from "../../../lib/graphExpansion.ts";
+import { createGraphElement, fixRequest, optimizeRequest } from "../validate-body.ts";
 
 type JsonSchema = {
   [key: string]: unknown;
@@ -52,6 +53,57 @@ describe("AI assistance OpenAPI documentation", () => {
     assert.equal(optimize.responses["500"].description, "Internal server error");
     // A local endpoint that redirects is refused (requestAiCompletion).
     for (const operation of [fix, optimize]) assert.match(operation.responses["502"].description, /redirect/);
+  });
+});
+
+describe("Tutorial graph write OpenAPI documentation", () => {
+  it("places the event stream description in the schema", () => {
+    const stream = swaggerSpec.paths["/api/graph/{graph}"].post.responses["200"].content["text/event-stream"];
+    assert.equal(stream.schema.description, "Query errors use an error event with {message,status}.");
+    assert.equal(Object.hasOwn(stream, "description"), false);
+  });
+
+  it("documents batch upload and element creation requests", () => {
+    const upload = swaggerSpec.paths["/api/graph/{graph}/upload"].post;
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    assert.deepEqual(upload.requestBody.content["application/json"].schema.required, ["fileId"]);
+    assert.match(upload.responses["404"].description, /STAGED_UPLOAD_MISSING.*check the graph/i);
+    assert.deepEqual(element.requestBody.content["application/json"].schema.required, ["type", "label", "attributes"]);
+  });
+
+  it("documents that string attribute names and values cannot be empty", () => {
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    const alternatives = element.requestBody.content["application/json"].schema.properties.attributes.items.items.oneOf;
+    assert.equal((alternatives[0] as JsonSchema).minLength, 1);
+    assert.deepEqual(alternatives.map(alternative => alternative.type), ["string", "number", "boolean"]);
+  });
+
+  it("documents that only the value of an attribute may be a number or a boolean", () => {
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    const tuple = element.requestBody.content["application/json"].schema.properties.attributes.items;
+    assert.match(tuple.description, /name must be a non-empty string; the value may be a non-empty string, a number or a boolean/);
+    const accepts = (attribute: unknown[]) => createGraphElement.safeParse({ type: true, label: [], attributes: [attribute] }).success;
+    for (const value of ["text", 42, false]) assert.equal(accepts(["name", value]), true);
+    for (const name of ["", 42, false]) assert.equal(accepts([name, "text"]), false);
+  });
+
+});
+
+describe("Node expansion OpenAPI documentation", () => {
+  it("documents the bounds and default that parseNodeExpansionLimit applies", () => {
+    const { schema } = swaggerSpec.paths["/api/graph/{graph}/{element}"].get.parameters
+      .find(parameter => parameter.name === "expansionLimit")!;
+    assert.ok(schema.minimum !== undefined && schema.maximum !== undefined);
+    assert.equal(schema.default, DEFAULT_NODE_EXPANSION_LIMIT);
+    for (const limit of [schema.minimum, schema.maximum]) assert.equal(parseNodeExpansionLimit(String(limit)), limit);
+    assert.throws(() => parseNodeExpansionLimit(String(schema.maximum + 1)), RangeError);
+  });
+});
+
+describe("Token creation OpenAPI documentation", () => {
+  it("documents when a token does not expire", () => {
+    assert.match(swaggerSpec.paths["/api/auth/tokens/credentials"].post.description,
+      /non-expiring when `expiresAt` is absent or `null` and `ttlSeconds` is omitted/);
   });
 });
 

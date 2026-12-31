@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import useRouter from "@/lib/useAppRouter";
 import { useSettingsParams } from "@/lib/useUrlParams";
 import { RotateCcw, MonitorPlay, ChevronRight, PlusCircle, Trash2, Info, Eye, EyeOff, Pencil, KeyRound, CheckCircle2, Loader2, Cloud, Laptop, Server, Minus, Plus } from "lucide-react";
 import { getQuerySettingsNavigationToast } from "@/components/ui/toaster";
-import { areCaptionKeysEqual, cn, getActiveConnectionIdGlobal, getConnectionEpoch, getDefaultQuery } from "@/lib/utils";
+import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, getDefaultQuery } from "@/lib/utils";
 import { useToast } from "@/components/ui/use-toast";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
@@ -44,6 +44,10 @@ export default function BrowserSettings() {
                     newLimit,
                     setNewLimit,
                 },
+                expansionLimitSettings: {
+                    newExpansionLimit,
+                    setNewExpansionLimit,
+                },
                 newRunDefaultQuery,
                 setNewRunDefaultQuery,
                 newDefaultQuery,
@@ -71,6 +75,7 @@ export default function BrowserSettings() {
                 setDefaultQuery,
                 timeout: timeoutValue,
                 limitSettings: { limit },
+                expansionLimitSettings: { expansionLimit },
             },
             userExperienceSettings: {
                 captionKeysSettings: { captionsKeys, showPropertyKeyPrefix },
@@ -83,7 +88,8 @@ export default function BrowserSettings() {
             graphInfo: { maxItemsForSearch },
         },
         hasChanges,
-        setHasChanges,
+        draftsReady,
+        setDraftsReady,
         resetSettings,
         saveSettings,
         replayTutorial,
@@ -98,7 +104,6 @@ export default function BrowserSettings() {
     const router = useRouter();
 
     const [isResetting, setIsResetting] = useState(false);
-    const [draftsReady, setDraftsReady] = useState(false);
     const [modelDisplayNames, setModelDisplayNames] = useState<string[]>([]);
     const [isLoadingModels, setIsLoadingModels] = useState(false);
     const [isManualLocalModelLoad, setIsManualLocalModelLoad] = useState(false);
@@ -363,6 +368,7 @@ export default function BrowserSettings() {
         setNewDefaultQuery(defaultQuery);
         setNewTimeout(timeoutValue);
         setNewLimit(limit);
+        setNewExpansionLimit(expansionLimit);
         setNewSecretKey(secretKey);
         setNewRefreshInterval(refreshInterval);
         setNewMaxTabs(maxTabs);
@@ -380,37 +386,16 @@ export default function BrowserSettings() {
         setNewLocalLlmEndpoint(localLlmEndpoint);
         // Batched with the draft copies above, so the page never reports ready while a field still shows a default.
         setDraftsReady(settingsLoaded);
-    }, [settingsLoaded, runDefaultQuery, defaultQuery, timeoutValue, limit, secretKey, setNewRunDefaultQuery, setNewDefaultQuery, setNewTimeout, setNewLimit, setNewSecretKey, setNewRefreshInterval, refreshInterval, setNewMaxTabs, maxTabs, setNewGraphsSortOrder, graphsSortOrder, setNewMaxSavedMessages, maxSavedMessages, setNewCaptionsKeys, captionsKeys, setNewShowPropertyKeyPrefix, showPropertyKeyPrefix, setNewCypherOnly, cypherOnly, setNewColumnWidth, columnWidth, setNewRowHeight, setNewRowHeightExpandMultiple, rowHeightExpandMultiple, setNewMaxItemsForSearch, maxItemsForSearch, chatModelSource, localLlmProvider, localLlmEndpoint, setNewChatModelSource, setNewLocalLlmProvider, setNewLocalLlmEndpoint, rowHeight]);
+    }, [settingsLoaded, setDraftsReady, runDefaultQuery, defaultQuery, timeoutValue, limit, expansionLimit, secretKey, setNewRunDefaultQuery, setNewDefaultQuery, setNewTimeout, setNewLimit, setNewExpansionLimit, setNewSecretKey, setNewRefreshInterval, refreshInterval, setNewMaxTabs, maxTabs, setNewGraphsSortOrder, graphsSortOrder, setNewMaxSavedMessages, maxSavedMessages, setNewCaptionsKeys, captionsKeys, setNewShowPropertyKeyPrefix, showPropertyKeyPrefix, setNewCypherOnly, cypherOnly, setNewColumnWidth, columnWidth, setNewRowHeight, setNewRowHeightExpandMultiple, rowHeightExpandMultiple, setNewMaxItemsForSearch, maxItemsForSearch, chatModelSource, localLlmProvider, localLlmEndpoint, setNewChatModelSource, setNewLocalLlmProvider, setNewLocalLlmEndpoint, rowHeight]);
+
+    // Settings can load again while this page is closed, so its drafts are copied anew when it opens.
+    useEffect(() => () => setDraftsReady(false), [setDraftsReady]);
 
     // Kept apart from the effect above: auto-selecting a model after a list loads changes the saved
     // model, and re-running that effect would discard unsaved provider/endpoint edits and the key editor.
     useEffect(() => {
         setNewModel(model);
     }, [model, setNewModel]);
-
-    useEffect(() => {
-        setHasChanges(
-            newTimeout !== timeoutValue ||
-            newLimit !== limit ||
-            newDefaultQuery !== defaultQuery ||
-            newRunDefaultQuery !== runDefaultQuery ||
-            refreshInterval !== newRefreshInterval ||
-            newMaxTabs !== maxTabs ||
-            newGraphsSortOrder !== graphsSortOrder ||
-            newMaxSavedMessages !== maxSavedMessages ||
-            !areCaptionKeysEqual(newCaptionsKeys, captionsKeys) ||
-            newShowPropertyKeyPrefix !== showPropertyKeyPrefix ||
-            newCypherOnly !== cypherOnly ||
-            newColumnWidth !== columnWidth ||
-            newRowHeight !== rowHeight ||
-            newRowHeightExpandMultiple !== rowHeightExpandMultiple ||
-            newMaxItemsForSearch !== maxItemsForSearch ||
-            newChatModelSource !== chatModelSource ||
-            newLocalLlmProvider !== localLlmProvider ||
-            newLocalLlmEndpoint !== localLlmEndpoint ||
-            newModel !== model
-        );
-    }, [defaultQuery, limit, newDefaultQuery, newLimit, newRunDefaultQuery, newTimeout, runDefaultQuery, setHasChanges, timeoutValue, refreshInterval, newRefreshInterval, maxTabs, newMaxTabs, graphsSortOrder, newGraphsSortOrder, newMaxSavedMessages, maxSavedMessages, newCaptionsKeys, captionsKeys, newShowPropertyKeyPrefix, showPropertyKeyPrefix, newCypherOnly, cypherOnly, newColumnWidth, columnWidth, newRowHeight, rowHeight, newRowHeightExpandMultiple, rowHeightExpandMultiple, newMaxItemsForSearch, maxItemsForSearch, newChatModelSource, chatModelSource, newLocalLlmProvider, localLlmProvider, newLocalLlmEndpoint, localLlmEndpoint, newModel, model]);
 
     const handleSubmit = useCallback((e?: React.FormEvent<HTMLFormElement>) => {
         e?.preventDefault();
@@ -434,13 +419,14 @@ export default function BrowserSettings() {
         }
     }, [hasChanges, toast, handleSubmit, router, handleDiscardSettings]);
 
-    useEffect(() => {
+    // A layout effect, so an Escape pressed right after a change already sees it.
+    useLayoutEffect(() => {
         window.addEventListener("keydown", navigateBack);
 
         return () => {
             window.removeEventListener("keydown", navigateBack);
         };
-    }, [hasChanges, navigateBack]);
+    }, [navigateBack]);
 
     const handleScrollTo = (elementId?: string) => {
         if (elementId) {
@@ -474,14 +460,16 @@ export default function BrowserSettings() {
             cleanValue = cleanValue.replace(replacement, '');
         });
 
-        const value = parseInt(cleanValue, 10);
+        const normalizedValue = cleanValue.trim();
 
-        if (!value) {
+        if (!normalizedValue) {
             createChangeHandler(setter)(0, elementId);
             return;
         }
 
-        if (value < 0 || Number.isNaN(value)) return;
+        if (!/^\d+$/.test(normalizedValue)) return;
+
+        const value = parseInt(normalizedValue, 10);
 
         createChangeHandler(setter)(value, elementId);
     };
@@ -1411,6 +1399,21 @@ export default function BrowserSettings() {
                                             className="text-center w-full sm:w-48"
                                             value={newLimit === 0 ? "∞" : newLimit}
                                             onChange={(e) => handleInfinityNumberChange(setNewLimit, e.target.value, 'limitInput')}
+                                        />
+                                    </div>
+                                    <div className="flex-1 basis-0 flex flex-col items-center sm:flex-row sm:justify-between gap-2 p-2 bg-muted/10 rounded-lg">
+                                        <div className="flex flex-col gap-2 flex-1">
+                                            <h3 id="expansionLimitLabel" className="text-lg font-semibold">Node Expansion Limit</h3>
+                                            <p className="text-sm text-muted-foreground">
+                                                Limits the number of query rows loaded per expansion. Multiple relationships to the same neighbor may use multiple rows. Set to 0 for no application-level limit; database result limits may still apply.
+                                            </p>
+                                        </div>
+                                        <Input
+                                            id="expansionLimitInput"
+                                            aria-labelledby="expansionLimitLabel"
+                                            className="text-center w-full sm:w-48"
+                                            value={newExpansionLimit === 0 ? "∞" : newExpansionLimit}
+                                            onChange={(e) => handleInfinityNumberChange(setNewExpansionLimit, e.target.value, 'expansionLimitInput')}
                                         />
                                     </div>
                                 </div>

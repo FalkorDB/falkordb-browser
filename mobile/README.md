@@ -72,8 +72,9 @@ release version stamping (`scripts/android-version.sh`); `npm run lint` and
 `nix develop` (root README, "Nix and NixOS"); the native builds still need the Android
 SDK and a JDK 21 (Android Studio is optional; see below) or Xcode.
 
-CI (`.github/workflows/mobile.yml`) runs those tests, lints the CloudFormation
-template and builds a debug APK on every change to `mobile/`. iOS builds need certificates
+CI (`.github/workflows/mobile.yml`) runs those tests, the lint and the type-check, lints
+the CloudFormation template and builds a debug APK on every change to `mobile/` or to the
+workflow itself, and on a manual run without a `release_tag`. iOS builds need certificates
 and a macOS runner, so they aren't in CI yet.
 
 ## Try it on a phone (development)

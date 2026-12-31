@@ -355,7 +355,7 @@ export type UserFriendlyMessage = {
   syntaxError?: SyntaxErrorInfo;
 };
 
-export type ConnectionType = "Standalone" | "Cluster" | "Sentinel";
+export type { ConnectionType } from "./connectionInfo.ts";
 
 export interface ClusterNodeInfo {
   host: string;
@@ -388,7 +388,7 @@ export async function getSSEGraphResult(
   url: string,
   toast: ToastFn,
   setIndicator: (indicator: "online" | "offline") => void,
-  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number }
+  options?: { query?: string; signal?: AbortSignal; connectionId?: string | null; method?: "POST"; allowTutorialCreation?: boolean; ttl?: number; missingGraphExpected?: boolean }
 ): Promise<unknown> {
   const signal = options?.signal;
   // Already superseded before we even open the stream.
@@ -585,6 +585,12 @@ export async function getSSEGraphResult(
         return;
       }
 
+      // A graph that was deleted while its row was still listed is not worth a toast.
+      if (options?.missingGraphExpected && /empty key/i.test(message)) {
+        finishReject(new Error(message));
+        return;
+      }
+
       const executedQuery = options?.query ? new URL(effectiveUrl, "http://localhost").searchParams.get("query") : null;
       const friendly = toUserFriendlyMessage(message, status, options?.query ? { query: options.query, executedQuery: executedQuery ?? undefined } : undefined);
       toast({ title: friendly.title, description: friendly.description, variant: "destructive", rawMessage: friendly.rawMessage, hint: friendly.hint, hintLink: friendly.hintLink, hintAction: friendly.hintAction, query: options?.query });
@@ -735,6 +741,9 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^authentication failed\b/i,
   /^this database requires credentials\. please enter your username and password\.$/i,
   /^invalid credentials\. please check your username and password\.$/i,
+  /^new password must be different from the current password$/i,
+  /^unable to verify the current password\. the user was not changed\.$/i,
+  /^password change could not be confirmed\. your password may or may not have changed\. if you need to sign in, try the new password, then the old password\.$/i,
   /^could not connect to the database\. please check your connection settings and server logs\.$/i,
   /^connection timed out\b/i,
   // Data ingestion / file upload (app/api/upload, app/api/graph/[graph]/upload).
@@ -753,6 +762,7 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^malformed multipart body\b/i,
   /^expected multipart\/form-data with a boundary\.?$/i,
   /^uploaded file not found\b/i,
+  /^the staged upload was already submitted or has expired\./i,
   /^mode and fileId are required\b/i,
   /^you do not have permission\b/i,
   /\bmust be a single cypher statement\b/i,
@@ -2218,8 +2228,16 @@ export async function fetchOptions(
   return { opts, autoSelect: opts.length === 1 ? formatName(opts[0]) : null };
 }
 
-export const areCaptionKeysEqual = (left: [string, boolean][], right: [string, boolean][]) =>
-  left.length === right.length && left.every((key, index) => key[0] === right[index][0] && key[1] === right[index][1]);
+const DEFAULT_CAPTION_KEYS: [string, boolean][] = [["name", false], ["title", false]];
+
+/** Reads stored caption keys: accepts the old string[] format and drops entries that are neither. */
+export function normalizeCaptionKeys(raw: unknown): [string, boolean][] {
+  if (!Array.isArray(raw)) return DEFAULT_CAPTION_KEYS;
+  return raw.flatMap((item: unknown): [string, boolean][] => {
+    if (typeof item === "string") return [[item, false]];
+    return Array.isArray(item) && typeof item[0] === "string" ? [[item[0], item[1] === true]] : [];
+  });
+}
 
 export function getTheme(theme: string | undefined) {
   let currentTheme = theme;

@@ -88,6 +88,46 @@ test.describe(`@admin Encryption migration tests`, () => {
         await browser.closeBrowser();
     });
 
+    for (const { status, retain, message } of [
+        { status: 400, retain: false, message: "Stored API keys are unreadable, clearing them:" },
+        { status: 403, retain: true, message: "Stored API keys belong to a different connection, leaving them untouched" },
+        { status: 503, retain: true, message: "Failed to decrypt API keys, keeping them for a later attempt:" },
+    ]) {
+        test(`legacy key list is ${retain ? "retained" : "cleared"} after a ${status} decryption response`, async () => {
+            await browser.createNewPage(LoginPage);
+            const page = await browser.getPage();
+            const storedValue = `v2:${"a".repeat(24)}:${"b".repeat(32)}:cc`;
+            await page.addInitScript(({ key, value }) => {
+                if (sessionStorage.getItem("legacy-key-list-initialized")) return;
+                sessionStorage.setItem("legacy-key-list-initialized", "true");
+                localStorage.setItem(key, value);
+            }, { key: CHAT_API_KEYS_STORAGE_KEY, value: storedValue });
+            await page.route("**/api/encrypt", async (route) => {
+                if (route.request().postDataJSON().action === "decrypt") {
+                    await route.fulfill({ status, json: { error: "Test decryption refusal" } });
+                    return;
+                }
+                await route.continue();
+            });
+            const response = page.waitForResponse(result =>
+                new URL(result.url()).pathname === "/api/encrypt"
+                && result.request().postDataJSON().action === "decrypt"
+                && result.status() === status
+            );
+            const handled = page.waitForEvent("console", { predicate: event => event.text().includes(message) });
+            await page.goto(urls.graphUrl);
+            await response;
+            await handled;
+            if (retain) {
+                await expect.poll(() => page.evaluate(key => localStorage.getItem(key), CHAT_API_KEYS_STORAGE_KEY))
+                    .toBe(storedValue);
+            } else {
+                await expect.poll(() => page.evaluate(key => localStorage.getItem(key), CHAT_API_KEYS_STORAGE_KEY))
+                    .toBeNull();
+            }
+        });
+    }
+
     test(`an empty initial load does not suppress later legacy key selection`, async () => {
         await browser.createNewPage(LoginPage);
         const page = await browser.getPage();

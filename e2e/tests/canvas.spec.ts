@@ -1,26 +1,26 @@
 /* eslint-disable no-restricted-syntax */
 /* eslint-disable no-plusplus */
 /* eslint-disable no-await-in-loop */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Request } from "@playwright/test";
 import type { FalkorDBCanvas } from "@falkordb/canvas";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
-import GraphPage from "../logic/POM/graphPage";
+import GraphPage, { isNodeExpansionUrl } from "../logic/POM/graphPage";
 import CreateElementComponent from "../logic/POM/createElementComponent";
 import DataPanel from "../logic/POM/dataPanelComponent";
 import urls from '../config/urls.json';
 import { BATCH_CREATE_PERSONS, CREATE_TEN_CONNECTED_NODES } from "../config/constants";
-import { CREATE_NODE_QUERY, CREATE_QUERY, CREATE_TWO_NODES_QUERY, getRandomString, simulateCanvasFingerprintNoise } from "../infra/utils";
+import { CREATE_NODE_QUERY, CREATE_QUERY, CREATE_TWO_NODES_QUERY, getQueryRequestParam, getRandomString, simulateCanvasFingerprintNoise } from "../infra/utils";
 
 test.describe('Canvas Tests', () => {
     let browser: BrowserWrapper;
     let apicalls: ApiCalls;
-    let cleanupGraphName: string | undefined;
+    let cleanupGraphNames: string[];
 
     test.beforeEach(async () => {
         browser = new BrowserWrapper();
         apicalls = new ApiCalls();
-        cleanupGraphName = undefined;
+        cleanupGraphNames = [];
     });
 
     test.afterEach(async () => {
@@ -29,12 +29,12 @@ test.describe('Canvas Tests', () => {
         try {
             await browser.closeBrowser();
         } finally {
-            if (cleanupGraphName) {
-                const { message } = await apicalls.removeGraph(cleanupGraphName, "admin");
-                if (!message.includes("deleted")) {
-                    throw new Error(`Failed to remove ${cleanupGraphName}: ${message}`);
-                }
-            }
+            const removals = await Promise.allSettled(cleanupGraphNames.map(async name => {
+                const { message } = await apicalls.removeGraph(name, "admin");
+                if (!message.includes("deleted")) throw new Error(`Failed to remove ${name}: ${message}`);
+            }));
+            const failures = removals.flatMap(removal => removal.status === "rejected" ? [removal.reason] : []);
+            if (failures.length > 0) throw new AggregateError(failures, failures.map(String).join("\n"));
         }
     });
 
@@ -120,6 +120,8 @@ test.describe('Canvas Tests', () => {
             await page.exposeFunction("recordUnsafeRestore", (count: number) => { unsafeWrites.push(count); });
             await canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
+                // Laying out 1,001 nodes in the default 300 steps blocks the page for seconds on a slow machine.
+                c.setConfig({ simulation: { warmupTicks: 10 } });
                 const setDimension = c.setDimension.bind(c);
                 c.setDimension = async dimension => {
                     if (dimension === "2d") await new Promise(resolve => setTimeout(resolve, 200));
@@ -201,6 +203,71 @@ test.describe('Canvas Tests', () => {
             })).toEqual({ zoom: 175, centerX: 123, centerY: -87 });
         } finally {
             await apicalls.removeGraph(graphName);
+        }
+    });
+
+    test("@admin a restored query that lands late does not move the camera of the graph picked meanwhile", async () => {
+        test.setTimeout(90000);
+        const restoredGraph = getRandomString("late-viewport");
+        const pickedGraph = getRandomString("picked-viewport");
+        const savedViewport = { zoom: 1.75, centerX: 123, centerY: -87 };
+        for (const graphName of [restoredGraph, pickedGraph]) {
+            await apicalls.addGraph(graphName);
+            cleanupGraphNames.push(graphName);
+        }
+        await apicalls.runQuery(restoredGraph, "UNWIND range(1, 15) AS i CREATE (:LateViewport {id: i})");
+        await apicalls.runQuery(pickedGraph, "UNWIND range(1, 3) AS i CREATE (:PickedViewport {id: i})");
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        const page = await browser.getPage();
+        const nodesCount = () => graph.getCanvasNodesCount();
+
+        await graph.selectGraphByName(restoredGraph);
+        await graph.insertQuery("MATCH (n:LateViewport) RETURN n");
+        await graph.clickRunQuery();
+        await expect.poll(nodesCount).toBe(15);
+        await graph.waitForCanvasAnimationToEnd();
+        await graph.setCanvasViewport(savedViewport);
+        await expect.poll(async () => Math.round((await graph.getCanvasViewport())?.centerX ?? 0)).toBe(savedViewport.centerX);
+
+        let releaseQuery!: () => void;
+        const queryGate = new Promise<void>(resolve => { releaseQuery = resolve; });
+        const isRestoredQuery = (request: Request) => getQueryRequestParam(request, "query")?.startsWith("MATCH (n:LateViewport)") ?? false;
+        let queryHeld = false;
+        await page.route(`**/api/graph/${restoredGraph}*`, async route => {
+            if (isRestoredQuery(route.request())) {
+                queryHeld = true;
+                await queryGate;
+            }
+            await route.continue();
+        });
+        // Read before the app starts: it saves the strip again while the query is held.
+        await page.addInitScript(() => {
+            const key = Object.keys(localStorage).find(name => name.endsWith(":graph-tabs"));
+            sessionStorage.setItem("tabs-at-load", (key && localStorage.getItem(key)) ?? "");
+        });
+        try {
+            await page.reload({ waitUntil: "domcontentloaded" });
+            const { tabs } = JSON.parse(await page.evaluate(() => sessionStorage.getItem("tabs-at-load")!)) as { tabs: { graph: { viewport?: { centerX: number } } }[] };
+            expect(tabs.map(tab => Math.round(tab.graph.viewport?.centerX ?? 0))).toEqual([savedViewport.centerX]);
+            await expect.poll(() => queryHeld, { timeout: 15000 }).toBe(true);
+            await graph.selectGraphByName(pickedGraph);
+            await graph.insertQuery("MATCH (n:PickedViewport) RETURN n");
+            await graph.clickRunQuery();
+            await expect.poll(nodesCount, { timeout: 15000 }).toBe(3);
+            await graph.waitForCanvasAnimationToEnd();
+            const appliedCenters = await graph.recordCanvasViewports();
+
+            const lateResponse = page.waitForResponse(response => isRestoredQuery(response.request()));
+            releaseQuery();
+            await (await lateResponse).finished();
+            // Discarding the restore leaves no trace to wait for. A query started after its response
+            // takes the same path with more round trips, so once it is drawn the restore has had its turn.
+            await graph.insertQuery("MATCH (n:PickedViewport) RETURN n LIMIT 2");
+            await graph.clickRunQuery();
+            await expect.poll(nodesCount, { timeout: 15000 }).toBe(2);
+            expect(await appliedCenters()).not.toContain(savedViewport.centerX);
+        } finally {
+            releaseQuery();
         }
     });
 
@@ -324,6 +391,40 @@ test.describe('Canvas Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
+    test("@admin zooming centers the selected node", async () => {
+        const graphName = getRandomString("zoom-selected");
+        cleanupGraphNames.push(graphName);
+        await apicalls.addGraph(graphName);
+        await apicalls.runQuery(graphName, "CREATE (:ZoomTarget {name: 'selected'})");
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        await browser.setPageToFullScreen();
+        await graph.selectGraphByName(graphName);
+        await graph.insertQuery("MATCH (n:ZoomTarget) RETURN n");
+        await graph.clickRunQuery();
+        await graph.clickCenterControl();
+        // Focus mode re-centres on selection by itself, which would mask whether zoom centres the selection.
+        if (await graph.isDimControlChecked()) await graph.clickDimControl();
+        await expect.poll(() => graph.isDimControlChecked()).toBe(false);
+
+        const [node] = await graph.getNodesScreenPositions();
+        await graph.elementClick(node.screenX, node.screenY);
+        await expect.poll(() => graph.getSelectionCount()).toBe(1);
+        await graph.offsetViewportFromNode(node.id, 200, 150);
+        const before = await graph.getNodeViewport(node.id);
+        expect(before).not.toBeNull();
+        expect(Math.abs(before!.centerX - before!.nodeX)).toBeGreaterThan(100);
+
+        await graph.clickZoomInControl();
+        await expect.poll(async () => {
+            const viewport = await graph.getNodeViewport(node.id);
+            return viewport && Math.hypot(viewport.centerX - viewport.nodeX, viewport.centerY - viewport.nodeY);
+        }).toBeLessThan(1);
+        const after = await graph.getNodeViewport(node.id);
+        expect(after).not.toBeNull();
+        expect(after!.zoom / before!.zoom).toBeCloseTo(1.1, 2);
+        expect(await graph.getSelectionCount()).toBe(1);
+    });
+
     test(`@admin Validate fit to size functionality upon clicking the fit to size button`, async () => {
         const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
         await browser.setPageToFullScreen();
@@ -400,12 +501,13 @@ test.describe('Canvas Tests', () => {
     });
 
     test(`@admin Validate canvas search keyboard navigation wraps and selects the highlighted node`, async () => {
-        cleanupGraphName = getRandomString("canvasKeyboard");
-        await apicalls.addGraph(cleanupGraphName);
-        await apicalls.runQuery(cleanupGraphName, "CREATE (:Keyboard {name: 'keyboard-alpha'}), (:Keyboard {name: 'keyboard-beta'})");
+        const graphName = getRandomString("canvasKeyboard");
+        cleanupGraphNames.push(graphName);
+        await apicalls.addGraph(graphName);
+        await apicalls.runQuery(graphName, "CREATE (:Keyboard {name: 'keyboard-alpha'}), (:Keyboard {name: 'keyboard-beta'})");
         const graph = await browser.createNewPage(DataPanel, urls.graphUrl);
         await browser.setPageToFullScreen();
-        await graph.selectGraphByName(cleanupGraphName);
+        await graph.selectGraphByName(graphName);
         await graph.insertQuery("MATCH (n) RETURN n ORDER BY n.name");
         await graph.clickRunQuery();
         await graph.fillElementCanvasSearch("keyboard-");
@@ -428,12 +530,13 @@ test.describe('Canvas Tests', () => {
     });
 
     test(`@admin Validate unmatched canvas search selects nothing and Escape clears the query`, async () => {
-        cleanupGraphName = getRandomString("canvasNoMatch");
-        await apicalls.addGraph(cleanupGraphName);
-        await apicalls.runQuery(cleanupGraphName, "CREATE (:Search {name: 'existing-search-node'})");
+        const graphName = getRandomString("canvasNoMatch");
+        cleanupGraphNames.push(graphName);
+        await apicalls.addGraph(graphName);
+        await apicalls.runQuery(graphName, "CREATE (:Search {name: 'existing-search-node'})");
         const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
         await browser.setPageToFullScreen();
-        await graph.selectGraphByName(cleanupGraphName);
+        await graph.selectGraphByName(graphName);
         await graph.insertQuery("MATCH (n) RETURN n");
         await graph.clickRunQuery();
         await graph.fillElementCanvasSearch("existing-search-node");
@@ -940,6 +1043,115 @@ test.describe('Canvas Tests', () => {
         } finally {
             await apicalls.removeGraph(graphName);
         }
+    });
+
+    test("@readwrite @readonly Node expansion handles unavailable server cap permissions", async () => {
+        const graphName = getRandomString("expand-role");
+        cleanupGraphNames.push(graphName);
+        await apicalls.addGraph(graphName);
+        await apicalls.runQuery(graphName, `CREATE (:Hub {name:'connected'})-[:HAS]->(:Neighbor),
+            (:Hub {name:'empty'})`);
+
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        await browser.setPageToFullScreen();
+        await graph.selectGraphByName(graphName);
+
+        for (const [hub, expectedRows, expectedNodes] of [
+            ["connected", 1, 2],
+            ["empty", 0, 1],
+        ] as const) {
+            const response = await graph.queryAndExpandHub(graphName, hub);
+            expect(response.ok()).toBe(true);
+            const body = await response.json();
+            expect(body.completeness).toBe("unknown");
+            expect(body.result.data).toHaveLength(expectedRows);
+            if (expectedRows === 0) await expect(graph.toast.filter({ hasText: "No neighbors found" })).toBeVisible();
+            await graph.waitForCanvasNodeCount(expectedNodes);
+            await expect(graph.expansionWarning).toHaveCount(0);
+        }
+    });
+
+    test(`@admin Node expansion respects the browser result limit and reports completeness`, async () => {
+        test.setTimeout(90000);
+        const graphName = getRandomString("expand-limit");
+        cleanupGraphNames.push(graphName);
+        await apicalls.addGraph(graphName);
+        await apicalls.runQuery(graphName, `CREATE (:Hub {name:'below'})-[:HAS]->(:Neighbor {name:'below-1'}),
+            (at:Hub {name:'at'})-[:HAS]->(:Neighbor {name:'at-1'}),
+            (at)-[:HAS]->(:Neighbor {name:'at-2'}),
+            (above:Hub {name:'above'})-[:HAS]->(:Neighbor {name:'above-1'}),
+            (above)-[:HAS]->(:Neighbor {name:'above-2'}),
+            (above)-[:HAS]->(:Neighbor {name:'above-3'}),
+            (:Hub {name:'empty'})`);
+
+        const graph = await browser.createNewPage(GraphPage);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            const seedKey = "issue2383-expansion-limit-seeded";
+            if (sessionStorage.getItem(seedKey) !== "true") {
+                localStorage.setItem("expansionLimit", "2");
+                sessionStorage.setItem(seedKey, "true");
+            }
+        });
+        await browser.navigateTo(urls.graphUrl);
+        await browser.setPageToFullScreen();
+        await graph.selectGraphByName(graphName);
+
+        for (const [hub, expectedNeighbors, isTruncated] of [
+            ["below", 1, false],
+            ["at", 2, false],
+            ["above", 2, true],
+        ] as const) {
+            const response = await graph.queryAndExpandHub(graphName, hub);
+            expect(response.ok()).toBe(true);
+            expect((await response.json()).completeness).toBe(isTruncated ? "truncated" : "complete");
+            if (isTruncated) {
+                await expect(graph.expansionWarning).toContainText("Expansion was limited to 2 results");
+                await graph.closeExpansionWarning();
+            } else {
+                await expect(graph.expansionWarning).toHaveCount(0);
+            }
+            await graph.waitForCanvasNodeCount(expectedNeighbors + 1);
+        }
+
+        const isExpansion = isNodeExpansionUrl(graphName);
+        for (const [hub, completeness, expectedNodes] of [
+            ["below", "possibly-truncated", 2],
+            ["at", "unknown", 3],
+            ["empty", "unknown", 1],
+        ] as const) {
+            await page.route(isExpansion, async (route) => {
+                const response = await route.fetch();
+                await route.fulfill({ response, json: { ...await response.json(), completeness } });
+            });
+            await graph.queryAndExpandHub(graphName, hub);
+            if (hub === "empty") await expect(graph.toast.filter({ hasText: "No neighbors found" })).toBeVisible();
+            await graph.waitForCanvasNodeCount(expectedNodes);
+            if (completeness === "possibly-truncated") {
+                await expect(graph.expansionWarning).toContainText("additional neighbors may be hidden");
+                await graph.closeExpansionWarning();
+            } else {
+                await expect(graph.expansionWarning).toHaveCount(0);
+            }
+            await page.unroute(isExpansion);
+        }
+
+        // A canvas that refuses the drawing explains why. The warning must not take that message's place.
+        await graph.failSwitchTo2DDuringExpansion(isExpansion);
+        await graph.queryAndExpandHub(graphName, "above");
+        await expect(graph.errorToast).toContainText("Could not switch to the 2D view");
+        await expect(graph.expansionWarning).toHaveCount(0);
+        await page.unroute(isExpansion);
+
+        await page.evaluate(() => localStorage.setItem("expansionLimit", "0"));
+        await browser.navigateTo(page.url());
+        await graph.waitForSelectedGraphInUrl(graphName);
+        const unlimited = await graph.queryAndExpandHub(graphName, "above");
+        expect(unlimited.ok()).toBe(true);
+        expect(new URL(unlimited.url()).searchParams.get("expansionLimit")).toBe("0");
+        expect((await unlimited.json()).completeness).toBe("complete");
+        await graph.waitForCanvasNodeCount(4);
+        await expect(graph.expansionWarning).toHaveCount(0);
     });
 
     test(`@admin Double-clicking an expanded node collapses it back`, async () => {

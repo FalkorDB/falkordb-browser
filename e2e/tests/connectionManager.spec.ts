@@ -88,7 +88,7 @@ test.describe("Connection Manager Tests", () => {
 
   test(`@admin Verify connections dropdown is visible on graph page`, async () => {
     const connManager = await browser.createNewPage(ConnectionManagerComponent, urls.graphUrl);
-    expect(await connManager.isTriggerVisible()).toBe(true);
+    await expect(connManager.dropdownTrigger).toBeVisible();
   });
 
   test(`@admin Verify connections dropdown shows at least one connection`, async () => {
@@ -288,6 +288,28 @@ test.describe("Connection Manager Tests: own session", () => {
     expect(cleanup.map((result) => (result.status === "fulfilled" ? result.value : result.reason))).toEqual(cleanup.map(() => 200));
   });
 
+  test(`@admin Escape still closes the connections menu when an error toast arrived after it opened`, async ({ page }) => {
+    // Worded so that the toast shows it as it is: an unknown message is replaced by a generic one.
+    const lateFailure = "You do not have permission to read the connection details.";
+    let failLoad!: () => void;
+    const loadFailed = new Promise<void>((resolve) => { failLoad = resolve; });
+    await page.route("**/api/connection-info", async (route) => {
+      await loadFailed;
+      await route.fulfill({ status: 400, json: { message: lateFailure } });
+    });
+    // Other tests' graphs must not be auto-selected: if one is deleted while it loads, its
+    // error toast replaces the one below (only one toast is shown at a time).
+    await page.route("**/api/graph", (route) => route.fulfill({ json: { opts: [] } }));
+    const requested = page.waitForRequest("**/api/connection-info");
+    await page.goto(urls.graphUrl);
+    await requested;
+    await manager.openDropdown();
+    failLoad();
+    // The toast takes the first Escape, so the menu may need a second one.
+    await expect(manager.errorToast(lateFailure)).toBeVisible();
+    await manager.closeDropdown();
+  });
+
   test(`@admin Verify a self-password change answered after a connection switch keeps the new connection signed in`, async ({ page }) => {
     const username = getRandomString("selfPassword");
     const usersPage = new SettingsUsersPage(page);
@@ -425,6 +447,36 @@ test.describe("Connection Manager Tests: own session", () => {
       const session = await manager.getSession();
       expect(session.ok()).toBe(true);
       expect(await session.json()).toMatchObject({ activeConnectionId: secondaryId, user: { role: user.ReadWrite } });
+    });
+
+    test(`@admin A graph selected in Manage Graphs is not selected after a connection switch`, async ({ page }) => {
+      const apiCall = new ApiCalls();
+      const graph = new GraphPage(page);
+      const graphName = getRandomString("switchSelection");
+      await apiCall.addGraph(graphName);
+      try {
+        // The page may have loaded an empty list, which disables the selector: load it again.
+        const initialSync = manager.waitForSessionUpdate();
+        await manager.refreshPage();
+        await initialSync;
+        // Both connections reach the same server, so the graph is in both lists.
+        await graph.clickSelect();
+        await graph.clickManage();
+        await graph.clickTableCheckboxByName(graphName);
+        await expect(graph.tableCheckboxByName(graphName)).toBeChecked();
+        await page.keyboard.press("Escape");
+        await expect(graph.tableCheckboxByName(graphName)).toHaveCount(0);
+        const sessionUpdate = manager.waitForSessionUpdate();
+        await manager.openDropdown();
+        await manager.selectConnection(ADMIN_USERNAME);
+        await sessionUpdate;
+        await graph.clickSelect();
+        await graph.clickManage();
+        await expect(graph.tableCheckboxByName(graphName)).toBeVisible();
+        await expect(graph.tableCheckboxByName(graphName)).not.toBeChecked();
+      } finally {
+        await apiCall.removeGraph(graphName, "admin");
+      }
     });
 
     test(`@admin A connection removal interrupted by a network error can be retried`, async ({ page }) => {

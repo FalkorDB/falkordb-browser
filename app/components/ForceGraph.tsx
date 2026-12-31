@@ -12,7 +12,10 @@ import useLongPress from "@/lib/useLongPress";
 import { getNodeUrl } from "@/lib/graphUrls";
 import { setCanvasGraphData, writeCanvasData } from "@/lib/graph3DResources";
 import { createGraphAppearanceLookup } from "@/lib/graphAppearance";
+import { holdCanvasCamera, isCanvasCameraSettled } from "@/lib/canvasCamera";
 import { commitCanvasSession, ownsCanvasOperation, ownsCanvasSession, trackMountedCanvas } from "@/lib/canvasSession";
+import { getNodeExpansionWarning } from "@/lib/graphExpansion";
+import type { NodeExpansionCompleteness } from "@/lib/graphExpansion";
 import use3DWarning from "./use3DWarning";
 import { Graph } from "../api/graph/model";
 import { BrowserSettingsContext, IndicatorContext, ConnectionContext, ForceGraphContext, GraphTabsContext } from "./provider";
@@ -73,7 +76,7 @@ export default function ForceGraph({
 }: Props) {
 
     const { setIndicator } = useContext(IndicatorContext);
-    const { settings: { userExperienceSettings: { captionKeysSettings: { captionsKeys, showPropertyKeyPrefix } } } } = useContext(BrowserSettingsContext);
+    const { settings: { querySettings: { expansionLimitSettings: { expansionLimit } }, userExperienceSettings: { captionKeysSettings: { captionsKeys, showPropertyKeyPrefix } } } } = useContext(BrowserSettingsContext);
     const { isReadOnly } = useContext(ConnectionContext);
     const { activeTabId } = useContext(GraphTabsContext);
     const { layout: ctxLayout, direction: ctxDirection, dimension: ctxDimension, setDimension: setCtxDimension, animation: ctxAnimation, pinned: ctxPinned } = useContext(ForceGraphContext);
@@ -196,6 +199,8 @@ export default function ForceGraph({
         // stored metadata) races the canvas's own deferred zoomToFit, which would
         // otherwise win. Re-apply once that has had its turn.
         const handle = setTimeout(apply, CANVAS_AUTO_ZOOM_DELAY);
+        // Restarted here, or the hold taken when the data was drawn would end just before this restore.
+        holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
 
         return () => clearTimeout(handle);
     }, [canvasRef, viewport, canvasLoaded, dataRevision]);
@@ -218,7 +223,7 @@ export default function ForceGraph({
             const layout = captureCanvasLayout(canvas);
 
             if (layout) {
-                setViewport(canvas.getViewport());
+                if (isCanvasCameraSettled(canvas)) setViewport(canvas.getViewport());
                 setGraphData(layout);
             }
         };
@@ -239,7 +244,7 @@ export default function ForceGraph({
             && ownsCanvasOperation(canvas, session, { canvas: canvasRef.current, session: sessionRef.current, epoch: getConnectionEpoch() });
         if (!isCurrentOwner()) return false;
 
-        const result = await securedFetch(getNodeUrl(graph.Id, node.id, isReadOnly), {
+        const result = await securedFetch(getNodeUrl(graph.Id, node.id, isReadOnly, expansionLimit), {
             method: 'GET',
             headers: {
                 'Content-Type': 'application/json'
@@ -251,6 +256,7 @@ export default function ForceGraph({
             const json = await result.json();
             if (!isCurrentOwner()) return false;
 
+            const completeness: NodeExpansionCompleteness = json.completeness ?? "unknown";
             const elements = await graph.extend(json.result, true, true);
             if (!isCurrentOwner()) return true;
 
@@ -259,7 +265,11 @@ export default function ForceGraph({
                     title: `No neighbors found`,
                     description: `No neighbors found`,
                 });
-            } else {
+            }
+            // Before drawing: one toast shows at a time, and an error of the canvas must win over this warning.
+            const warning = getNodeExpansionWarning(completeness, expansionLimit);
+            if (warning) toast(warning);
+            if (elements.length > 0) {
                 // Pass only new elements — canvas merges internally and runs simulation
                 const newData: Data = {
                     nodes: graph.Elements.nodes
@@ -275,7 +285,7 @@ export default function ForceGraph({
             return true;
         }
         return false;
-    }, [canvasRef, canvasLoaded, graph, data, activeTabId, isReadOnly, toast, setIndicator]);
+    }, [canvasRef, canvasLoaded, graph, data, activeTabId, isReadOnly, expansionLimit, toast, setIndicator]);
 
     const deleteNeighbors = useCallback(async (nodes: Node[]) => {
         if (nodes.length === 0) return;
@@ -627,6 +637,7 @@ export default function ForceGraph({
         const write = (incoming: Data, apply: () => void) => {
             void writeCanvasData(canvas, incoming, () => {
                 apply();
+                holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
                 commitCanvasSession(canvas, session);
             }, isCurrent).then(applied => {
                 if (cancelled) return;

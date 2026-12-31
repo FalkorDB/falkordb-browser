@@ -3,10 +3,38 @@ import urls from "../config/urls.json";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import { readOwnedTutorialGraphs } from "../infra/tutorialGraphs";
 import GraphPage from "../logic/POM/graphPage";
+import HeaderComponent from "../logic/POM/headerComponent";
 import ApiCalls from "../logic/api/apiCalls";
 import { getQueryRequestParam, getRandomString } from "../infra/utils";
 import TutorialPanel from "../logic/POM/tutorialPanelComponent";
 import { INITIAL_TAB_ID, tabScopedKey } from "../../lib/graphTabs";
+
+// Runs in the page. Hands the connection list to discovery right after React commits
+// the server version, before that render's effects run: React yields to the browser
+// once a commit has used up its 5 ms time slice, and discovery resumes in the gap.
+const holdDiscoveryUntilVersionCommit = () => {
+    let release!: () => void;
+    const committed = new Promise<void>(resolve => { release = resolve; });
+    const readJson = Response.prototype.json;
+    Response.prototype.json = async function json(this: Response) {
+        const body = await readJson.call(this);
+        if (new URL(this.url).pathname === "/api/connections") {
+            document.documentElement.dataset.discoveryHeld = "true";
+            await committed;
+        }
+        return body;
+    };
+    const { insertBefore } = Node.prototype;
+    Node.prototype.insertBefore = function insert<T extends Node>(this: Node, node: T, child: Node | null): T {
+        const inserted = insertBefore.call(this, node, child) as T;
+        if (node.textContent?.startsWith("FalkorDB:")) {
+            const end = performance.now() + 20;
+            while (performance.now() < end);
+            release();
+        }
+        return inserted;
+    };
+};
 
 // The tab strip in the /graph sub-header. Each tab is an independent working
 // context (graph, query, view, canvas state), so these tests assert both the
@@ -277,9 +305,9 @@ test.describe("@admin Graph tabs", () => {
         await expect(graph.stripTab(graphOne)).toBeVisible();
     });
 
-    test("A rejected bootstrap sync replaces pending graph lists using the session connection", async () => {
+    for (const lateEffects of [false, true]) test(`A rejected bootstrap sync replaces pending graph lists using the session connection${lateEffects ? " when effects of an earlier render run after the pin" : ""}`, async () => {
         test.setTimeout(60_000);
-        await browser.createNewPage(GraphPage);
+        const graph = await browser.createNewPage(GraphPage);
         const page = await browser.getPage();
         const session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
         const { connections } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
@@ -294,6 +322,16 @@ test.describe("@admin Graph tabs", () => {
         let syncRequested = false;
         let heldRequests = 0;
         let replacementRequests = 0;
+        let releaseVersion!: () => void;
+        const versionGate = new Promise<void>(resolve => { releaseVersion = resolve; });
+        if (lateEffects) {
+            await page.route("**/api/DBVersion", async route => {
+                await versionGate;
+                // Too old to report memory usage, which has a tooltip.
+                await route.fulfill({ json: { result: ["graph", 40000] } });
+            });
+            await page.addInitScript(holdDiscoveryUntilVersionCommit);
+        }
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") {
                 syncRequested = true;
@@ -324,6 +362,13 @@ test.describe("@admin Graph tabs", () => {
             await page.goto(urls.graphUrl);
             await expect.poll(() => heldRequests, { timeout: 15000 }).toBeGreaterThan(0);
             releaseDiscovery();
+            if (lateEffects) {
+                await expect(page.locator("html")).toHaveAttribute("data-discovery-held", "true");
+                // Effects run at once when the page mounts, or a tooltip updates, in the same commit.
+                await expect(new HeaderComponent(page).deploymentStatus).toHaveAttribute("aria-label", /^Deployment type: Standalone/);
+                await expect(graph.editorContainer).toContainText("Type your query here");
+                releaseVersion();
+            }
             await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
             await expect(page.getByTestId("graphTabAdd")).toBeDisabled();
             releaseSync();
@@ -335,6 +380,7 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByText(graphOne, { exact: true })).toBeVisible();
             await expect(page.getByText("stale-bootstrap-list", { exact: true })).toBeHidden();
         } finally {
+            releaseVersion();
             releaseDiscovery();
             releaseSync();
             releaseLists();
@@ -382,6 +428,179 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
+    test("a graph list response that crosses tutorial activation is discarded", async () => {
+        test.setTimeout(60_000);
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => {
+            localStorage.setItem("tutorial", "false");
+            const fetchResponse = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchResponse(...args);
+                if (response.headers.get("x-tutorial-stale-stubs") === "1") {
+                    // This task runs after the provider's fetch-await continuation.
+                    window.setTimeout(() => { document.documentElement.dataset.staleStubsHandled = "true"; }, 0);
+                }
+                return response;
+            };
+        });
+        let releaseStaleList!: () => void;
+        const staleListGate = new Promise<void>(resolve => { releaseStaleList = resolve; });
+        let releaseStaleStubs!: () => void;
+        const staleStubsGate = new Promise<void>(resolve => { releaseStaleStubs = resolve; });
+        let releaseTutorialLists!: () => void;
+        const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
+        let heldLists = 0;
+        let heldStaleStubs = 0;
+        let heldTutorialLists = 0;
+        let postSkipLists = 0;
+        let staleListsFulfilled = 0;
+        let staleStubsFulfilled = 0;
+        let staleGraphResponseReleased = false;
+        let staleStubResponseSent = false;
+        let offloadProbeCompleted = 0;
+        let replayStarted = false;
+        let skipping = false;
+        const staleGraphName = "stale-cross-tutorial-activation";
+        const staleOffloadGraphName = "stale-offload-cross-tutorial-activation";
+        await page.route("**/api/DBVersion", route => route.fulfill({
+            json: { result: ["graph", 999999], enterprise: true },
+        }));
+        await page.route("**/api/graph/stubs", async route => {
+            if (staleGraphResponseReleased && !staleStubResponseSent) {
+                staleStubResponseSent = true;
+                heldStaleStubs += 1;
+                await staleStubsGate;
+                await route.fulfill({
+                    json: { stubs: [staleOffloadGraphName] },
+                    headers: { "x-tutorial-stale-stubs": "1" },
+                });
+                staleStubsFulfilled += 1;
+                return;
+            }
+            offloadProbeCompleted += 1;
+            await route.fulfill({ json: { stubs: [] } });
+        });
+        await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
+            if (route.request().method() !== "GET") return route.continue();
+            if (!replayStarted) {
+                heldLists += 1;
+                await staleListGate;
+                staleGraphResponseReleased = true;
+                await route.fulfill({ json: { opts: [staleGraphName] } });
+                staleListsFulfilled += 1;
+                return;
+            }
+            if (!skipping) {
+                heldTutorialLists += 1;
+                await tutorialListGate;
+            }
+            if (skipping) postSkipLists += 1;
+            await route.continue();
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect.poll(() => offloadProbeCompleted, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+
+            await page.getByTestId("settings").click();
+            await page.getByTestId("settingsTabBrowser").click();
+            replayStarted = true;
+            await page.getByTestId("replayTutorial").click();
+            await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
+
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            const heldListCount = heldLists;
+            releaseStaleList();
+            await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
+            await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
+            const heldStaleStubCount = heldStaleStubs;
+            releaseStaleStubs();
+            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            // A lasting marker, not an event: the response can be handled before the test starts waiting for it.
+            await expect(page.locator("html")).toHaveAttribute("data-stale-stubs-handled", "true", { timeout: 15000 });
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+
+            releaseTutorialLists();
+            await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
+            skipping = true;
+            await page.getByTestId("skipTutorial").click();
+            await expect.poll(() => postSkipLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
+            await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
+            await page.getByTestId("selectGraph").click();
+            await page.getByTestId("GraphSearch").fill(staleOffloadGraphName);
+            await expect(page.getByTestId(`selectGraph${staleOffloadGraphName}Button`)).toBeHidden();
+        } finally {
+            releaseStaleList();
+            releaseStaleStubs();
+            releaseTutorialLists();
+        }
+    });
+
+    test("an offloaded graph probe sent before Replay is discarded after it", async () => {
+        test.setTimeout(60_000);
+        await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+        let releaseProbe!: () => void;
+        const probeGate = new Promise<void>(resolve => { releaseProbe = resolve; });
+        let releaseTutorialLists!: () => void;
+        const tutorialListGate = new Promise<void>(resolve => { releaseTutorialLists = resolve; });
+        let holdProbes = false;
+        let heldProbes = 0;
+        let releasedProbes = 0;
+        let replayStarted = false;
+        let heldTutorialLists = 0;
+        await page.route("**/api/DBVersion", route => route.fulfill({
+            json: { result: ["graph", 999999], enterprise: true },
+        }));
+        await page.route("**/api/graph/stubs", async route => {
+            if (!holdProbes || replayStarted) return route.fulfill({ json: { stubs: [] } });
+            heldProbes += 1;
+            await probeGate;
+            await route.fulfill({ json: { stubs: ["stale-offload-before-replay"] } });
+            releasedProbes += 1;
+        });
+        await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
+            if (replayStarted && route.request().method() === "GET") {
+                heldTutorialLists += 1;
+                await tutorialListGate;
+            }
+            await route.continue();
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            const offloadedCount = page.getByTestId("graphsOffLoadCountValue");
+            await expect(offloadedCount).toHaveText("0", { timeout: 15000 });
+            await page.waitForLoadState("networkidle");
+
+            // Opening the selector refreshes the list, which sends a new probe.
+            holdProbes = true;
+            await page.getByTestId("selectGraph").click();
+            await expect.poll(() => heldProbes, { timeout: 15000 }).toBeGreaterThan(0);
+            await page.keyboard.press("Escape");
+            await page.getByTestId("settings").click();
+            await page.getByTestId("settingsTabBrowser").click();
+            replayStarted = true;
+            await page.getByTestId("replayTutorial").click();
+            // Holding the tutorial's own list keeps any newer probe from replacing the stale one.
+            await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
+
+            releaseProbe();
+            await expect.poll(() => releasedProbes, { timeout: 15000 }).toBe(heldProbes);
+            await page.evaluate(() => new Promise<void>(resolve => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }));
+            await expect(offloadedCount).toHaveText("0");
+        } finally {
+            releaseProbe();
+            releaseTutorialLists();
+        }
+    });
+
     test("Signing out during bootstrap does not fetch another graph list", async () => {
         test.setTimeout(60_000);
         await browser.createNewPage(GraphPage);
@@ -393,25 +612,40 @@ test.describe("@admin Graph tabs", () => {
         const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
         let signedOut = false;
         let syncRequested = false;
+        // The signed-out answer has been sent.
+        let signOutSeen = false;
         let signedOutRequests = 0;
+        let sessionReads = 0;
+        page.on("requestfinished", request => {
+            if (request.method() === "GET" && new URL(request.url()).pathname === "/api/auth/session") sessionReads += 1;
+        });
+        const waitForRender = () => page.evaluate(() => new Promise<void>(resolve => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }));
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") {
                 syncRequested = true;
                 await syncGate;
                 signedOut = true;
             }
-            await route.fulfill({ json: signedOut ? null : session });
+            const signOutAnswer = signedOut;
+            await route.fulfill({ json: signOutAnswer ? null : session });
+            if (signOutAnswer) signOutSeen = true;
         });
         await page.route("**/api/connections", route => route.fulfill({
             json: { connections },
         }));
         await page.route("**/api/graph", route => {
-            if (signedOut) signedOutRequests += 1;
+            if (signOutSeen) signedOutRequests += 1;
             return route.fulfill({ json: { opts: [graphOne, graphTwo] } });
         });
         try {
             await page.goto(urls.graphUrl);
             await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
+            // The page reads the session twice as it starts. A signed-in answer still on its way would
+            // rightly load the list again, just as the signed-out answer is sent.
+            await expect.poll(() => sessionReads, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
+            await waitForRender();
             signedOut = true;
             await page.evaluate(() => {
                 const channel = new BroadcastChannel("next-auth");
@@ -419,13 +653,155 @@ test.describe("@admin Graph tabs", () => {
                 channel.close();
             });
             await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
+            const syncResponse = page.waitForResponse(response =>
+                new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "POST");
             releaseSync();
-            await page.waitForLoadState("networkidle");
+            await (await syncResponse).finished();
+            // Let the page handle the answer and render before counting.
+            await waitForRender();
+            await expect(page.getByRole("button", { name: "Log in" })).toBeEnabled();
             expect(signedOutRequests).toBe(0);
         } finally {
             releaseSync();
         }
     });
+
+    test("A graph list can complete while the same connection's session is refreshing", async () => {
+        await browser.createNewPage(GraphPage);
+        const page = await browser.getPage();
+        const header = new HeaderComponent(page);
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+        const originalSession = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+        const { connections } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
+        const connection = connections.find((candidate: { host: string; port: number; username: string }) =>
+            candidate.host === originalSession.user.host && candidate.port === originalSession.user.port
+            && candidate.username === originalSession.user.username,
+        );
+        expect(connection).toBeTruthy();
+        const session = { ...originalSession, activeConnectionId: connection.id };
+        let releaseDiscovery!: () => void;
+        const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+        let releaseSync!: () => void;
+        const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
+        let releaseLists!: () => void;
+        const listGate = new Promise<void>(resolve => { releaseLists = resolve; });
+        let syncRequested = false;
+        let listRequested = false;
+        await page.route("**/api/connections", async route => {
+            await discoveryGate;
+            await route.fulfill({ json: { connections: [connection] } });
+        });
+        await page.route("**/api/auth/session", async route => {
+            if (route.request().method() === "POST") {
+                syncRequested = true;
+                await syncGate;
+            }
+            await route.fulfill({ json: session });
+        });
+        await page.route("**/api/graph/stubs", route => route.fulfill({ json: { stubs: [] } }));
+        await page.route("**/api/graph", async route => {
+            listRequested = true;
+            await listGate;
+            await route.fulfill({ json: { opts: [graphOne, graphTwo] } });
+        });
+        try {
+            await page.goto(urls.graphUrl);
+            await expect.poll(() => listRequested, { timeout: 15000 }).toBe(true);
+            await expect(header.graphsCountLoader).toBeVisible();
+            releaseDiscovery();
+            await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
+            await page.evaluate(() => new Promise<void>(resolve => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }));
+            releaseLists();
+            await expect(header.graphsCountValue).toHaveText("2", { timeout: 15000 });
+        } finally {
+            releaseLists();
+            releaseSync();
+            releaseDiscovery();
+        }
+    });
+
+    for (const responseStatus of [200, 500]) {
+        test(`A ${responseStatus} graph list response after sign-out cannot update provider state`, async () => {
+            test.setTimeout(60_000);
+            const graph = await browser.createNewPage(GraphPage);
+            const page = await browser.getPage();
+            const header = new HeaderComponent(page);
+            await page.setViewportSize({ width: 1400, height: 900 });
+            await page.addInitScript(() => localStorage.setItem("tutorial", "false"));
+            const session = await (await page.request.get(`${urls.localHost}/api/auth/session`)).json();
+            const { connections } = await (await page.request.get(`${urls.localHost}/api/connections`)).json();
+            expect(session.user).toBeTruthy();
+            expect(connections[0]?.id).toBeTruthy();
+            let signedOut = false;
+            let signOutRequests = 0;
+            let releaseDiscovery!: () => void;
+            const discoveryGate = new Promise<void>(resolve => { releaseDiscovery = resolve; });
+            let releaseLists!: () => void;
+            const listGate = new Promise<void>(resolve => { releaseLists = resolve; });
+            const heldLists: Request[] = [];
+            let fulfilledLists = 0;
+            await page.route("**/api/auth/session", route => route.fulfill({
+                json: signedOut ? null : { ...session, activeConnectionId: null },
+            }));
+            await page.route("**/api/auth/signout", route => {
+                signOutRequests += 1;
+                return route.abort();
+            });
+            await page.route("**/api/connections", async route => {
+                await discoveryGate;
+                await route.fulfill({ json: { connections } });
+            });
+            await page.route("**/api/graph", async route => {
+                heldLists.push(route.request());
+                await listGate;
+                await route.fulfill(responseStatus === 200
+                    ? { json: { opts: ["stale-after-signout"] } }
+                    : { status: 500, json: { error: "stale graph list error" } });
+                fulfilledLists += 1;
+            });
+            try {
+                await page.goto(urls.graphUrl);
+                await expect.poll(() => heldLists.length, { timeout: 15000 }).toBeGreaterThan(0);
+                await header.clickOnHelpBtn();
+                await header.clickOnApiDocumentationBtn();
+                await expect(page).toHaveURL(/\/docs/);
+                await page.keyboard.press("Escape");
+                await expect(header.helpMenu).toBeHidden();
+                await expect(header.copyDeploymentButton).toBeVisible();
+                signedOut = true;
+                await page.evaluate(() => {
+                    const channel = new BroadcastChannel("next-auth");
+                    channel.postMessage({ event: "session", data: { trigger: "signout" } });
+                    channel.close();
+                });
+                await expect(header.copyDeploymentButton).toBeHidden();
+                await expect(header.graphsCountLoader).toBeVisible();
+                await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
+                await expect(graph.errorToast).toHaveCount(0);
+                releaseLists();
+                await expect.poll(() => fulfilledLists).toBe(heldLists.length);
+                for (const request of heldLists) {
+                    const response = await request.response();
+                    if (!response) throw new Error("Held graph list request did not receive a response");
+                    expect(await response.finished()).toBeNull();
+                }
+                await page.evaluate(() => new Promise<void>(resolve => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                }));
+                await expect(header.graphsCountLoader).toBeVisible();
+                await expect(header.graphsCountValue).toHaveCount(0);
+                await expect(header.deploymentStatus).toHaveAttribute("aria-label", /Status: online$/);
+                await expect(graph.errorToast).toHaveCount(0);
+                expect(signOutRequests).toBe(0);
+            } finally {
+                releaseLists();
+                releaseDiscovery();
+            }
+        });
+    }
 
     test("Delayed same-connection discovery does not replay a restored query", async () => {
         test.setTimeout(90_000);
@@ -980,6 +1356,41 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
+    for (const picksView of [false, true]) test(`A restored query keeps the view ${picksView ? "picked while it runs" : "saved with its tab"}`, async () => {
+        const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+        const page = await browser.getPage();
+        await graph.selectGraphByName(graphOne);
+        await graph.insertQuery("RETURN 1 AS restored");
+        await graph.clickRunQuery();
+        await graph.waitForPageIdle();
+        await graph.clickSchemaTab();
+        await expect(graph.schemaTab).toHaveAttribute("data-state", "active");
+
+        let releaseQuery!: () => void;
+        const queryGate = new Promise<void>(resolve => { releaseQuery = resolve; });
+        let queryHeld = false;
+        await page.route(`**/api/graph/${graphOne}*`, async route => {
+            if (getQueryRequestParam(route.request(), "query")?.startsWith("RETURN 1 AS restored")) {
+                queryHeld = true;
+                await queryGate;
+            }
+            await route.continue();
+        });
+        try {
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await expect.poll(() => queryHeld, { timeout: 15000 }).toBe(true);
+            await expect(graph.schemaTab).toHaveAttribute("data-state", "active");
+            await expect(graph.tableTab).toBeDisabled();
+            if (picksView) await graph.clickGraphTab();
+            releaseQuery();
+            // The table opens up once the query's results are on the page.
+            await expect(graph.tableTab).toBeEnabled({ timeout: 15000 });
+            await expect(picksView ? graph.graphTab : graph.schemaTab).toHaveAttribute("data-state", "active");
+        } finally {
+            releaseQuery();
+        }
+    });
+
     test("A stalled timeout config falls back to 60 and restores the saved tab", async () => {
         test.setTimeout(60_000);
         browser = new BrowserWrapper({ seedTimeout: false });
@@ -1273,13 +1684,11 @@ test.describe("@admin Graph tabs", () => {
 
     test("The tutorial strip stays interactive before the user graph list loads", async () => {
         test.setTimeout(60_000);
-        const tutorial = await browser.createNewPage(TutorialPanel, urls.graphUrl);
+        const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
-        await expect(page.getByTestId("graphTabAdd")).toBeEnabled({ timeout: 15000 });
-        await tutorial.changeLocalStorage("true");
-        await page.reload();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
         await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
-        // The tutorial defers the user's graph list until it closes.
         await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
         await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
         await tutorial.skip();

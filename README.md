@@ -53,7 +53,9 @@ behind a mobile shell.
   OpenAI, Groq, xAI, Ollama or LM Studio models.
 - **Administration.** Users and roles, database configuration, personal access tokens, and an
   OpenAPI reference served at `/docs`.
-  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password.
+  Changing your own database user's password signs you out and prefills the database connection for sign-in with the new password. Submitting a password that is already accepted for your user is rejected without changing the user or signing you out.
+  If a shared session ends while the change is completing, the initiating tab still reports the result without overwriting an edited form or an explicit connection target.
+  If a connection error prevents confirmation of the password change, the browser warns that it may or may not have succeeded. If you need to sign in, try the new password and then the old password.
   Existing TLS files are temporarily reused, but newly uploaded files take precedence; a client certificate and key must be uploaded together.
 
 See the [feature overview](readme-browser.md) for every page, panel and workflow.
@@ -214,7 +216,8 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
   line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
-  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/clipboard.ts`, …).
+  `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/graphExpansion.ts`,
+  `lib/clipboard.ts`, …).
 * **Codebase coverage** (the Codecov badges): measured over **every source file** — `app/`,
   `lib/`, `components/`, `auth.ts`, `proxy.ts` and the desktop and mobile shells, without
   tests, type declarations or the generated grammar — by every kind of test: unit, smoke,
@@ -228,7 +231,8 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   tests or report fail, are skipped or are cancelled fails the gate, since its coverage is
   incomplete; failures in jobs that produce no coverage (installers,
   the security scan) do not, and a Codecov upload error never fails a test job
-  (`.github/scripts/coverage-gate.mjs`). The gate supports the legacy jobs and the
+  (`.github/scripts/coverage-gate.mjs`). After "Re-run failed jobs", a job that did not
+  run again counts by the steps of its earlier attempt. The gate supports the legacy jobs and the
   FalkorDB 4.x/6.x matrix, requiring each matrix job and upload, including Docker
   coverage when Playwright runs. If the trusted base has moved smoke coverage to a
   path-filtered matrix Playwright workflow, a legitimate skip uses carried-forward
@@ -317,6 +321,9 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   pushes to `main` and `staging` test both, and a pull request tests 6.x only unless it
   changes server-sensitive code (Cypher handling, the query routes, e2e or smoke tests,
   the driver, Docker files; the list is in `.github/scripts/falkordb-lines.mjs`).
+  After the parallel smoke suite succeeds, a separate CI-only expansion check changes the
+  disposable service's `RESULTSET_SIZE` and restores and verifies it during cleanup; it is
+  not part of local smoke-test discovery.
   Its `server-matrix result` combines smoke, browser shards, stateless, TLS, cluster and
   Docker smoke results; skipped or cancelled jobs fail it. The scheduled **Cypher error
   drift canary** tests floating releases and a pinned 4.x image.
@@ -326,8 +333,11 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   start-wrapper tests (`nix/wrapper-test.sh`). On NixOS, run Playwright inside
   `nix run .#e2e -- npx playwright install chromium firefox` and
   `nix run .#e2e -- npm run test:e2e`: Playwright's downloaded browsers need the FHS
-  environment that provides.
+  environment that provides. It also includes OpenSSL for upload tests.
 * **End-to-end tests** (Playwright): `npm run test:e2e`
+  In CI, a test that passes only on retry is flaky and fails the run (`failOnFlakyTests` in
+  `playwright.config.ts`). Repeat a test with `npx playwright test <file> --repeat-each=10`.
+
   The TLS reauthentication test requires a dedicated application server whose output is
   captured in a file, with `E2E_AUTH_SERVER_LOG` pointing to that file and Playwright run
   with `--workers=1`; it checks the server-side cause of rejected TLS credentials.

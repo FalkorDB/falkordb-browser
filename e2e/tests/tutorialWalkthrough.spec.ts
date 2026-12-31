@@ -153,6 +153,37 @@ test.describe("Tutorial", () => {
         }
     });
 
+    test("@readwrite the built-in Read-Write role can start the tutorial", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        const page = await browser.getPage();
+        const sessionResponse = await page.request.get(`${urls.localHost}/api/auth/session`);
+        expect(sessionResponse.ok()).toBe(true);
+        const session = await sessionResponse.json() as Session;
+        expect(session.user.role).toBe("Read-Write");
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+
+        const graphNames = new Set<string>();
+        page.on("request", request => {
+            const match = new URL(request.url()).pathname.match(/^\/api\/graph\/(tutorial-social-(?:demo|test)-[a-zA-Z0-9-]+)$/);
+            if (match) graphNames.add(match[1]);
+        });
+        const graphResults = ["demo", "test"].map(kind => page.waitForResponse(response =>
+            response.request().method() === "POST"
+            && new URL(response.url()).pathname.startsWith(`/api/graph/tutorial-social-${kind}-`)));
+        try {
+            const [responses] = await Promise.all([Promise.all(graphResults), page.goto(urls.graphUrl)]);
+            for (const response of responses) {
+                expect(response.ok()).toBe(true);
+                expect(await response.text()).toContain("event: result");
+            }
+            await expect(tutorial.stepHeading).toHaveText("Welcome to FalkorDB Browser");
+            expect(graphNames.size).toBe(2);
+        } finally {
+            await browser.closeBrowser();
+            await removeTutorialGraphs(apiCall, graphNames);
+        }
+    });
+
     test("@admin read-only sessions do not start or replay the tutorial", async ({ page }) => {
         test.setTimeout(60_000);
         await page.addInitScript(() => {
@@ -2353,6 +2384,27 @@ test.describe("Tutorial", () => {
         await tutorial.selectTrack(0);
         await tutorial.waitForStep("Select a Graph");
         await expect.poll(() => tutorial.getSelectedGraphName()).toBe("Select Graph");
+        await tutorial.skip();
+    });
+
+    test("@admin a pointer resting on Tree advances once its directions open", async () => {
+        const tutorial = await browser.createNewPage(TutorialPanel);
+        // The step panel covers the layout control at the default viewport.
+        await browser.setPageToFullScreen();
+        const page = await browser.getPage();
+        await page.addInitScript(() => localStorage.setItem("tutorial", "true"));
+        await page.goto(urls.graphUrl);
+        await tutorial.waitForStep("Welcome to FalkorDB Browser");
+        await tutorial.selectTrack(3);
+        await tutorial.waitForStep("Graph View");
+        await tutorial.clickTutorialTarget('[data-testid="graphTab"]');
+        await tutorial.waitForStep("Open Layout Dropdown");
+        await tutorial.clickTutorialTarget('[data-testid="layoutControl"]');
+        await tutorial.waitForStep("Hover Tree");
+        // Radix opens the sub-menu on a timer after the move, so no later move
+        // arrives once its directions are on screen.
+        await tutorial.restPointerOnTutorialTarget('[data-testid="layoutTreeSub"]');
+        await tutorial.waitForStep("Select Tree Direction");
         await tutorial.skip();
     });
 
