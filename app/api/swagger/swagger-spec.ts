@@ -232,7 +232,7 @@ const swaggerSpec = {
       post: {
         tags: ["Authentication"],
   summary: "Generate JWT Token with Credentials",
-  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`. `expiresAt` must be a valid ISO 8601 date-time no more than 366 days after creation. If `expiresAt` is absent or `null`, `ttlSeconds` determines expiration when provided; a token is non-expiring only when both are omitted.",
+  description: "Authenticate with direct credentials and generate a JWT Personal Access Token (PAT) for external API access, CLI tools, or programmatic access. This endpoint does NOT require an existing session.\n\n**Note:** Optional fields: `name`, `expiresAt`, `ttlSeconds`, `host`, `port`, `tls`, `ca`. `expiresAt` must be a valid ISO 8601 date-time no more than 366 days after creation. If `expiresAt` is absent or `null`, `ttlSeconds` determines expiration when provided; a token is non-expiring when `expiresAt` is absent or `null` and `ttlSeconds` is omitted.",
         requestBody: {
           required: true,
           content: {
@@ -1447,7 +1447,7 @@ const swaggerSpec = {
           "400": { description: "Invalid request or unsupported file extension" },
           "401": { description: "Authentication required" },
           "403": { description: "Connection is read-only" },
-          "404": { description: "Staged upload not found. If the file was already processed or expired, the response has code STAGED_UPLOAD_MISSING; check the graph before uploading again." },
+          "404": { description: "Staged upload not found. If the file was already submitted (its batch may still be running) or has expired, the response has code STAGED_UPLOAD_MISSING; check the graph before uploading again." },
           "422": { description: "Cypher batch execution failed" },
           "500": { description: "Failed to process the upload" }
         }
@@ -1642,6 +1642,7 @@ const swaggerSpec = {
             schema: {
               type: "integer",
               minimum: 0,
+              maximum: 9007199254740990,
               default: 300
             },
             description: "Maximum neighbor rows added during node expansion. Defaults to 300; zero disables the browser-added limit. The database RESULTSET_SIZE may still cap results."
@@ -1701,7 +1702,7 @@ const swaggerSpec = {
                       type: "array",
                       minItems: 2,
                       maxItems: 2,
-                      description: "Attribute name and value",
+                      description: "Attribute name and value, in that order. The name must be a non-empty string; the value may be a non-empty string, a number or a boolean. OpenAPI 3.0 cannot describe the two positions separately, so `items` lists the types of both.",
                       items: { oneOf: [{ type: "string", minLength: 1 }, { type: "number" }, { type: "boolean" }] }
                     }
                   },

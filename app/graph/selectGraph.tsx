@@ -17,6 +17,7 @@ import DuplicateGraph from "../components/graph/DuplicateGraph";
 import UploadGraph from "../components/graph/UploadGraph";
 import GraphLoadIndicator, { GraphLoadDot } from "../components/graph/GraphLoadIndicator";
 import { Graph } from "../api/graph/model";
+import keepSelectedGraphs from "./graphSelection";
 import ResizableBox from "@/components/ui/ResizableBox";
 import { useResizableSize } from "@/lib/useResizableSize";
 import useIsMobile from "@/lib/useIsMobile";
@@ -330,18 +331,25 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
         return result.ok;
     }, [toast, setIndicator, safeOptions, setOptions, setSelectedValue, selectedValue, sessionRole, buildMetricCells, canRecordHistory, renameOffloadedGraph, supersedeGraphRefreshes]);
 
-    const handleSetRows = useCallback((opts: string[]) => {
-        setRows(opts.map((opt) => {
-            const baseCell = sessionRole === "Admin"
-                ? { value: opt, onChange: (value: string) => handleSetOption(value, opt), type: "text" as const }
-                : { value: opt, type: "readonly" as const };
+    // For after a delete or a duplicate, so that the next action starts from a new selection.
+    const clearSelection = () => setRows(prev => prev.map(row => ({ ...row, checked: false })));
 
-            return {
-                checked: false,
-                name: opt,
-                cells: [baseCell, ...buildMetricCells(opt)]
-            };
-        }));
+    const handleSetRows = useCallback((opts: string[]) => {
+        setRows((prev) => {
+            const selected = keepSelectedGraphs(prev, opts);
+
+            return opts.map((opt) => {
+                const baseCell = sessionRole === "Admin"
+                    ? { value: opt, onChange: (value: string) => handleSetOption(value, opt), type: "text" as const }
+                    : { value: opt, type: "readonly" as const };
+
+                return {
+                    checked: selected.has(opt),
+                    name: opt,
+                    cells: [baseCell, ...buildMetricCells(opt)]
+                };
+            });
+        });
     }, [sessionRole, handleSetOption, buildMetricCells]);
 
     useEffect(() => {
@@ -550,7 +558,10 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
                                             setGraph={setGraph}
                                             setOpenMenage={setOpenMenage}
                                             graphNames={safeOptions}
-                                            setGraphNames={handleSetGraphNames}
+                                            setGraphNames={(names) => {
+                                                clearSelection();
+                                                handleSetGraphNames(names);
+                                            }}
                                         />
                                         <ExportGraph
                                             selectedValues={rows.filter(opt => opt.checked).map(opt => opt.cells[0].value as string)}
@@ -576,6 +587,7 @@ export default function SelectGraph({ options, setOptions, selectedValue, setSel
                                             onOpenChange={setOpenDuplicate}
                                             onDuplicate={(duplicateName) => {
                                                 supersedeGraphRefreshes();
+                                                clearSelection();
                                                 setSelectedValue(duplicateName);
                                                 setOptions!([...safeOptions, duplicateName]);
                                             }}

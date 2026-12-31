@@ -66,3 +66,14 @@ test("nothing is asked while a switch is running, and a refused switch keeps the
   assert.equal(asked.accept("role"), true);
   assert.equal(start("a").accept("role"), true);
 });
+
+test("disconnecting drops a pending answer, and connecting again asks anew", () => {
+  const { answers, start } = connected();
+  const pending = start();
+  answers.connect(null);
+  assert.equal(pending.isCurrent(), false);
+  assert.equal(pending.accept("role"), false);
+  assert.equal(answers.connect("a"), true);
+  assert.equal(start().accept("role"), true);
+  assert.equal(pending.accept("role"), false);
+});

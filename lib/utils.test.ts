@@ -153,7 +153,7 @@ it("shows why a self-password edit could not be verified", () => {
 });
 
 it("preserves the missing staged upload warning", () => {
-  const message = "The staged upload was already processed or expired. Check the graph before uploading again.";
+  const message = "The staged upload was already submitted or has expired. Check the graph before uploading again.";
   assert.equal(toUserFriendlyMessage(message, 404).description, message);
 });
 

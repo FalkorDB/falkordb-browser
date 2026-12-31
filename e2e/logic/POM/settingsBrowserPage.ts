@@ -1082,6 +1082,30 @@ export default class SettingsBrowserPage extends BasePage {
     await expect(this.browserSettingsPage).toHaveAttribute("aria-busy", "false");
   }
 
+  async expectSettingsLoading(): Promise<void> {
+    await expect(this.browserSettingsPage).toHaveAttribute("aria-busy", "true");
+  }
+
+  /**
+   * Call before opening the page. Notes whether it ever shows unsaved changes, and clicks the Users tab in
+   * that very moment, which is too short to hit from outside the page.
+   */
+  async watchForUnsavedChanges(): Promise<void> {
+    await this.page.addInitScript(() => {
+      // The save button shows whenever the page believes there are unsaved changes.
+      new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="saveSettingsButton"]')) return;
+        document.documentElement.dataset.sawUnsavedChanges = "true";
+        document.querySelector<HTMLElement>('[data-testid="settingsTabUsers"]')?.click();
+      }).observe(document, { childList: true, subtree: true });
+    });
+  }
+
+  async expectNoUnsavedChangesSeen(): Promise<void> {
+    await expect(this.page.getByText("Are you sure you want to leave this page?")).toHaveCount(0);
+    await expect(this.page.locator("html")).not.toHaveAttribute("data-saw-unsaved-changes");
+  }
+
   private async getSliderValue(slider: Locator): Promise<number> {
     await this.waitForSettingsLoaded();
     const thumb = slider.locator('[role="slider"]');

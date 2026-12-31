@@ -164,6 +164,35 @@ export default class QueryHistory extends GraphPage {
         }, text);
     }
 
+    /** Clicks the main editor's one-line view, after its text, and types `text`. */
+    async clickMainEditorLineAndType(text: string): Promise<void> {
+        await this.editorContainer.click({ position: { x: 60, y: 10 } });
+        await this.page.keyboard.type(text);
+    }
+
+    /** Types `text` at the end of the focused editor and presses `key` right after it, with nothing in between. */
+    async typeAtEndAndPress(text: string, key: string): Promise<void> {
+        await this.page.keyboard.press("Control+End");
+        await this.page.keyboard.type(text);
+        await this.page.keyboard.press(key);
+    }
+
+    /** Opens the main editor in its fullscreen dialog and closes it again. */
+    async maximizeAndMinimizeEditor(): Promise<void> {
+        await interactWhenVisible(this.editorMaximize, (el) => el.click(), "maximize editor");
+        await expect(this.dialogEditor).toBeVisible();
+        await this.clickMinimizeEditorDialog();
+        await expect(this.dialogEditor).toBeHidden();
+    }
+
+    /** Closes every open dialog. Escape can go to a layer above the dialog first, so press it until none is left. */
+    async closeDialogs(): Promise<void> {
+        await expect(async () => {
+            await this.page.keyboard.press("Escape");
+            await expect(this.editorDialog).toHaveCount(0, { timeout: 500 });
+        }).toPass();
+    }
+
     async pressHistoryEditorRunShortcut(): Promise<void> {
         await this.historyPanelEditor.click();
         await this.page.keyboard.press("Control+Enter");
@@ -344,7 +373,7 @@ export default class QueryHistory extends GraphPage {
         return this.page.locator('[role="dialog"] .monaco-editor').first();
     }
 
-    /** The fullscreen dialog, opened by the editor's Maximize button. */
+    /** An open dialog, e.g. the fullscreen one opened by the editor's Maximize button. */
     public get editorDialog(): Locator {
         return this.page.getByRole("dialog");
     }
