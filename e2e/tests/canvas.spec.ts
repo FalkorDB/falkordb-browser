@@ -1933,9 +1933,11 @@ test.describe('Canvas Tests', () => {
             await graph.clickRunQuery();
             await graph.insertQuery("MATCH (hub:Hub {name: 'connected'}) RETURN hub LIMIT 1");
             await graph.clickRunQuery();
-            await expect.poll(() => graph.getNodesCount()).toBe("1");
 
             const canvas = graph.graphCanvasWrapper.locator("falkordb-canvas");
+            await expect.poll(() => canvas.evaluate(element =>
+                (element as FalkorDBCanvas).getGraphData().nodes.length,
+            )).toBe(1);
             await canvas.evaluate(element => {
                 const c = element as FalkorDBCanvas;
                 const zoomToFit = c.zoomToFit.bind(c);
