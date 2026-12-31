@@ -87,6 +87,60 @@ test.describe("@admin Mobile layout", () => {
         expect(await graph.openApiDocumentationFromDrawer()).toBe("/docs");
     });
 
+    test("The drawer navigates between pages", async () => {
+        const graph = await browser.createNewPage(MobileGraphPage, urls.graphUrl);
+        await graph.waitForPageIdle();
+        const page = await browser.getPage();
+
+        await graph.navToggle.click();
+        await graph.navSettingsButton.click();
+        await expect(page).toHaveURL(/\/settings/);
+
+        await graph.navToggle.click();
+        await graph.navGraphsButton.click();
+        await expect(page).toHaveURL(/\/graph/);
+    });
+
+    test("Releases opens from the drawer and the theme cycles", async () => {
+        const graph = await browser.createNewPage(MobileGraphPage, urls.graphUrl);
+        await graph.waitForPageIdle();
+
+        await graph.navToggle.click();
+        const initialTheme = await graph.themeToggle.innerText();
+        await graph.themeToggle.click();
+        await expect(graph.themeToggle).not.toHaveText(initialTheme);
+        await graph.themeToggle.click();
+        await graph.themeToggle.click();
+        await expect(graph.themeToggle).toHaveText(initialTheme);
+
+        await graph.releasesButton.click();
+        await expect(graph.releasesPanel).toBeVisible();
+        await expect(graph.navGraphsButton).toBeHidden();
+    });
+
+    // The sign-out reply is mocked: a real one would revoke the session every other test shares.
+    test("Sign out from the drawer reports a failure and then leaves for the login page", async () => {
+        const graph = await browser.createNewPage(MobileGraphPage, urls.graphUrl);
+        await graph.waitForPageIdle();
+        const page = await browser.getPage();
+        const loginUrl = new URL("/login?signedOut=true", page.url()).href;
+        let attempts = 0;
+        await page.route("**/api/auth/signout", async (route) => {
+            attempts += 1;
+            if (attempts === 1) await route.abort();
+            else await route.fulfill({ json: { url: loginUrl } });
+        });
+        // 204 keeps the document, and so the coverage of the sign-out handler.
+        await page.route("**/login?signedOut=true", route => route.fulfill({ status: 204 }));
+
+        await graph.confirmLogoutFromDrawer();
+        await expect(graph.errorToast).toContainText("Failed to sign out");
+
+        const redirect = page.waitForRequest(loginUrl);
+        await page.getByTestId("logoutConfirm").click();
+        await redirect;
+    });
+
     test("The tab strip collapses into a dropdown beside the hamburger", async () => {
         const graph = await browser.createNewPage(MobileGraphPage, urls.graphUrl);
         await graph.waitForPageIdle();
