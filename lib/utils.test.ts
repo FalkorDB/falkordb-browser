@@ -884,6 +884,25 @@ describe("API URL normalization", () => {
     }
   });
 
+  it("does not dispatch a secured request after its session owner is stale", async () => {
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    globalThis.fetch = async () => {
+      requests += 1;
+      return Response.json({});
+    };
+
+    try {
+      await assert.rejects(
+        securedFetch("/api/graph/demo", {}, noopToast, noopIndicator, undefined, () => false),
+        isAbortError,
+      );
+      assert.equal(requests, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("shows a clear offline message for structured database status errors", async () => {
     const originalFetch = globalThis.fetch;
     const toasts: string[] = [];
