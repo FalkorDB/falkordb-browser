@@ -654,7 +654,7 @@ test.describe("Connection Manager Tests: own session", () => {
         }
         updates += 1;
         if (updates === 1) {
-          await route.fulfill({ json: unchangedSession });
+          await route.fulfill({ json: { ...unchangedSession, connectionUpdateAccepted: false } });
         } else {
           await route.continue();
         }
@@ -676,6 +676,48 @@ test.describe("Connection Manager Tests: own session", () => {
       await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
       expect(updates).toBe(2);
     });
+
+    for (const retryUser of [ADMIN_USERNAME, READ_WRITE_USERNAME]) {
+      test(`@admin An unconfirmed switch hides the active marker until ${retryUser} is confirmed`, async ({ page }) => {
+        await manager.openDropdown();
+        const primaryId = await manager.getConnectionId(ADMIN_USERNAME);
+        const previousId = await manager.getConnectionId(READ_WRITE_USERNAME);
+        if (!primaryId || !previousId) throw new Error("Expected both connection IDs");
+        let updates = 0;
+        await page.route("**/api/auth/session", async route => {
+          if (route.request().method() !== "POST") return route.continue();
+          updates += 1;
+          if (updates !== 1) return route.continue();
+          const response = await route.fetch();
+          if (!response.ok()) throw new Error(`Session update returned HTTP ${response.status()}`);
+          const session = await response.json();
+          delete session.connectionUpdateAccepted;
+          return route.fulfill({ response, json: session });
+        });
+
+        await manager.selectConnection(ADMIN_USERNAME);
+        await expect(manager.errorToast("Failed to switch connection")).toBeVisible();
+        await manager.openDropdown();
+        await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
+        await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(0);
+        await expect(manager.addConnectionButton).toBeEnabled();
+        await expect(new GraphPage(page).graphPage).toHaveAttribute("aria-busy", "true");
+        const session = await manager.getSession();
+        expect(session.ok()).toBe(true);
+        expect(await session.json()).toMatchObject({ activeConnectionId: primaryId });
+
+        const retry = manager.waitForSessionUpdate();
+        await manager.selectConnection(retryUser);
+        expect(await (await retry).json()).toMatchObject({
+          activeConnectionId: retryUser === ADMIN_USERNAME ? primaryId : previousId,
+          connectionUpdateAccepted: true,
+        });
+        await manager.openDropdown();
+        await expect(manager.activeMarkerForUser(retryUser)).toHaveCount(1);
+        await expect(new GraphPage(page).graphPage).toHaveAttribute("aria-busy", "false");
+        expect(updates).toBe(2);
+      });
+    }
 
     test(`@admin Verify the selected connection persists across reload with both connections present`, async () => {
       await manager.openDropdown();
