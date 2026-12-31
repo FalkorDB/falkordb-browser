@@ -959,8 +959,12 @@ describe("API URL normalization", () => {
       const indicators: string[] = [];
       const toasts: Parameters<ToastFn>[0][] = [];
       let signOuts = 0;
+      const releaseSignOut = deferSessionInvalidationSignOut();
       globalThis.fetch = () => response.promise;
-      globalThis.__utilsTestSignOut = async () => { signOuts += 1; };
+      globalThis.__utilsTestSignOut = async () => {
+        signOuts += 1;
+        throw new Error("Unexpected sign-out");
+      };
 
       try {
         const request = securedFetch("/api/graph/demo", {}, toast => { toasts.push(toast); },
@@ -970,8 +974,11 @@ describe("API URL normalization", () => {
         if (outcome === "network-error") response.reject(new Error("network error"));
         else response.resolve(new Response("", { status: 401, headers: { "X-Session-Invalid": "1" } }));
         await assert.rejects(request, isAbortError);
+        releaseSignOut();
+        await Promise.resolve();
         assert.deepEqual({ indicators, toasts, signOuts }, { indicators: [], toasts: [], signOuts: 0 });
       } finally {
+        releaseSignOut(true);
         gate.reset();
         globalThis.fetch = originalFetch;
         globalThis.__utilsTestSignOut = originalSignOut;

@@ -428,8 +428,7 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
-    for (const heldResponse of ["list", "stubs"] as const) {
-    test(`a graph ${heldResponse} response that crosses tutorial activation is discarded`, async () => {
+    for (const heldResponse of ["list", "stubs"] as const) test(`a graph ${heldResponse} response that crosses tutorial activation is discarded`, async () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
@@ -551,7 +550,6 @@ test.describe("@admin Graph tabs", () => {
             releaseTutorialLists();
         }
     });
-    }
 
     test("an offloaded graph probe sent before Replay is discarded after it", async () => {
         test.setTimeout(60_000);

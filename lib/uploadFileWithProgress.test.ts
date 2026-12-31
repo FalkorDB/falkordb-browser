@@ -23,7 +23,7 @@ registerHooks({
   },
 });
 
-const { setActiveConnectionIdGlobal, uploadFileWithProgress } = await import("./utils.ts");
+const { deferSessionInvalidationSignOut, setActiveConnectionIdGlobal, uploadFileWithProgress } = await import("./utils.ts");
 
 class FakeXMLHttpRequest {
   static latest: FakeXMLHttpRequest;
@@ -82,7 +82,11 @@ describe("uploadFileWithProgress", () => {
     it(`ignores stale upload ${outcome} after a connection hold`, async () => {
       const originalSignOut = globalThis.__uploadTestSignOut;
       let signOuts = 0;
-      globalThis.__uploadTestSignOut = async () => { signOuts += 1; };
+      const releaseSignOut = deferSessionInvalidationSignOut();
+      globalThis.__uploadTestSignOut = async () => {
+        signOuts += 1;
+        throw new Error("Unexpected sign-out");
+      };
       const toasts: Parameters<ToastFn>[0][] = [];
       const indicators: string[] = [];
       const progress: number[] = [];
@@ -101,10 +105,13 @@ describe("uploadFileWithProgress", () => {
           xhr.onload?.();
         }
         assert.deepEqual(await request, { ok: false, status: 0, body: "" });
+        releaseSignOut();
+        await Promise.resolve();
         assert.deepEqual({ toasts, indicators, progress, signOuts }, {
           toasts: [], indicators: [], progress: [], signOuts: 0,
         });
       } finally {
+        releaseSignOut(true);
         connectionWorkGate.reset();
         globalThis.__uploadTestSignOut = originalSignOut;
       }
