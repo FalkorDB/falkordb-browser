@@ -297,6 +297,8 @@ test.describe("Connection Manager Tests: own session", () => {
       await loadFailed;
       await route.fulfill({ status: 400, json: { message: lateFailure } });
     });
+    // With no graph on the page, another test deleting its graph cannot replace this toast with its own.
+    await page.route("**/api/graph", (route) => route.fulfill({ json: { opts: [] } }));
     const requested = page.waitForRequest("**/api/connection-info");
     await page.goto(urls.graphUrl);
     await requested;
