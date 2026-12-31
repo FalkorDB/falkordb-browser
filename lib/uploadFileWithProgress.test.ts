@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { ToastFn } from "./utils.ts";
+import { connectionWorkGate } from "./active-connection.ts";
 
 declare global {
   var __uploadTestSignOut: ((options?: { callbackUrl?: string }) => Promise<void>) | undefined;
@@ -62,6 +63,21 @@ afterEach(() => {
 });
 
 describe("uploadFileWithProgress", () => {
+  it("does not start an upload while connection work is held", async () => {
+    const previous = FakeXMLHttpRequest.latest;
+    const toasts: Parameters<ToastFn>[0][] = [];
+    connectionWorkGate.block();
+    try {
+      const result = uploadFileWithProgress("/api/upload", file(), toast => { toasts.push(toast); }, () => {});
+      assert.equal(FakeXMLHttpRequest.latest, previous);
+      assert.deepEqual(await result, { ok: false, status: 0, body: "Connection is not confirmed" });
+      assert.equal(toasts.length, 1);
+      assert.equal(toasts[0].variant, "destructive");
+    } finally {
+      connectionWorkGate.reset();
+    }
+  });
+
   it("pins the connection, sends the file and reports computable progress", async () => {
     setActiveConnectionIdGlobal("connection-1");
     const indicators: string[] = [];
