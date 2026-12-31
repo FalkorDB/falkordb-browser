@@ -737,6 +737,7 @@ test.describe("Graph Tests", () => {
       expect(duplicateResponse.status()).toBe(200);
       const { result: duplicatedName } = await duplicateResponse.json();
       expect(duplicatedName).toBe(target);
+      await expect(graph.tableCheckboxByName(source)).not.toBeChecked();
       await expect.poll(async () => (await apiCall.getGraphs("admin")).opts, { timeout: 15000 }).toContain(target);
       expect(writes).toHaveLength(1);
       expect(decodeURIComponent(new URL(writes[0]).pathname.split("/")[3])).toBe(target);

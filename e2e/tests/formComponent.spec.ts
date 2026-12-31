@@ -1,6 +1,8 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "../infra/coverage";
 import urls from "../config/urls.json";
+import SettingsBrowserPage from "../logic/POM/settingsBrowserPage";
+import SettingsTabsPage from "../logic/POM/settingsTabsPage";
 
 // FormComponent is the browser's adapter over the design system form. These
 // pin the behaviour it has to keep: when errors show, how cross-field and
@@ -168,22 +170,16 @@ test("@admin a tab clicked while the settings load opens without an unsaved chan
         localStorage.removeItem("timeout");
         // The app gives up on the configuration after a while. Here only the test decides when it arrives.
         AbortSignal.timeout = () => new AbortController().signal;
-        // The buttons show whenever the page believes there are unsaved changes.
-        // Click in that very moment, which is too short to hit from outside the page.
-        new MutationObserver(() => {
-            if (!document.querySelector('[data-testid="saveSettingsButton"]')) return;
-            document.documentElement.dataset.sawUnsavedChanges = "true";
-            document.querySelector<HTMLElement>('[data-testid="settingsTabUsers"]')?.click();
-        }).observe(document, { childList: true, subtree: true });
     });
+    const settings = new SettingsBrowserPage(page);
+    const tabs = new SettingsTabsPage(page);
+    await settings.watchForUnsavedChanges();
     await page.goto(urls.settingsUrl);
-    await expect(page.getByTestId("settingsTabUsers")).toBeVisible();
-    await expect(page.getByTestId("browserSettingsPage")).toHaveAttribute("aria-busy", "true");
+    await settings.expectSettingsLoading();
     config.resolve();
-    await expect(page.getByTestId("browserSettingsPage")).toHaveAttribute("aria-busy", "false");
-    await expect(page.getByText("Are you sure you want to leave this page?")).toHaveCount(0);
-    await expect(page.locator("html")).not.toHaveAttribute("data-saw-unsaved-changes");
+    await settings.waitForSettingsLoaded();
+    await settings.expectNoUnsavedChangesSeen();
 
-    await page.getByTestId("settingsTabUsers").click();
-    await expect(page.getByTestId("settingsCurrentTab")).toHaveText("> Users");
+    await tabs.clickUsersTab();
+    await expect.poll(() => tabs.getCurrentTabText()).toBe("> Users");
 });

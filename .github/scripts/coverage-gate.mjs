@@ -78,7 +78,7 @@ export const COVERAGE_WORKFLOWS = {
 };
 
 const MATRIX_SMOKE = Object.fromEntries([4, 6].map((line) => [`Smoke tests (FalkorDB ${line}.x)`, {
-  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'],
+  upload: `smoke-${line}x`, steps: ['Run smoke tests against FalkorDB', 'Verify expansion against disposable FalkorDB', 'Build the smoke coverage report'],
 }]));
 export const MATRIX_PLAYWRIGHT = {
   ...MATRIX_SMOKE,

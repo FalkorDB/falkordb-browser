@@ -357,8 +357,12 @@ test('names only coverage jobs, steps and uploads the workflow files have', () =
   }
   // The matrices the job names count on.
   assertMatrixDimensions(readFileSync(`${ROOT}.github/workflows/playwright.yml`, 'utf8'));
-  // Both of the desktop matrices (a pull request's and every other event's) hold build (ubuntu-latest).
-  assert.match(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'), /os: \$\{\{ fromJSON\(github\.event_name == 'pull_request' && '\["ubuntu-latest"\]' \|\| '\["ubuntu-latest", /);
+  // Both of the desktop matrices (a pull request's and every other event's), in full: each must hold build (ubuntu-latest).
+  const desktopOs = /^ +os: (.+)$/m.exec(readFileSync(`${ROOT}.github/workflows/desktop.yml`, 'utf8'))[1];
+  const matrices = /^\$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(.+?)' \|\| '(.+?)'\) \}\}$/.exec(desktopOs);
+  assert.ok(matrices, `unrecognized desktop matrix: ${desktopOs}`);
+  assert.deepEqual(JSON.parse(matrices[1]), ['ubuntu-latest']);
+  assert.deepEqual(JSON.parse(matrices[2]), ['ubuntu-latest', 'macos-latest', 'macos-15-intel', 'windows-latest']);
 });
 
 test('checks every coverage upload the workflow files make', () => {
@@ -543,8 +547,9 @@ function world({
 }
 const ALL_DONE = [run('Build'), run('Playwright Tests'), run('Desktop app')];
 
+const SMOKE_STEPS = ['Run smoke tests against FalkorDB', 'Verify expansion against disposable FalkorDB', 'Build the smoke coverage report'];
 const MATRIX_JOBS = [
-  ...[4, 6].map((line) => job(`Smoke tests (FalkorDB ${line}.x)`, ['Run smoke tests against FalkorDB', 'Build the smoke coverage report'])),
+  ...[4, 6].map((line) => job(`Smoke tests (FalkorDB ${line}.x)`, SMOKE_STEPS)),
   ...[4, 6].flatMap((line) => [
     ...[1, 2, 3, 4, 5, 6].map((n) => job(`Run tests (FalkorDB ${line}.x, shard ${n}/6)`, [`Run Playwright tests (shard ${n} of 6)`, 'Stop the server', 'Build the e2e coverage report'])),
     ...['stateless', 'TLS', 'cluster'].map((type) => job(`Run ${type} tests (FalkorDB ${line}.x)`, [`Run ${type} tests`, 'Stop the server', 'Build the e2e coverage report'])),
@@ -571,6 +576,7 @@ jobs:
         falkordb: [4, 6]
     steps:
       - name: Run smoke tests against FalkorDB
+      - name: Verify expansion against disposable FalkorDB
       - name: Build the smoke coverage report
       - uses: codecov/codecov-action@v7
         with:
@@ -1113,6 +1119,16 @@ test('gate: incomplete matrix coverage shapes fail closed', async () => {
     });
     await assert.rejects(gate(incomplete.args), /Unrecognized FalkorDB matrix coverage job/);
   }
+});
+
+test('a failed expansion check fails its smoke job, although the coverage report after it was built', () => {
+  const playwright = run('Playwright Tests');
+  const failedWith = (failedStep) => unsuccessful([playwright.name], [playwright], new Map([[playwright.id,
+    MATRIX_JOBS.map((j) => j.name !== 'Smoke tests (FalkorDB 6.x)' ? j
+      : { ...j, steps: j.steps.map((s) => ({ ...s, conclusion: s.name === failedStep ? 'failure' : 'success' })) })]]),
+  { [playwright.name]: { jobs: MATRIX_PLAYWRIGHT } });
+  assert.deepEqual(failedWith(undefined), []);
+  assert.deepEqual(failedWith('Verify expansion against disposable FalkorDB'), ['Playwright Tests: Smoke tests (FalkorDB 6.x)']);
 });
 
 test('gate: alternate matrix names cannot downgrade coverage to legacy', async () => {

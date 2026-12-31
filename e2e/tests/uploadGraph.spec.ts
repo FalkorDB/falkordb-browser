@@ -1,4 +1,4 @@
-import { expect, test, type Request } from "@playwright/test";
+import { expect, test, type Request, type Route } from "@playwright/test";
 import path from "path";
 import fs from "fs";
 import os from "os";
@@ -34,6 +34,7 @@ test.describe("Upload Graph – Cypher batch", () => {
   let browser: BrowserWrapper;
   let apiCall: ApiCalls;
   let graphName: string | undefined;
+  let otherGraphName: string | undefined;
 
   test.beforeEach(async () => {
     browser = new BrowserWrapper();
@@ -41,17 +42,17 @@ test.describe("Upload Graph – Cypher batch", () => {
   });
 
   test.afterEach(async () => {
-    const graphToRemove = graphName;
+    const graphsToRemove = [graphName, otherGraphName].filter((name) => name !== undefined);
     graphName = undefined;
+    otherGraphName = undefined;
 
     // Close first: a live graph page polls graph info, and that poll
     // re-creates a graph deleted out from under it.
     try {
       await browser.closeBrowser();
     } finally {
-      if (graphToRemove) {
-        expect((await apiCall.removeGraph(graphToRemove, "admin")).message).toMatch(/deleted|empty key/i);
-      }
+      const removals = await Promise.all(graphsToRemove.map((name) => apiCall.removeGraph(name, "admin")));
+      removals.forEach(({ message }) => expect(message).toMatch(/deleted|empty key/i));
     }
   });
 
@@ -164,11 +165,21 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingPayloads).toEqual([{ fileId: "retry-file" }]);
   });
 
-  test(`@admin An uncertain failure reuses staged upload on retry`, async () => {
+  const uncertainFailures = [
+    { failure: "lost connection", fail: (route: Route) => route.abort("connectionreset") },
+    { failure: "gateway timeout", fail: (route: Route) => route.fulfill({ status: 504, body: "Gateway Timeout" }) },
+  ];
+  uncertainFailures.forEach(({ failure, fail }) => test(`@admin A ${failure} reuses the staged upload on retry`, async () => {
     graphName = getRandomString("uploadUncertain");
     await apiCall.addGraph(graphName);
+    otherGraphName = getRandomString("uploadOther");
+    await apiCall.addGraph(otherGraphName);
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     const page = await browser.getPage();
+    let graphNames = [otherGraphName, graphName];
+    await page.route("**/api/graph", (route) => route.fulfill({ json: { opts: graphNames } }));
+    await page.clock.install();
+    await browser.navigateTo(urls.graphUrl);
     const processingPayloads: Array<{ fileId: string }> = [];
     let uploadCalls = 0;
     let processingCalls = 0;
@@ -180,7 +191,7 @@ test.describe("Upload Graph – Cypher batch", () => {
       processingPayloads.push(route.request().postDataJSON() as { fileId: string });
       processingCalls += 1;
       if (processingCalls === 1) {
-        await route.abort("connectionreset");
+        await fail(route);
         return;
       }
       await route.fulfill({ json: { message: "Retry accepted" } });
@@ -189,12 +200,17 @@ test.describe("Upload Graph – Cypher batch", () => {
     await graph.setUploadFile(CYPHER_FIXTURE);
     await graph.submitUpload();
     await expect(graph.errorToast).toContainText("Upload state uncertain");
+    // A 5xx answer disables the button until the next status check, and the graph list is refreshed
+    // within a minute. The list has changed by then; the graph being uploaded to must stay selected.
+    graphNames = [graphName];
+    await page.clock.fastForward(60_000);
+    await expect(graph.tableCheckboxByName(otherGraphName)).toHaveCount(0);
     await graph.clickUploadConfirm();
     await expect(graph.toast).toContainText("Retry accepted");
     await expect(graph.uploadConfirm).toBeHidden();
     expect(uploadCalls).toBe(1);
     expect(processingPayloads).toEqual([{ fileId: "staged-1" }, { fileId: "staged-1" }]);
-  });
+  }));
 
   test(`@admin An unreadable processing response does not restage the batch on retry`, async () => {
     graphName = getRandomString("uploadUnreadableResponse");
@@ -213,7 +229,7 @@ test.describe("Upload Graph – Cypher batch", () => {
         await route.fulfill({ status: 200, contentType: "application/json", body: "{" });
         return;
       }
-      await route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." } });
+      await route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already submitted or has expired. Check the graph before uploading again." } });
     });
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);
@@ -264,7 +280,7 @@ test.describe("Upload Graph – Cypher batch", () => {
       if (processingPayloads.length === 2) {
         return route.fulfill({ status: 404, contentType: "application/json", body: "{" });
       }
-      return route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." } });
+      return route.fulfill({ status: 404, json: { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already submitted or has expired. Check the graph before uploading again." } });
     });
     await graph.openUploadDialog(graphName);
     await graph.setUploadFile(CYPHER_FIXTURE);

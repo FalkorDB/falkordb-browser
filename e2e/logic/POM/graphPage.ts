@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
-import { Download, Locator, expect } from "@playwright/test";
+import { Download, Locator, Response, expect } from "@playwright/test";
 import type { FalkorDBCanvas, ViewportState } from "@falkordb/canvas";
 import {
   pollForElementContent,
@@ -14,6 +14,10 @@ import BasePage from "@/e2e/infra/ui/basePage";
 import urls from "../../config/urls.json";
 
 export type Element = "Node" | "Relation";
+
+/** Matches the requests that expand a node of `graphName`. */
+export const isNodeExpansionUrl = (graphName: string) => (url: URL): boolean =>
+  url.pathname.startsWith(`/api/graph/${encodeURIComponent(graphName)}/`) && url.searchParams.has("expansionLimit");
 
 export interface Box {
   x: number;
@@ -695,6 +699,53 @@ export default class GraphPage extends BasePage {
     const point = await this.pointAt(x, y);
     await this.page.mouse.dblclick(point.x, point.y);
     await this.page.waitForTimeout(400);
+  }
+
+  async waitForCanvasNodeCount(count: number): Promise<void> {
+    await this.page.waitForFunction((expected) => {
+      const data = (window as unknown as { graph?: () => { nodes?: unknown[] } }).graph?.();
+      return data?.nodes?.length === expected;
+    }, count);
+  }
+
+  /** Shows only the `Hub` node called `name`, expands it and returns the answer to its expansion. */
+  async queryAndExpandHub(graphName: string, name: string): Promise<Response> {
+    await this.insertQuery(`MATCH (hub:Hub {name:'${name}'}) RETURN hub LIMIT 1`);
+    await this.clickRunQuery(false);
+    // By name: the canvas may still show the single node of the previous query.
+    await this.page.waitForFunction((hub) => {
+      const nodes = (window as unknown as { graph?: () => { nodes?: { data?: { name?: string } }[] } }).graph?.().nodes;
+      return nodes?.length === 1 && nodes[0].data?.name === hub;
+    }, name);
+    await this.clickCenterControl();
+    const [node] = await this.readNodesScreenPositions();
+    const matchesExpansion = isNodeExpansionUrl(graphName);
+    const expansion = this.page.waitForResponse((response) =>
+      response.request().method() === "GET" && matchesExpansion(new URL(response.url())));
+    await this.elementDoubleClick(node.screenX, node.screenY);
+    return expansion;
+  }
+
+  /** Makes the canvas refuse 2D from the moment an expansion is answered, so its result cannot be drawn. */
+  async failSwitchTo2DDuringExpansion(isExpansion: (url: URL) => boolean): Promise<void> {
+    await this.page.route(isExpansion, async (route) => {
+      const response = await route.fetch();
+      await this.page.evaluate(() => {
+        const canvas = document.querySelector("falkordb-canvas");
+        if (!canvas) throw new Error("The canvas is not mounted");
+        canvas.setDimension = async () => { throw new Error("2D is unavailable"); };
+      });
+      await route.fulfill({ response });
+    });
+  }
+
+  /** The warnings that an expansion did not, or may not, show every neighbor. */
+  public get expansionWarning(): Locator {
+    return this.toast.filter({ hasText: /Expansion (?:limited|may be incomplete)/ });
+  }
+
+  async closeExpansionWarning(): Promise<void> {
+    await this.expansionWarning.locator("[toast-close]").click();
   }
 
   async getNodesCount(): Promise<string | null> {

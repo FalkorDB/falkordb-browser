@@ -265,7 +265,11 @@ export default function ForceGraph({
                     title: `No neighbors found`,
                     description: `No neighbors found`,
                 });
-            } else {
+            }
+            // Before drawing: one toast shows at a time, and an error of the canvas must win over this warning.
+            const warning = getNodeExpansionWarning(completeness, expansionLimit);
+            if (warning) toast(warning);
+            if (elements.length > 0) {
                 // Pass only new elements — canvas merges internally and runs simulation
                 const newData: Data = {
                     nodes: graph.Elements.nodes
@@ -277,10 +281,7 @@ export default function ForceGraph({
                 };
 
                 await setCanvasGraphData(canvas, newData, isCurrentOwner);
-                if (!isCurrentOwner()) return true;
             }
-            const warning = getNodeExpansionWarning(completeness, expansionLimit);
-            if (warning) toast(warning);
             return true;
         }
         return false;
