@@ -8,12 +8,24 @@ export default class ConnectionManagerComponent extends BasePage {
         return this.page.getByTestId("connections-dropdown-trigger");
     }
 
+    public get currentUser(): Locator {
+        return this.page.getByText("User:", { exact: true }).locator("..").getByRole("heading");
+    }
+
     private get dropdownContent(): Locator {
         return this.page.getByTestId("connections-dropdown-content");
     }
 
-    private get addConnectionButton(): Locator {
+    public get addConnectionButton(): Locator {
         return this.dropdownContent.getByRole("menuitem", { name: "Add Connection" });
+    }
+
+    public get retryDiscovery(): Locator {
+        return this.dropdownContent.getByTestId("retry-connection-discovery");
+    }
+
+    public get waitingForConnectionUpdate(): Locator {
+        return this.page.getByRole("status").filter({ hasText: "Waiting for a connection update." });
     }
 
     private get addDialogUsername(): Locator {
@@ -239,4 +251,7 @@ export default class ConnectionManagerComponent extends BasePage {
         return ConnectionManagerComponent.activeMarkerIn(this.connectionItems).count().then(c => c > 0);
     }
 
+    async isTriggerVisible(): Promise<boolean> {
+        return this.dropdownTrigger.isVisible();
+    }
 }

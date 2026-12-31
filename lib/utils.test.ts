@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { LoginError } from "./login-errors.ts";
 import { execFileSync } from "node:child_process";
+import { captureGraphSessionOwner, createConnectionGraphReadGate } from "./active-connection.ts";
+import * as activeConnection from "./active-connection.ts";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode } from "./utils.ts";
+import type { GraphData, Link as GraphLink, MemoryValue, Node as GraphNode, ToastFn } from "./utils.ts";
 import { consumePasswordChangeLogoutTarget, PASSWORD_CHANGE_LOGOUT_TARGET_KEY, writePasswordChangeLogoutTarget } from "./password-change-notice.ts";
 
 type TestSignOutOptions = { callbackUrl?: string };
@@ -874,6 +876,47 @@ describe("graph memory usage", () => {
 });
 
 describe("API URL normalization", () => {
+  for (const scenario of ["removal", "different target", "identity change", "current"] as const) {
+    it(`handles an invalid session from a graph read after ${scenario}`, async () => {
+      const originalFetch = globalThis.fetch;
+      const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+      const response = Promise.withResolvers<Response>();
+      const gate = createConnectionGraphReadGate();
+      const token = gate.capture();
+      let identity = "user-a";
+      const currentSession = captureGraphSessionOwner(() => ({ identity, status: "authenticated" }));
+      let signOutRequests = 0;
+      const indicators: string[] = [];
+      Object.defineProperty(globalThis, "window", {
+        configurable: true, value: { location: { href: "http://localhost/graph" } },
+      });
+      globalThis.fetch = async input => {
+        if (String(input) === "/api/graph") return response.promise;
+        if (String(input).endsWith("/csrf")) return Response.json({ csrfToken: "test" });
+        signOutRequests += 1;
+        throw new Error("sign-out unavailable");
+      };
+      try {
+        const request = fetchOptions(noopToast, state => { indicators.push(state); }, "online", null, () => gate.isCurrent(token) && currentSession());
+        if (scenario === "removal") {
+          gate.block();
+          gate.release();
+        }
+        if (scenario === "different target") gate.invalidate();
+        if (scenario === "identity change") identity = "user-b";
+        response.resolve(new Response(null, { status: 401, headers: { "X-Session-Invalid": "1" } }));
+        assert.equal(await request, null);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(signOutRequests, scenario === "current" ? 1 : 0);
+        assert.deepEqual(indicators, scenario === "current" ? ["offline"] : []);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+      }
+    });
+  }
+
   it("preserves error response bodies for callers to inspect", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => Response.json(
@@ -890,6 +933,137 @@ describe("API URL normalization", () => {
       });
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not dispatch a secured request after its session owner is stale", async () => {
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    globalThis.fetch = async () => {
+      requests += 1;
+      return Response.json({});
+    };
+
+    try {
+      await assert.rejects(
+        securedFetch("/api/graph/demo", {}, noopToast, noopIndicator, undefined, () => false),
+        isAbortError,
+      );
+      assert.equal(requests, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("blocks database requests while the shared connection gate is held but allows connection recovery", async () => {
+    const gate = Reflect.get(activeConnection, "connectionWorkGate");
+    assert.ok(gate, "Expected the shared connection work gate");
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = async input => {
+      requests.push(String(input));
+      return Response.json({});
+    };
+
+    try {
+      gate.block();
+      await assert.rejects(securedFetch("/api/graph/demo", {}, noopToast, noopIndicator), /connection.*confirm/i);
+      await assert.rejects(getSSEGraphResult("/api/graph/demo", noopToast, noopIndicator), /connection.*confirm/i);
+      assert.deepEqual(requests, []);
+      assert.equal((await securedFetch("/api/connections", { method: "POST" }, noopToast, noopIndicator)).ok, true);
+      assert.deepEqual(requests, ["/api/connections"]);
+      gate.release();
+      assert.equal((await securedFetch("/api/graph/demo", {}, noopToast, noopIndicator)).ok, true);
+      assert.deepEqual(requests, ["/api/connections", "/api/graph/demo"]);
+    } finally {
+      gate.reset();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("discards a response from before a connection hold even after recovery", async () => {
+    const gate = Reflect.get(activeConnection, "connectionWorkGate");
+    assert.ok(gate, "Expected the shared connection work gate");
+    const originalFetch = globalThis.fetch;
+    const response = Promise.withResolvers<Response>();
+    globalThis.fetch = () => response.promise;
+
+    try {
+      const request = securedFetch("/api/graph/demo", {}, noopToast, noopIndicator);
+      gate.block();
+      gate.release();
+      response.resolve(Response.json({ result: "stale" }));
+      await assert.rejects(request, isAbortError);
+    } finally {
+      gate.reset();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  for (const outcome of ["session-invalid", "network-error"] as const) {
+    it(`suppresses a stale secured request ${outcome} after recovery`, async () => {
+      const gate = Reflect.get(activeConnection, "connectionWorkGate");
+      assert.ok(gate, "Expected the shared connection work gate");
+      const originalFetch = globalThis.fetch;
+      const originalSignOut = globalThis.__utilsTestSignOut;
+      const response = Promise.withResolvers<Response>();
+      const indicators: string[] = [];
+      const toasts: Parameters<ToastFn>[0][] = [];
+      let signOuts = 0;
+      const releaseSignOut = deferSessionInvalidationSignOut();
+      globalThis.fetch = () => response.promise;
+      globalThis.__utilsTestSignOut = async () => {
+        signOuts += 1;
+        throw new Error("Unexpected sign-out");
+      };
+
+      try {
+        const request = securedFetch("/api/graph/demo", {}, toast => { toasts.push(toast); },
+          value => { indicators.push(value); });
+        gate.block();
+        gate.release();
+        if (outcome === "network-error") response.reject(new Error("network error"));
+        else response.resolve(new Response("", { status: 401, headers: { "X-Session-Invalid": "1" } }));
+        await assert.rejects(request, isAbortError);
+        releaseSignOut();
+        await Promise.resolve();
+        assert.deepEqual({ indicators, toasts, signOuts }, { indicators: [], toasts: [], signOuts: 0 });
+      } finally {
+        releaseSignOut(true);
+        gate.reset();
+        globalThis.fetch = originalFetch;
+        globalThis.__utilsTestSignOut = originalSignOut;
+      }
+    });
+  }
+
+  it("discards a stream result from before a connection hold even after recovery", async () => {
+    const gate = Reflect.get(activeConnection, "connectionWorkGate");
+    assert.ok(gate, "Expected the shared connection work gate");
+    const originalEventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
+    const listeners = new Map<string, (event: MessageEvent) => void>();
+    let closed = false;
+    class TestEventSource {
+      addEventListener(name: string, listener: (event: MessageEvent) => void) {
+        listeners.set(name, listener);
+      }
+      close() { closed = true; }
+    }
+    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: TestEventSource });
+    const indicators: string[] = [];
+
+    try {
+      const request = getSSEGraphResult("/api/graph/demo", noopToast, value => { indicators.push(value); });
+      gate.block();
+      gate.release();
+      listeners.get("result")?.(new MessageEvent("result", { data: '{"result":"stale"}' }));
+      await assert.rejects(request, isAbortError);
+      assert.equal(closed, true);
+      assert.deepEqual(indicators, []);
+    } finally {
+      gate.reset();
+      if (originalEventSource) Object.defineProperty(globalThis, "EventSource", originalEventSource);
+      else Reflect.deleteProperty(globalThis, "EventSource");
     }
   });
 

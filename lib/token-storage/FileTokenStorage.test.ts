@@ -481,10 +481,10 @@ test("paused first-use initialization never exposes a partial snapshot to anothe
     let competingRead: Promise<TokenData | null> | undefined;
     try {
         const attemptedLock = Promise.withResolvers<void>();
-        const rename = fs.rename;
-        t.mock.method(fs, "rename", async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
-            if (to === `${file}.lock`) attemptedLock.resolve();
-            return rename(from, to);
+        const mkdir = fs.mkdir;
+        t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+            if (args[0] === `${file}.lock`) attemptedLock.resolve();
+            return mkdir(...args);
         });
         const competingStorage = new FileTokenStorage(file);
         competingWrite = competingStorage.createToken(token("second"));
@@ -609,10 +609,10 @@ test("lock timeout fails without stealing another writer's lock", async (t) => {
     const before = await fs.readFile(file, "utf8");
     let now = 0;
     t.mock.method(Date, "now", () => now);
-    const rename = fs.rename;
-    t.mock.method(fs, "rename", async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
-        if (to === lockPath) now = 10_000;
-        return rename(from, to);
+    const mkdir = fs.mkdir;
+    t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+        if (args[0] === lockPath) now = 10_000;
+        return mkdir(...args);
     });
     await assert.rejects(storage.revokeToken("existing", "fixture"), /Timed out acquiring token storage lock/);
     assert.equal(await fs.readFile(record, "utf8"), owner);
@@ -658,7 +658,49 @@ test("a failed lock release is retried before the next operation without replaci
     assert.equal(await storage.fetchTokenById("new"), null);
 });
 
-test("a writer paused before publishing its lock never removes a successor's lock", async (t) => {
+test("a writer paused while creating its owner record keeps other writers out", async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-initializing-owner-test-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "tokens.json");
+    const lockPath = `${file}.lock`;
+    await new FileTokenStorage(file).createToken(token("existing"));
+    const writingOwner = Promise.withResolvers<void>();
+    const releaseOwner = Promise.withResolvers<void>();
+    const writeFile = fs.writeFile;
+    let records = 0;
+    t.mock.method(fs, "writeFile", async (...args: Parameters<typeof fs.writeFile>) => {
+        if (/owner-[^/\\]+\.json$/.test(String(args[0])) && ++records === 1) {
+            writingOwner.resolve();
+            await releaseOwner.promise;
+            throw new Error("disk full");
+        }
+        return writeFile(...args);
+    });
+    let now = 0;
+    t.mock.method(Date, "now", () => now);
+    const mkdir = fs.mkdir;
+    t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+        if (args[0] === lockPath) now += 10_000;
+        return mkdir(...args);
+    });
+    const stalled = new FileTokenStorage(file).createToken(token("stalled"));
+    void stalled.catch(() => {});
+    await writingOwner.promise;
+    const successorStorage = new FileTokenStorage(file);
+    const successor = successorStorage.createToken(token("successor"));
+    try {
+        await assert.rejects(successor, /Timed out acquiring token storage lock/);
+    } finally {
+        releaseOwner.resolve();
+        await Promise.allSettled([stalled, successor]);
+    }
+
+    assert.equal(await successorStorage.fetchTokenById("successor"), null);
+    assert.equal(await successorStorage.fetchTokenById("stalled"), null);
+    assert.deepEqual(await fs.readdir(dir), ["tokens.json"]);
+});
+
+test("a failed lock acquisition never removes a successor's lock", async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-paused-owner-test-"));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const file = path.join(dir, "tokens.json");
@@ -668,16 +710,20 @@ test("a writer paused before publishing its lock never removes a successor's loc
     const resumePublishing = Promise.withResolvers<void>();
     const successorWriting = Promise.withResolvers<void>();
     const resumeSuccessor = Promise.withResolvers<void>();
-    let records = 0;
+    let attempts = 0;
     let snapshots = 0;
+    const mkdir = fs.mkdir;
+    t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+        if (args[0] === lockPath && ++attempts === 1) {
+            publishing.resolve();
+            await resumePublishing.promise;
+            throw new Error("acquire denied");
+        }
+        return mkdir(...args);
+    });
     const writeFile = fs.writeFile;
     t.mock.method(fs, "writeFile", async (...args: Parameters<typeof fs.writeFile>) => {
         const target = String(args[0]);
-        if (/owner-[^/\\]+\.json$/.test(target) && ++records === 1) {
-            publishing.resolve();
-            await resumePublishing.promise;
-            throw new Error("disk full");
-        }
         if (target.endsWith(".tmp") && ++snapshots === 1) {
             successorWriting.resolve();
             await resumeSuccessor.promise;
@@ -686,27 +732,30 @@ test("a writer paused before publishing its lock never removes a successor's loc
     });
 
     const stalled = new FileTokenStorage(file).createToken(token("stalled"));
+    void stalled.catch(() => {});
     await publishing.promise;
     const successorStorage = new FileTokenStorage(file);
     const successor = successorStorage.createToken(token("successor"));
-    await successorWriting.promise;
-    const held = await fs.readdir(lockPath);
-    assert.equal(held.length, 1);
-
-    resumePublishing.resolve();
-    await assert.rejects(stalled, /disk full/);
-    assert.deepEqual(await fs.readdir(lockPath), held);
-
-    resumeSuccessor.resolve();
+    try {
+        await successorWriting.promise;
+        const held = await fs.readdir(lockPath);
+        assert.equal(held.length, 1);
+        resumePublishing.resolve();
+        await assert.rejects(stalled, /acquire denied/);
+        assert.deepEqual(await fs.readdir(lockPath), held);
+    } finally {
+        resumePublishing.resolve();
+        resumeSuccessor.resolve();
+        await Promise.allSettled([stalled, successor]);
+    }
     await successor;
     assert.ok(await successorStorage.fetchTokenById("successor"));
     assert.equal(await successorStorage.fetchTokenById("stalled"), null);
     assert.deepEqual(await fs.readdir(dir), ["tokens.json"]);
 });
 
-describe("abandoned lock recovery", () => {
-    // Each contended rename advances the clock to the 10 s acquisition deadline, so a lock that
-    // is not reclaimed times out at once and a reclaimed one is acquired on the next attempt.
+describe("contended lock safety", () => {
+    // Each contended acquisition advances the clock to the deadline.
     const START = 1_000_000;
     const CONTENDED_AT = START + 10_000;
     const STALE_AT = CONTENDED_AT - 5 * 60_000;
@@ -724,14 +773,10 @@ describe("abandoned lock recovery", () => {
         if (lockCreatedAt !== undefined) await fs.utimes(lockPath, new Date(lockCreatedAt), new Date(lockCreatedAt));
         let now = START;
         t.mock.method(Date, "now", () => now);
-        const rename = fs.rename;
-        t.mock.method(fs, "rename", async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
-            if (to === lockPath) {
-                now += 10_000;
-                // As on Windows, any existing directory blocks the lock, even an empty one.
-                if (existsSync(lockPath)) throw Object.assign(new Error("lock held"), { code: "EPERM" });
-            }
-            return rename(from, to);
+        const mkdir = fs.mkdir;
+        t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+            if (args[0] === lockPath) now += 10_000;
+            return mkdir(...args);
         });
         return { dir, file, lockPath, storage };
     }
@@ -748,48 +793,41 @@ describe("abandoned lock recovery", () => {
     const otherHost = `${os.hostname()}-other`;
     const none = () => {};
 
+    test("does not replace an existing empty lock directory", async (t) => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-empty-lock-test-"));
+        t.after(() => fs.rm(dir, { recursive: true, force: true }));
+        const file = path.join(dir, "tokens.json");
+        const lockPath = `${file}.lock`;
+        const storage = new FileTokenStorage(file);
+        await storage.createToken(token("existing"));
+        await fs.mkdir(lockPath);
+        let calls = 0;
+        t.mock.method(Date, "now", () => calls++ === 0 ? START : CONTENDED_AT);
+
+        await assert.rejects(storage.revokeToken("existing", "fixture"), /Timed out acquiring token storage lock/);
+
+        assert.equal((await storage.fetchTokenById("existing"))?.is_active, true);
+        assert.deepEqual(await fs.readdir(lockPath), []);
+    });
+
     type LockCase = [description: string, entries: Record<string, string>, setup: (t: TestContext) => unknown, lockCreatedAt?: number];
-
-    const reclaimed: LockCase[] = [
-        ["its owner exited in an earlier process with the same PID", { [RECORD]: ownerJson() }, none],
-        ["its owner PID no longer runs on this host", { [RECORD]: ownerJson({ pid: 999_999 }) }, t => killFailing(t, "ESRCH")],
-        ["its owner on another host acquired it before the stale threshold", { [RECORD]: ownerJson({ hostname: otherHost, acquiredAt: STALE_AT }) }, none],
-        ["its owner record is malformed and older than the stale threshold", { [RECORD]: "{" }, none, STALE_AT],
-        ["its owner record is null and older than the stale threshold", { [RECORD]: "null" }, none, STALE_AT],
-        ["an interrupted release left it empty before the stale threshold", {}, none, STALE_AT],
-    ];
-    for (const [description, entries, setup, lockCreatedAt] of reclaimed) {
-        test(`reclaims a lock when ${description}`, async (t) => {
-            setup(t);
-            const warning = t.mock.method(console, "warn", () => {});
-            const { dir, file, storage } = await contendedStorage(t, entries, lockCreatedAt);
-
-            await storage.createToken(token("after-recovery"));
-
-            assert.ok(await new FileTokenStorage(file).fetchTokenById("after-recovery"));
-            assert.equal(warning.mock.callCount(), 1);
-            assert.equal(warning.mock.calls[0].arguments[0], "Recovered abandoned token storage lock:");
-            assert.deepEqual(await fs.readdir(dir), ["tokens.json"]);
-        });
-    }
 
     const kept: LockCase[] = [
         ["is empty and younger than the stale threshold", {}, none, STALE_AT + 1],
-        ["is empty and cannot be inspected", {}, t => {
-            const stat = fs.stat;
-            t.mock.method(fs, "stat", async (...args: Parameters<typeof fs.stat>) => {
-                if (String(args[0]).endsWith(".lock")) throw new Error("stat failed");
-                return stat(...args);
-            });
-        }, STALE_AT],
+        ["is empty and older than the stale threshold", {}, none, STALE_AT],
         ["holds files other than an owner record, however old", { unrelated: "" }, none, STALE_AT],
         ["has a malformed owner record younger than the stale threshold", { [RECORD]: "{" }, none],
+        ["has a malformed owner record older than the stale threshold", { [RECORD]: "{" }, none, STALE_AT],
+        ["has a null owner record older than the stale threshold", { [RECORD]: "null" }, none, STALE_AT],
         ["has an owner record with a non-numeric pid", { [RECORD]: ownerJson({ pid: "1" }) }, none],
         ["has an owner record without a hostname", { [RECORD]: ownerJson({ hostname: undefined }) }, none],
         ["has an owner record without an instance", { [RECORD]: ownerJson({ instance: undefined }) }, none],
         ["has an owner record without an acquisition time", { [RECORD]: ownerJson({ acquiredAt: undefined }) }, none],
         ["is younger than the abandonment threshold", { [RECORD]: ownerJson({ acquiredAt: CONTENDED_AT - 29_999 }) }, none],
         ["belongs to another host and is younger than the stale threshold", { [RECORD]: ownerJson({ hostname: otherHost, acquiredAt: STALE_AT + 1 }) }, none],
+        ["belongs to another host and is older than the stale threshold", { [RECORD]: ownerJson({ hostname: otherHost, acquiredAt: STALE_AT }) }, none],
+        ["has the same PID but a different process instance", { [RECORD]: ownerJson() }, none],
+        ["has a PID not visible in this process namespace", { [RECORD]: ownerJson({ pid: 999_999 }) }, t => killFailing(t, "ESRCH")],
         ["belongs to a running process", { [RECORD]: ownerJson({ pid: 999_999 }) }, t => t.mock.method(process, "kill", () => true)],
         ["belongs to a process this user cannot signal", { [RECORD]: ownerJson({ pid: 999_999 }) }, t => killFailing(t, "EPERM")],
     ];
@@ -808,6 +846,18 @@ describe("abandoned lock recovery", () => {
             assert.equal(warning.mock.callCount(), 0);
         });
     }
+
+    test("keeps a lock and rejects when its directory cannot be read", async (t) => {
+        const { lockPath, storage } = await contendedStorage(t, {});
+        const readdir = fs.readdir;
+        t.mock.method(fs, "readdir", async (...args: Parameters<typeof fs.readdir>) => {
+            if (args[0] === lockPath) throw Object.assign(new Error("denied"), { code: "EACCES" });
+            return readdir(...args);
+        });
+
+        await assert.rejects(storage.revokeToken("existing", "fixture"), /denied/);
+        assert.ok(existsSync(lockPath));
+    });
 
     test("keeps an old lock held by a live writer in this process", async (t) => {
         const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), "token-own-lock-test-"));
@@ -839,65 +889,55 @@ describe("abandoned lock recovery", () => {
         assert.deepEqual(await fs.readdir(lockPath), [RECORD]);
     });
 
-    test("removes only the observed lock when a replacement takes its place during recovery", async (t) => {
-        const warning = t.mock.method(console, "warn", () => {});
+    test("does not remove an unverified lock during acquisition", async (t) => {
         const { lockPath, storage } = await contendedStorage(t, { [RECORD]: ownerJson() });
-        const replacement = ownerJson({ instance: "replacement", acquiredAt: CONTENDED_AT });
         const observed = path.join(lockPath, RECORD);
         const unlink = fs.unlink;
-        let replaced = false;
+        let attemptedRemoval = false;
         t.mock.method(fs, "unlink", async (target: Parameters<typeof fs.unlink>[0]) => {
-            if (target === observed && !replaced) {
-                // The previous holder releases and a new writer takes the lock before recovery acts.
-                replaced = true;
-                await fs.rm(lockPath, { recursive: true });
-                await fs.mkdir(lockPath);
-                await fs.writeFile(path.join(lockPath, "owner-replacement.json"), replacement);
-            }
+            if (target === observed) attemptedRemoval = true;
             return unlink(target);
         });
 
         await assert.rejects(storage.revokeToken("existing", "fixture"), /Timed out acquiring token storage lock/);
-        assert.deepEqual(await fs.readdir(lockPath), ["owner-replacement.json"]);
-        assert.equal(await fs.readFile(path.join(lockPath, "owner-replacement.json"), "utf8"), replacement);
-        assert.equal(warning.mock.callCount(), 0);
+        assert.equal(attemptedRemoval, false);
+        assert.equal(await fs.readFile(observed, "utf8"), ownerJson());
     });
 
-    test("recovers an abandoned lock without a reclaim lock that a crashed reclaimer could strand", async (t) => {
-        t.mock.method(console, "warn", () => {});
-        const { dir, file, lockPath, storage } = await contendedStorage(t, { [RECORD]: ownerJson() });
-        // Left behind by a reclaimer of an earlier build that crashed; it no longer gates recovery.
+    test("keeps an unverified lock when an old reclaim marker is present", async (t) => {
+        const { dir, lockPath, storage } = await contendedStorage(t, { [RECORD]: ownerJson() });
         await fs.mkdir(`${lockPath}.reclaim`);
 
-        await storage.createToken(token("after-recovery"));
+        await assert.rejects(storage.createToken(token("after-recovery")), /Timed out acquiring token storage lock/);
 
-        assert.ok(await new FileTokenStorage(file).fetchTokenById("after-recovery"));
-        assert.deepEqual((await fs.readdir(dir)).sort(), ["tokens.json", "tokens.json.lock.reclaim"]);
+        assert.deepEqual((await fs.readdir(dir)).sort(), ["tokens.json", "tokens.json.lock", "tokens.json.lock.reclaim"]);
     });
 
-    test("propagates an unexpected failure while removing an abandoned lock", async (t) => {
+    test("does not attempt to remove an unverified lock directory", async (t) => {
         const { lockPath, storage } = await contendedStorage(t, { [RECORD]: ownerJson() });
         const rmdir = fs.rmdir;
+        let attemptedRemoval = false;
         t.mock.method(fs, "rmdir", async (...args: Parameters<typeof fs.rmdir>) => {
-            if (args[0] === lockPath) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+            if (args[0] === lockPath) attemptedRemoval = true;
             return rmdir(...args);
         });
 
-        await assert.rejects(storage.revokeToken("existing", "fixture"), /busy/);
+        await assert.rejects(storage.revokeToken("existing", "fixture"), /Timed out acquiring token storage lock/);
+        assert.equal(attemptedRemoval, false);
     });
 
     test("retries when the contended lock is released before it can be inspected", async (t) => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-vanished-lock-test-"));
         t.after(() => fs.rm(dir, { recursive: true, force: true }));
         const file = path.join(dir, "tokens.json");
-        const rename = fs.rename;
+        const mkdir = fs.mkdir;
         let contended = false;
-        t.mock.method(fs, "rename", async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
-            if (to === `${file}.lock` && !contended) {
+        t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+            if (args[0] === `${file}.lock` && !contended) {
                 contended = true;
                 throw Object.assign(new Error("lock held"), { code: "EEXIST" });
             }
-            return rename(from, to);
+            return mkdir(...args);
         });
         const storage = new FileTokenStorage(file);
 
@@ -908,14 +948,14 @@ describe("abandoned lock recovery", () => {
         assert.deepEqual(await fs.readdir(dir), ["tokens.json"]);
     });
 
-    test("propagates an unexpected lock-acquisition failure without leaving a staged lock", async (t) => {
+    test("propagates an unexpected lock-acquisition failure without leaving a lock", async (t) => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-lock-denied-test-"));
         t.after(() => fs.rm(dir, { recursive: true, force: true }));
         const file = path.join(dir, "tokens.json");
-        const rename = fs.rename;
-        t.mock.method(fs, "rename", async (from: Parameters<typeof fs.rename>[0], to: Parameters<typeof fs.rename>[1]) => {
-            if (to === `${file}.lock`) throw Object.assign(new Error("denied"), { code: "EACCES" });
-            return rename(from, to);
+        const mkdir = fs.mkdir;
+        t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+            if (args[0] === `${file}.lock`) throw Object.assign(new Error("denied"), { code: "EACCES" });
+            return mkdir(...args);
         });
 
         await assert.rejects(new FileTokenStorage(file).createToken(token("first")), /denied/);
@@ -938,5 +978,32 @@ describe("abandoned lock recovery", () => {
         failing.mock.restore();
         await storage.createToken(token("first"));
         assert.ok(await storage.fetchTokenById("first"));
+    });
+
+    test("logs a failed owner-write cleanup and keeps the lock", async (t) => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-owner-cleanup-test-"));
+        t.after(() => fs.rm(dir, { recursive: true, force: true }));
+        const file = path.join(dir, "tokens.json");
+        const lockPath = `${file}.lock`;
+        const writeFile = fs.writeFile;
+        t.mock.method(fs, "writeFile", async (...args: Parameters<typeof fs.writeFile>) => {
+            if (/owner-[^/\\]+\.json$/.test(String(args[0]))) {
+                await writeFile(...args);
+                throw new Error("disk full");
+            }
+            return writeFile(...args);
+        });
+        const unlink = fs.unlink;
+        t.mock.method(fs, "unlink", async (target: Parameters<typeof fs.unlink>[0]) => {
+            if (path.dirname(String(target)) === lockPath) throw new Error("cleanup denied");
+            return unlink(target);
+        });
+        const log = t.mock.method(console, "error", () => {});
+
+        await assert.rejects(new FileTokenStorage(file).createToken(token("first")), /disk full/);
+
+        assert.equal(log.mock.callCount(), 1);
+        assert.match(String(log.mock.calls[0].arguments[0]), /Failed to clean up token storage lock/);
+        assert.equal((await fs.readdir(lockPath)).length, 1);
     });
 });

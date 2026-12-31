@@ -215,7 +215,7 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   use `docker build --no-cache-filter base,runner -t falkordb-browser .`; an ordinary cached
   build may reuse an older package upgrade.
 * **Unit coverage gate**: `npm run test:coverage` — runs the unit tests and enforces **100%**
-  line/branch/function coverage on the modules it lists (`lib/cypherSuggestions.ts`,
+  line/branch/function coverage on the modules it lists (`lib/active-connection.ts`, `lib/cypherSuggestions.ts`,
   `lib/cypherDiagnostics.ts`, `lib/aiFix.ts`, `lib/cypherErrors.ts`, `lib/graphExpansion.ts`,
   `lib/clipboard.ts`, …).
 * **Codebase coverage** (the Codecov badges): measured over **every source file** — `app/`,

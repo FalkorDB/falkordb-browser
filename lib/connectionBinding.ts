@@ -177,3 +177,23 @@ export function isUsableConnectionRecord(
     tokenData.user_id === sessionId
   );
 }
+
+export function applySessionConnectionUpdate(
+  token: Record<string, unknown>,
+  connectionId: string,
+  record: TokenData | null,
+  nowSeconds?: number,
+): boolean {
+  token.connectionUpdateAccepted = false;
+  if (typeof token.id !== "string" ||
+      !isUsableConnectionRecord(record, token.id, nowSeconds) ||
+      record.token_id !== connectionId) return false;
+  token.activeConnectionId = connectionId;
+  token.host = record.host;
+  token.port = record.port;
+  token.username = record.username || "default";
+  token.role = record.role;
+  token.tls = record.tls ?? false;
+  token.connectionUpdateAccepted = true;
+  return true;
+}

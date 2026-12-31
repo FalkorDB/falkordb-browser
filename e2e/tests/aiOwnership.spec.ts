@@ -365,9 +365,21 @@ test("@admin optimize result closes when same-connection readiness is lost", asy
       await configGate;
       await route.fulfill({ json: { configs: [["TIMEOUT_MAX", 12000]] } });
     });
+    let hideSessionConnection = true;
     await page.route("**/api/auth/session", route => route.fulfill({
-      json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` } },
+      json: { ...session,
+        activeConnectionId: route.request().method() === "GET" && hideSessionConnection ? null : session.activeConnectionId,
+        connectionUpdateAccepted: route.request().method() === "POST"
+          ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === session.activeConnectionId
+          : undefined },
     }));
+    await page.evaluate(() => {
+      const channel = new BroadcastChannel("next-auth");
+      channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+      channel.close();
+    });
+    await expect(page.getByTestId("graphPage")).toHaveAttribute("aria-busy", "true");
+    hideSessionConnection = false;
     await page.evaluate(() => {
       const channel = new BroadcastChannel("next-auth");
       channel.postMessage({ event: "session", data: { trigger: "getSession" } });

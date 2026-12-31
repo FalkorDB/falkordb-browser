@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { ToastFn } from "./utils.ts";
+import { connectionWorkGate } from "./active-connection.ts";
 
 declare global {
   var __uploadTestSignOut: ((options?: { callbackUrl?: string }) => Promise<void>) | undefined;
@@ -22,7 +23,7 @@ registerHooks({
   },
 });
 
-const { setActiveConnectionIdGlobal, uploadFileWithProgress } = await import("./utils.ts");
+const { deferSessionInvalidationSignOut, setActiveConnectionIdGlobal, uploadFileWithProgress } = await import("./utils.ts");
 
 class FakeXMLHttpRequest {
   static latest: FakeXMLHttpRequest;
@@ -62,6 +63,61 @@ afterEach(() => {
 });
 
 describe("uploadFileWithProgress", () => {
+  it("does not start an upload while connection work is held", async () => {
+    const previous = FakeXMLHttpRequest.latest;
+    const toasts: Parameters<ToastFn>[0][] = [];
+    connectionWorkGate.block();
+    try {
+      const result = uploadFileWithProgress("/api/upload", file(), toast => { toasts.push(toast); }, () => {});
+      assert.equal(FakeXMLHttpRequest.latest, previous);
+      assert.deepEqual(await result, { ok: false, status: 0, body: "Connection is not confirmed" });
+      assert.equal(toasts.length, 1);
+      assert.equal(toasts[0].variant, "destructive");
+    } finally {
+      connectionWorkGate.reset();
+    }
+  });
+
+  for (const outcome of ["success", "session-invalid", "network-error", "timeout"] as const) {
+    it(`ignores stale upload ${outcome} after a connection hold`, async () => {
+      const originalSignOut = globalThis.__uploadTestSignOut;
+      let signOuts = 0;
+      const releaseSignOut = deferSessionInvalidationSignOut();
+      globalThis.__uploadTestSignOut = async () => {
+        signOuts += 1;
+        throw new Error("Unexpected sign-out");
+      };
+      const toasts: Parameters<ToastFn>[0][] = [];
+      const indicators: string[] = [];
+      const progress: number[] = [];
+      try {
+        const request = uploadFileWithProgress("/api/upload", file(), toast => { toasts.push(toast); },
+          value => { indicators.push(value); }, value => { progress.push(value); });
+        const xhr = FakeXMLHttpRequest.latest;
+        connectionWorkGate.block();
+        connectionWorkGate.release();
+        xhr.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 2 });
+        if (outcome === "network-error") xhr.onerror?.();
+        else if (outcome === "timeout") xhr.ontimeout?.();
+        else {
+          xhr.status = outcome === "success" ? 200 : 401;
+          if (outcome === "session-invalid") xhr.responseHeaders.set("X-Session-Invalid", "1");
+          xhr.onload?.();
+        }
+        assert.deepEqual(await request, { ok: false, status: 0, body: "" });
+        releaseSignOut();
+        await Promise.resolve();
+        assert.deepEqual({ toasts, indicators, progress, signOuts }, {
+          toasts: [], indicators: [], progress: [], signOuts: 0,
+        });
+      } finally {
+        releaseSignOut(true);
+        connectionWorkGate.reset();
+        globalThis.__uploadTestSignOut = originalSignOut;
+      }
+    });
+  }
+
   it("pins the connection, sends the file and reports computable progress", async () => {
     setActiveConnectionIdGlobal("connection-1");
     const indicators: string[] = [];

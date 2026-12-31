@@ -338,7 +338,7 @@ test.describe("@admin Graph tabs", () => {
                 await syncGate;
                 rejected = true;
             }
-            await route.fulfill({ json: { ...session, activeConnectionId: null } });
+            await route.fulfill({ json: { ...session, activeConnectionId: null, connectionUpdateAccepted: route.request().method() === "POST" ? false : undefined } });
         });
         await page.route("**/api/connections", async route => {
             await discoveryGate;
@@ -428,7 +428,7 @@ test.describe("@admin Graph tabs", () => {
         }
     });
 
-    test("a graph list response that crosses tutorial activation is discarded", async () => {
+    for (const heldResponse of ["list", "stubs"] as const) test(`a graph ${heldResponse} response that crosses tutorial activation is discarded`, async () => {
         test.setTimeout(60_000);
         const tutorial = await browser.createNewPage(TutorialPanel);
         const page = await browser.getPage();
@@ -437,9 +437,10 @@ test.describe("@admin Graph tabs", () => {
             const fetchResponse = window.fetch;
             window.fetch = async (...args) => {
                 const response = await fetchResponse(...args);
-                if (response.headers.get("x-tutorial-stale-stubs") === "1") {
+                if (response.headers.get("x-tutorial-stale-stubs") === "1" || response.headers.get("x-tutorial-stale-list") === "1") {
                     // This task runs after the provider's fetch-await continuation.
-                    window.setTimeout(() => { document.documentElement.dataset.staleStubsHandled = "true"; }, 0);
+                    const marker = response.headers.get("x-tutorial-stale-stubs") === "1" ? "staleStubsHandled" : "staleListHandled";
+                    window.setTimeout(() => { document.documentElement.dataset[marker] = "true"; }, 0);
                 }
                 return response;
             };
@@ -459,6 +460,7 @@ test.describe("@admin Graph tabs", () => {
         let staleGraphResponseReleased = false;
         let staleStubResponseSent = false;
         let offloadProbeCompleted = 0;
+        let holdStaleLists = heldResponse === "list";
         let replayStarted = false;
         let skipping = false;
         const staleGraphName = "stale-cross-tutorial-activation";
@@ -467,7 +469,7 @@ test.describe("@admin Graph tabs", () => {
             json: { result: ["graph", 999999], enterprise: true },
         }));
         await page.route("**/api/graph/stubs", async route => {
-            if (staleGraphResponseReleased && !staleStubResponseSent) {
+            if (heldResponse === "stubs" && staleGraphResponseReleased && !staleStubResponseSent) {
                 staleStubResponseSent = true;
                 heldStaleStubs += 1;
                 await staleStubsGate;
@@ -483,14 +485,15 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
             if (route.request().method() !== "GET") return route.continue();
-            if (!replayStarted) {
+            if (!replayStarted && holdStaleLists) {
                 heldLists += 1;
                 await staleListGate;
                 staleGraphResponseReleased = true;
-                await route.fulfill({ json: { opts: [staleGraphName] } });
+                await route.fulfill({ json: { opts: [staleGraphName] }, headers: { "x-tutorial-stale-list": "1" } });
                 staleListsFulfilled += 1;
                 return;
             }
+            if (!replayStarted) return route.continue();
             if (!skipping) {
                 heldTutorialLists += 1;
                 await tutorialListGate;
@@ -500,28 +503,47 @@ test.describe("@admin Graph tabs", () => {
         });
         try {
             await page.goto(urls.graphUrl);
-            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
             await expect.poll(() => offloadProbeCompleted, { timeout: 15000 }).toBeGreaterThan(0);
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
-
+            if (heldResponse === "stubs") {
+                await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true");
+                holdStaleLists = true;
+                await page.getByTestId("selectGraph").click();
+            }
+            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute(
+                "data-graph-names-ready", heldResponse === "list" ? "false" : "true",
+            );
+            if (heldResponse === "stubs") {
+                releaseStaleList();
+                await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
+                await page.keyboard.press("Escape");
+            }
             await page.getByTestId("settings").click();
             await page.getByTestId("settingsTabBrowser").click();
             replayStarted = true;
             await page.getByTestId("replayTutorial").click();
             await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
 
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            await expect(page.getByTestId("graphPage")).toHaveAttribute(
+                "data-graph-names-ready", heldResponse === "list" ? "false" : "true",
+            );
             const heldListCount = heldLists;
             releaseStaleList();
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
-            await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
-            const heldStaleStubCount = heldStaleStubs;
-            releaseStaleStubs();
-            await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            if (heldResponse === "stubs") {
+                const heldStaleStubCount = heldStaleStubs;
+                releaseStaleStubs();
+                await expect.poll(() => staleStubsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldStaleStubCount);
+            }
             // A lasting marker, not an event: the response can be handled before the test starts waiting for it.
-            await expect(page.locator("html")).toHaveAttribute("data-stale-stubs-handled", "true", { timeout: 15000 });
+            await expect(page.locator("html")).toHaveAttribute(
+                heldResponse === "stubs" ? "data-stale-stubs-handled" : "data-stale-list-handled",
+                "true", { timeout: 15000 },
+            );
             await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            await expect(page.getByTestId("graphPage")).toHaveAttribute(
+                "data-graph-names-ready", heldResponse === "list" ? "false" : "true",
+            );
 
             releaseTutorialLists();
             await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
@@ -531,6 +553,8 @@ test.describe("@admin Graph tabs", () => {
             await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true", { timeout: 15000 });
             await expect(page.getByTestId("graphTabAdd")).toBeEnabled();
             await page.getByTestId("selectGraph").click();
+            await page.getByTestId("GraphSearch").fill(staleGraphName);
+            await expect(page.getByTestId(`selectGraph${staleGraphName}Button`)).toBeHidden();
             await page.getByTestId("GraphSearch").fill(staleOffloadGraphName);
             await expect(page.getByTestId(`selectGraph${staleOffloadGraphName}Button`)).toBeHidden();
         } finally {
@@ -615,6 +639,10 @@ test.describe("@admin Graph tabs", () => {
         // The signed-out answer has been sent.
         let signOutSeen = false;
         let signedOutRequests = 0;
+        let signOutSignalTime = 0;
+        let nullSessionDelivered = false;
+        let syncReleased = false;
+        const requestPhases: { startedBeforeSignal: boolean | null; nullSessionDelivered: boolean; syncReleased: boolean }[] = [];
         let sessionReads = 0;
         page.on("requestfinished", request => {
             if (request.method() === "GET" && new URL(request.url()).pathname === "/api/auth/session") sessionReads += 1;
@@ -628,15 +656,24 @@ test.describe("@admin Graph tabs", () => {
                 await syncGate;
                 signedOut = true;
             }
-            const signOutAnswer = signedOut;
-            await route.fulfill({ json: signOutAnswer ? null : session });
-            if (signOutAnswer) signOutSeen = true;
+            const returnsNull = signedOut;
+            await route.fulfill({ json: returnsNull ? null : session });
+            if (returnsNull) signOutSeen = true;
+            if (returnsNull && route.request().method() === "GET") nullSessionDelivered = true;
         });
         await page.route("**/api/connections", route => route.fulfill({
             json: { connections },
         }));
         await page.route("**/api/graph", route => {
-            if (signOutSeen) signedOutRequests += 1;
+            if (signOutSeen) {
+                signedOutRequests += 1;
+                const startTime = route.request().timing().startTime;
+                requestPhases.push({
+                    startedBeforeSignal: startTime > 0 ? startTime < signOutSignalTime : null,
+                    nullSessionDelivered,
+                    syncReleased,
+                });
+            }
             return route.fulfill({ json: { opts: [graphOne, graphTwo] } });
         });
         try {
@@ -646,6 +683,7 @@ test.describe("@admin Graph tabs", () => {
             // rightly load the list again, just as the signed-out answer is sent.
             await expect.poll(() => sessionReads, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
             await waitForRender();
+            signOutSignalTime = Date.now();
             signedOut = true;
             await page.evaluate(() => {
                 const channel = new BroadcastChannel("next-auth");
@@ -655,12 +693,13 @@ test.describe("@admin Graph tabs", () => {
             await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
             const syncResponse = page.waitForResponse(response =>
                 new URL(response.url()).pathname === "/api/auth/session" && response.request().method() === "POST");
+            syncReleased = true;
             releaseSync();
             await (await syncResponse).finished();
             // Let the page handle the answer and render before counting.
             await waitForRender();
             await expect(page.getByRole("button", { name: "Log in" })).toBeEnabled();
-            expect(signedOutRequests).toBe(0);
+            expect(signedOutRequests, `Graph request phases: ${JSON.stringify(requestPhases)}`).toBe(0);
         } finally {
             releaseSync();
         }
@@ -834,7 +873,10 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            const body = route.request().method() === "POST"
+                ? route.request().postDataJSON() as { data?: { activeConnectionId?: string } }
+                : undefined;
+            await route.fulfill({ json: { ...session, connectionUpdateAccepted: body ? body.data?.activeConnectionId === session.activeConnectionId : undefined } });
         });
         await page.route("**/api/graph", async route => {
             graphLists += 1;
@@ -923,7 +965,10 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            const body = route.request().method() === "POST"
+                ? route.request().postDataJSON() as { data?: { activeConnectionId?: string } }
+                : undefined;
+            await route.fulfill({ json: { ...session, connectionUpdateAccepted: body ? body.data?.activeConnectionId === session.activeConnectionId : undefined } });
         });
         await page.route("**/api/graph", route => route.fulfill({ json: { opts: [graphOne, graphTwo] } }));
         await page.route(`**/api/graph/${createdGraph}`, async route => {
@@ -1002,9 +1047,21 @@ test.describe("@admin Graph tabs", () => {
                 await configGate;
                 await route.fulfill({ json: { configs: [["TIMEOUT_MAX", 12000]] } });
             });
+            let hideSessionConnection = true;
             await page.route("**/api/auth/session", route => route.fulfill({
-                json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` } },
+                json: { ...session,
+                    activeConnectionId: route.request().method() === "GET" && hideSessionConnection ? null : session.activeConnectionId,
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === session.activeConnectionId
+                        : undefined },
             }));
+            await page.evaluate(() => {
+                const channel = new BroadcastChannel("next-auth");
+                channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+                channel.close();
+            });
+            await expect(page.getByTestId("graphPage")).toHaveAttribute("aria-busy", "true");
+            hideSessionConnection = false;
             await page.evaluate(() => {
                 const channel = new BroadcastChannel("next-auth");
                 channel.postMessage({ event: "session", data: { trigger: "getSession" } });
@@ -1057,7 +1114,10 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
-            await route.fulfill({ json: session });
+            const body = route.request().method() === "POST"
+                ? route.request().postDataJSON() as { data?: { activeConnectionId?: string } }
+                : undefined;
+            await route.fulfill({ json: { ...session, connectionUpdateAccepted: body ? body.data?.activeConnectionId === session.activeConnectionId : undefined } });
         });
         const demoOptions = page.locator('[data-testid^="selectGraphtutorial-social-"][data-testid$="Button"]');
         try {
@@ -1109,7 +1169,10 @@ test.describe("@admin Graph tabs", () => {
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
             await route.fulfill({
-                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection" },
+                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection",
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === connections[0].id
+                        : undefined },
             });
         });
         await page.route("**/api/graph", async route => {
@@ -1553,7 +1616,10 @@ test.describe("@admin Graph tabs", () => {
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") syncCompleted = true;
             await route.fulfill({
-                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection" },
+                json: { ...session, activeConnectionId: syncCompleted ? connections[0].id : "other-session-connection",
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === connections[0].id
+                        : undefined },
             });
         });
         await page.route("**/api/graph", async route => {
@@ -1636,10 +1702,22 @@ test.describe("@admin Graph tabs", () => {
                 await gate;
                 await route.fulfill({ json: { configs: [["TIMEOUT_MAX", 12000]] } });
             });
+            let hideSessionConnection = true;
             await page.route("**/api/auth/session", route => route.fulfill({
-                json: { ...session, user: { ...session.user, id: `${session.user.id}-restoration` } },
+                json: { ...session,
+                    activeConnectionId: route.request().method() === "GET" && hideSessionConnection ? null : session.activeConnectionId,
+                    connectionUpdateAccepted: route.request().method() === "POST"
+                        ? (route.request().postDataJSON() as { data?: { activeConnectionId?: string } }).data?.activeConnectionId === session.activeConnectionId
+                        : undefined },
             }));
             try {
+                await page.evaluate(() => {
+                    const channel = new BroadcastChannel("next-auth");
+                    channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+                    channel.close();
+                });
+                await expect(page.getByTestId("graphPage")).toHaveAttribute("aria-busy", "true");
+                hideSessionConnection = false;
                 await page.evaluate(() => {
                     const channel = new BroadcastChannel("next-auth");
                     channel.postMessage({ event: "session", data: { trigger: "getSession" } });
