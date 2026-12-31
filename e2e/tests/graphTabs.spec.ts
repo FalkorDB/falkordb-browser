@@ -468,7 +468,7 @@ test.describe("@admin Graph tabs", () => {
             json: { result: ["graph", 999999], enterprise: true },
         }));
         await page.route("**/api/graph/stubs", async route => {
-            if (staleGraphResponseReleased && !staleStubResponseSent) {
+            if (heldResponse === "stubs" && staleGraphResponseReleased && !staleStubResponseSent) {
                 staleStubResponseSent = true;
                 heldStaleStubs += 1;
                 await staleStubsGate;
