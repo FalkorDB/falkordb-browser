@@ -10,6 +10,7 @@ pkgs.buildFHSEnv {
       nodejs_24
       git
       curl
+      openssl
       # Shared by Chromium and Firefox
       alsa-lib
       at-spi2-atk

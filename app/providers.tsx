@@ -2836,7 +2836,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
     // A mutation that happened while this was in flight already published a list
     // it knows to be correct, so this one is stale however recent it is.
     const generation = getGraphListGeneration();
-    const isCurrent = () => tutorialActivationRef.current === tutorialActivation
+    const isCurrent = () => statusRef.current !== "unauthenticated"
+      && tutorialActivationRef.current === tutorialActivation
       && getConnectionEpoch() === epoch
       && getGraphListGeneration() === generation
       && optionsSeqRef.current === oseq;
@@ -2851,6 +2852,8 @@ function ProvidersWithSession({ children, nonce }: { children: React.ReactNode; 
       gToast({ title: "Error", description: "Failed to fetch graphs", variant: "destructive" });
       return null;
     });
+
+    if (statusRef.current === "unauthenticated") return;
 
     // GRAPH.LIST omits offloaded graphs and the selector merges the stubs back
     // in, so settle the stubs first: publishing the list on its own would take
