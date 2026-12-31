@@ -15,6 +15,13 @@ test("the connection menu does not mark a replacement active while removal block
   assert.equal(resolve([], null, null, 1), null);
 });
 
+test("the connection menu does not mark a different connection when the active one is missing", () => {
+  const connections = [{ id: "a" }, { id: "b" }];
+  assert.equal(activeConnection.displayedActiveConnection(connections, "missing", "missing", 1), null);
+  assert.equal(activeConnection.displayedActiveConnection(connections, null, "missing", 1), null);
+  assert.equal(activeConnection.displayedActiveConnection(connections, null, null, 1), null);
+});
+
 test("a same-connection bootstrap reuses only its still-current pending graph list", () => {
   const reuse = Reflect.get(activeConnection, "shouldReuseBootstrapGraphList");
   assert.equal(typeof reuse, "function");
