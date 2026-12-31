@@ -136,6 +136,8 @@ export function createConnectionGraphReadGate() {
   };
 }
 
+export const connectionWorkGate = createConnectionGraphReadGate();
+
 export function createConnectionGraphOwner() {
   let owner: string | null = null;
   return {
