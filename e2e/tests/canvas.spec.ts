@@ -1929,7 +1929,9 @@ test.describe('Canvas Tests', () => {
             const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
             await browser.setPageToFullScreen();
             await graph.addGraph(graphName);
-            await graph.insertQuery("CREATE (hub:Hub {name: 'connected'})-[:HAS]->(:Neighbor {name: 'neighbor'}) RETURN hub");
+            await graph.insertQuery("CREATE (hub:Hub {name: 'connected'})-[:HAS]->(:Neighbor {name: 'neighbor'})");
+            await graph.clickRunQuery();
+            await graph.insertQuery("MATCH (hub:Hub {name: 'connected'}) RETURN hub LIMIT 1");
             await graph.clickRunQuery();
             await expect.poll(() => graph.getNodesCount()).toBe("1");
 
