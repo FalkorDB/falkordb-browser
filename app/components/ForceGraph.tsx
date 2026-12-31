@@ -217,14 +217,14 @@ export default function ForceGraph({
 
         pendingForceFitRef.current = fit;
         holdCanvasCamera(canvas, CANVAS_AUTO_ZOOM_DELAY);
-        if (ctxLayout !== "force") {
+        if (ctxLayout !== "force" || (ctxAnimation && !ctxPinned)) {
             scheduleFit();
             return;
         }
 
         const engine = canvas.shadowRoot?.querySelector<HTMLCanvasElement>("canvas");
         if (engine?.getAttribute("data-engine-status") === "stopped") scheduleFit();
-    }, [canvasRef, ctxLayout, setViewport]);
+    }, [canvasRef, ctxAnimation, ctxLayout, ctxPinned, setViewport]);
     // Data commits schedule a fresh fit, so restore the saved viewport after each one.
     useEffect(() => {
         pendingViewportRestoreRef.current = Boolean(viewport);

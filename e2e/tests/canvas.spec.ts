@@ -1465,6 +1465,50 @@ test.describe('Canvas Tests', () => {
         }
     });
 
+    test("@admin The 2D fit runs after returning from 3D while Force animation is enabled", async () => {
+        test.setTimeout(120000);
+        const graphName = getRandomString("canvas-force-animation-refit");
+        try {
+            const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+            const page = await browser.getPage();
+            await browser.setPageToFullScreen();
+            await graph.addGraph(graphName);
+            await graph.insertQuery("UNWIND range(1, 30) AS i CREATE (n:Person {name: 'Person ' + i, id: i}) RETURN n");
+            await graph.clickRunQuery();
+            await graph.insertQuery("MATCH (a:Person), (b:Person) WHERE b.id = a.id + 1 CREATE (a)-[:LINK]->(b) RETURN a, b");
+            await graph.clickRunQuery();
+            await expect.poll(() => graph.getNodesCount()).toBe("30");
+
+            const animation = graph.animationControl;
+            if (await animation.getAttribute("data-state") !== "checked") await graph.clickAnimationControl();
+            await expect(animation).toHaveAttribute("data-state", "checked");
+            await graph.clickDimensionControl("3d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 30000 }).toBe("3d");
+            await graph.selectLayout("Tree");
+            await graph.selectLayout("Force");
+
+            const canvas = page.locator("falkordb-canvas");
+            await canvas.evaluate(element => {
+                const c = element as FalkorDBCanvas;
+                const zoomToFit = c.zoomToFit.bind(c);
+                let fitCount = 0;
+                c.setAttribute("data-animation-fit-count", "0");
+                c.zoomToFit = () => {
+                    c.setAttribute("data-animation-fit-count", String(++fitCount));
+                    zoomToFit();
+                };
+            });
+            await graph.clickDimensionControl("2d");
+            await expect.poll(() => graph.getCanvasDimension(), { timeout: 15000 }).toBe("2d");
+            await expect.poll(() => canvas.evaluate(element =>
+                element.shadowRoot?.querySelector("canvas")?.getAttribute("data-engine-status") ?? null,
+            )).toBe("running");
+            await expect.poll(async () => Number(await canvas.getAttribute("data-animation-fit-count"))).toBeGreaterThan(0);
+        } finally {
+            await apicalls.removeGraph(graphName);
+        }
+    });
+
     test("@admin The 2D fit follows a layout changed while in 3D", async () => {
         test.setTimeout(120000);
         const graphName = getRandomString("canvas-layout-refit");

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-await-in-loop */
 import { Download, Locator, Response, expect } from "@playwright/test";
-import type { FalkorDBCanvas, ViewportState } from "@falkordb/canvas";
+import type { FalkorDBCanvas, TwoDViewportState } from "@falkordb/canvas";
 import {
   pollForElementContent,
   waitForElementToBeVisible,
@@ -1491,21 +1491,21 @@ export default class GraphPage extends BasePage {
     return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getGraphData().nodes.length);
   }
 
-  async getCanvasViewport(): Promise<ViewportState> {
-    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).getViewport());
+  async getCanvasViewport(): Promise<TwoDViewportState> {
+    return this.graphCanvas.evaluate((element) => (element as FalkorDBCanvas).twoD.getViewport());
   }
 
-  async setCanvasViewport(viewport: ViewportState): Promise<void> {
-    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).setViewport(target), viewport);
+  async setCanvasViewport(viewport: TwoDViewportState): Promise<void> {
+    await this.graphCanvas.evaluate((element, target) => (element as FalkorDBCanvas).twoD.setViewport(target), viewport);
   }
 
   /** Records the rounded `centerX` of every viewport the app applies from now on; returns a reader for them. */
   async recordCanvasViewports(): Promise<() => Promise<number[]>> {
     const applied = await this.graphCanvas.evaluateHandle((element) => {
       const canvas = element as FalkorDBCanvas;
-      const setViewport = canvas.setViewport.bind(canvas);
+      const setViewport = canvas.twoD.setViewport.bind(canvas.twoD);
       const centers: number[] = [];
-      canvas.setViewport = (viewport) => {
+      canvas.twoD.setViewport = (viewport) => {
         if (viewport) centers.push(Math.round(viewport.centerX));
         setViewport(viewport);
       };
