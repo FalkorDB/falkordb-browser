@@ -460,6 +460,7 @@ test.describe("@admin Graph tabs", () => {
         let staleGraphResponseReleased = false;
         let staleStubResponseSent = false;
         let offloadProbeCompleted = 0;
+        let holdStaleLists = heldResponse === "list";
         let replayStarted = false;
         let skipping = false;
         const staleGraphName = "stale-cross-tutorial-activation";
@@ -484,7 +485,7 @@ test.describe("@admin Graph tabs", () => {
         });
         await page.route(url => url.pathname === "/api/graph" && url.search === "", async route => {
             if (route.request().method() !== "GET") return route.continue();
-            if (!replayStarted) {
+            if (!replayStarted && holdStaleLists) {
                 heldLists += 1;
                 await staleListGate;
                 staleGraphResponseReleased = true;
@@ -492,6 +493,7 @@ test.describe("@admin Graph tabs", () => {
                 staleListsFulfilled += 1;
                 return;
             }
+            if (!replayStarted) return route.continue();
             if (!skipping) {
                 heldTutorialLists += 1;
                 await tutorialListGate;
@@ -501,13 +503,20 @@ test.describe("@admin Graph tabs", () => {
         });
         try {
             await page.goto(urls.graphUrl);
-            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
             await expect.poll(() => offloadProbeCompleted, { timeout: 15000 }).toBeGreaterThan(0);
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
-
+            if (heldResponse === "stubs") {
+                await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "true");
+                holdStaleLists = true;
+                await page.getByTestId("selectGraph").click();
+            }
+            await expect.poll(() => heldLists, { timeout: 15000 }).toBeGreaterThan(0);
+            await expect(page.getByTestId("graphPage")).toHaveAttribute(
+                "data-graph-names-ready", heldResponse === "list" ? "false" : "true",
+            );
             if (heldResponse === "stubs") {
                 releaseStaleList();
                 await expect.poll(() => heldStaleStubs, { timeout: 15000 }).toBeGreaterThan(0);
+                await page.keyboard.press("Escape");
             }
             await page.getByTestId("settings").click();
             await page.getByTestId("settingsTabBrowser").click();
@@ -515,7 +524,9 @@ test.describe("@admin Graph tabs", () => {
             await page.getByTestId("replayTutorial").click();
             await expect.poll(() => heldTutorialLists, { timeout: 15000 }).toBeGreaterThan(0);
 
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            await expect(page.getByTestId("graphPage")).toHaveAttribute(
+                "data-graph-names-ready", heldResponse === "list" ? "false" : "true",
+            );
             const heldListCount = heldLists;
             releaseStaleList();
             await expect.poll(() => staleListsFulfilled, { timeout: 15000 }).toBeGreaterThanOrEqual(heldListCount);
@@ -530,7 +541,9 @@ test.describe("@admin Graph tabs", () => {
                 "true", { timeout: 15000 },
             );
             await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-            await expect(page.getByTestId("graphPage")).toHaveAttribute("data-graph-names-ready", "false");
+            await expect(page.getByTestId("graphPage")).toHaveAttribute(
+                "data-graph-names-ready", heldResponse === "list" ? "false" : "true",
+            );
 
             releaseTutorialLists();
             await tutorial.waitForStep("Welcome to FalkorDB Browser", 30000);
