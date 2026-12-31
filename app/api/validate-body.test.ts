@@ -368,9 +368,9 @@ describe("createToken", () => {
     }
   });
 
-  it("accepts a valid future expiration date within 1 year and a null expiration", () => {
-    const soon = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    assert.equal(createToken.safeParse({ name: "x", expiresAt: soon }).success, true);
+  it("accepts a valid future expiration date within 1 year and a null expiration", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00Z") });
+    assert.equal(createToken.safeParse({ name: "x", expiresAt: "2026-01-02T00:00:00Z" }).success, true);
     assert.equal(createToken.safeParse({ name: "x", expiresAt: null }).success, true);
     assert.equal(createToken.safeParse({ name: "x", ttlSeconds: 60 }).success, true);
   });

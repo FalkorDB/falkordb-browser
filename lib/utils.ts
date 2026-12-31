@@ -762,7 +762,7 @@ const USER_READABLE_ERROR_PATTERNS = [
   /^malformed multipart body\b/i,
   /^expected multipart\/form-data with a boundary\.?$/i,
   /^uploaded file not found\b/i,
-  /^the staged upload was already processed or expired\./i,
+  /^the staged upload was already submitted or has expired\./i,
   /^mode and fileId are required\b/i,
   /^you do not have permission\b/i,
   /\bmust be a single cypher statement\b/i,
@@ -2238,9 +2238,6 @@ export function normalizeCaptionKeys(raw: unknown): [string, boolean][] {
     return Array.isArray(item) && typeof item[0] === "string" ? [[item[0], item[1] === true]] : [];
   });
 }
-
-export const areCaptionKeysEqual = (left: [string, boolean][], right: [string, boolean][]) =>
-  left.length === right.length && left.every((key, index) => key[0] === right[index][0] && key[1] === right[index][1]);
 
 export function getTheme(theme: string | undefined) {
   let currentTheme = theme;

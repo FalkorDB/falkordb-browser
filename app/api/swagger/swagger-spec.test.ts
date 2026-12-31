@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { z } from "zod";
 import swaggerSpec from "./swagger-spec.ts";
-import { fixRequest, optimizeRequest } from "../validate-body.ts";
+import { DEFAULT_NODE_EXPANSION_LIMIT, parseNodeExpansionLimit } from "../../../lib/graphExpansion.ts";
+import { createGraphElement, fixRequest, optimizeRequest } from "../validate-body.ts";
 
 type JsonSchema = {
   [key: string]: unknown;
@@ -77,6 +78,33 @@ describe("Tutorial graph write OpenAPI documentation", () => {
     assert.deepEqual(alternatives.map(alternative => alternative.type), ["string", "number", "boolean"]);
   });
 
+  it("documents that only the value of an attribute may be a number or a boolean", () => {
+    const element = swaggerSpec.paths["/api/graph/{graph}/{element}"].post;
+    const tuple = element.requestBody.content["application/json"].schema.properties.attributes.items;
+    assert.match(tuple.description, /name must be a non-empty string; the value may be a non-empty string, a number or a boolean/);
+    const accepts = (attribute: unknown[]) => createGraphElement.safeParse({ type: true, label: [], attributes: [attribute] }).success;
+    for (const value of ["text", 42, false]) assert.equal(accepts(["name", value]), true);
+    for (const name of ["", 42, false]) assert.equal(accepts([name, "text"]), false);
+  });
+
+});
+
+describe("Node expansion OpenAPI documentation", () => {
+  it("documents the bounds and default that parseNodeExpansionLimit applies", () => {
+    const { schema } = swaggerSpec.paths["/api/graph/{graph}/{element}"].get.parameters
+      .find(parameter => parameter.name === "expansionLimit")!;
+    assert.ok(schema.minimum !== undefined && schema.maximum !== undefined);
+    assert.equal(schema.default, DEFAULT_NODE_EXPANSION_LIMIT);
+    for (const limit of [schema.minimum, schema.maximum]) assert.equal(parseNodeExpansionLimit(String(limit)), limit);
+    assert.throws(() => parseNodeExpansionLimit(String(schema.maximum + 1)), RangeError);
+  });
+});
+
+describe("Token creation OpenAPI documentation", () => {
+  it("documents when a token does not expire", () => {
+    assert.match(swaggerSpec.paths["/api/auth/tokens/credentials"].post.description,
+      /non-expiring when `expiresAt` is absent or `null` and `ttlSeconds` is omitted/);
+  });
 });
 
 describe("User password update OpenAPI documentation", () => {

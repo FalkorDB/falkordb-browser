@@ -1,5 +1,5 @@
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
-import { getStoredUpload } from "@/app/api/upload/file-validation";
+import { expireUpload, getStoredUpload } from "@/app/api/upload/file-validation";
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
@@ -24,7 +24,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ graph: string }> }
 ) {
-  let filePathToDelete: string | null = null;
+  let filePathToDelete = "";
 
   try {
     const session = await getClient(request);
@@ -88,11 +88,17 @@ export async function POST(
     const graph = session.client.selectGraph(graphId);
     let batchText: string;
     try {
-      batchText = await fs.promises.readFile(storedUpload.filePath, "utf-8");
+      // Claims the batch before running it, so that a retry sent while this request still
+      // runs cannot apply the same mutations twice. A rename succeeds for one request only;
+      // on macOS an unlink can succeed for several. Leftover cleanup knows `.tmp` names.
+      const claimedPath = `${storedUpload.filePath}.tmp`;
+      await fs.promises.rename(storedUpload.filePath, claimedPath);
+      filePathToDelete = claimedPath;
+      batchText = await fs.promises.readFile(claimedPath, "utf-8");
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") {
         return NextResponse.json(
-          { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already processed or expired. Check the graph before uploading again." },
+          { code: "STAGED_UPLOAD_MISSING", message: "The staged upload was already submitted or has expired. Check the graph before uploading again." },
           { status: 404, headers: getCorsHeaders(request) }
         );
       }
@@ -123,7 +129,10 @@ export async function POST(
     );
   } finally {
     if (filePathToDelete) {
-      await fs.promises.unlink(filePathToDelete).catch(() => undefined);
+      await fs.promises.unlink(filePathToDelete).catch((error: NodeJS.ErrnoException) => {
+        // The timer set at upload does not know the claimed name.
+        if (error.code !== "ENOENT") expireUpload(filePathToDelete);
+      });
     }
   }
 }

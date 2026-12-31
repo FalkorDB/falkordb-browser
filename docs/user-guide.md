@@ -6,7 +6,7 @@ Behavior details for everyday work in FalkorDB Browser. For a tour of every page
 
 Long deployment addresses in the header or mobile connection details are
 truncated to fit. The copy button still copies the full address and, for
-cluster or Sentinel deployments, the topology details.
+cluster or Sentinel deployments, the topology details when they are available.
 
 ## Graph information and completion
 
@@ -92,9 +92,10 @@ refused too. Read-Write and Admin users running ordinary queries are unaffected.
 
 Cypher batch files can be up to 5 MiB. Larger files are rejected instead of being
 silently truncated; split an oversized batch into smaller files before uploading.
-If a processing response is lost, check the graph before retrying. When the staged
-file has already been processed or expired, the Browser warns you and clears the
-selection so you must deliberately select a file again.
+If a processing response is lost or a proxy answers with a server error, check the
+graph before retrying. When the staged file was already submitted (its batch may
+still be running) or has expired, the Browser warns you and clears the selection so
+you must deliberately select a file again. A submitted file is never executed twice.
 
 ## AI query optimization and drafts
 
