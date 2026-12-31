@@ -1381,6 +1381,37 @@ test("signOut closes and deletes only the session's connection records", async (
     assert.deepEqual(current.deletedTokens, ["connection-1"]);
 });
 
+test("a previously issued session cookie cannot restore access after sign-out", async () => {
+    const current = reset();
+    current.tokens.push(connectionRecord());
+    const jwt = authOptions.callbacks?.jwt;
+    const signOut = authOptions.events?.signOut;
+    assert.ok(jwt);
+    assert.ok(signOut);
+
+    const token = await jwt({
+        token: {},
+        user: {
+            id: "session-1",
+            connId: "connection-1",
+            host: "db.example",
+            port: 6379,
+            username: "alice",
+            role: "Read-Only",
+            tls: false,
+        },
+    } as never);
+    assert.ok(token);
+    current.jwtToken = { ...token };
+    const request = new Request("https://example.test/api");
+    assert.ok(await options.getSessionFromRequest(request));
+
+    await signOut({ token } as never);
+
+    assert.equal(await options.getSessionFromRequest(request), null);
+    assert.equal(await jwt({ token: { ...token } } as never), null);
+});
+
 test("getClient rejects untrusted origins and unauthenticated sessions before DB access", async (t) => {
     t.mock.method(console, "warn", () => {});
     const current = reset();
