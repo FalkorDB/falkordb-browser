@@ -752,13 +752,6 @@ describe("contended lock safety", () => {
     const kept: LockCase[] = [
         ["is empty and younger than the stale threshold", {}, none, STALE_AT + 1],
         ["is empty and older than the stale threshold", {}, none, STALE_AT],
-        ["is empty and cannot be inspected", {}, t => {
-            const stat = fs.stat;
-            t.mock.method(fs, "stat", async (...args: Parameters<typeof fs.stat>) => {
-                if (String(args[0]).endsWith(".lock")) throw new Error("stat failed");
-                return stat(...args);
-            });
-        }, STALE_AT],
         ["holds files other than an owner record, however old", { unrelated: "" }, none, STALE_AT],
         ["has a malformed owner record younger than the stale threshold", { [RECORD]: "{" }, none],
         ["has a malformed owner record older than the stale threshold", { [RECORD]: "{" }, none, STALE_AT],
@@ -790,6 +783,18 @@ describe("contended lock safety", () => {
             assert.equal(warning.mock.callCount(), 0);
         });
     }
+
+    test("keeps a lock and rejects when its directory cannot be read", async (t) => {
+        const { lockPath, storage } = await contendedStorage(t, {});
+        const readdir = fs.readdir;
+        t.mock.method(fs, "readdir", async (...args: Parameters<typeof fs.readdir>) => {
+            if (args[0] === lockPath) throw Object.assign(new Error("denied"), { code: "EACCES" });
+            return readdir(...args);
+        });
+
+        await assert.rejects(storage.revokeToken("existing", "fixture"), /denied/);
+        assert.ok(existsSync(lockPath));
+    });
 
     test("keeps an old lock held by a live writer in this process", async (t) => {
         const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), "token-own-lock-test-"));

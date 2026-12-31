@@ -6,11 +6,6 @@ import type { ITokenStorage, TokenData, TokenFetchOptions } from './ITokenStorag
 
 // Each acquisition publishes its owner in a uniquely named record, so removal can target one lock instance.
 const LOCK_RECORD = /^owner-[\w-]+\.json$/;
-// A holder keeps the lock for one read (with ~100 ms of retries) and one atomic write.
-const ABANDONED_LOCK_MS = 30_000;
-// A lock whose holder cannot be checked (another host, or no readable owner record) is presumed
-// abandoned only after this much longer age, far beyond any critical section.
-const STALE_UNVERIFIABLE_LOCK_MS = 5 * 60_000;
 const LOCK_WAIT_MS = 10_000;
 // Distinguishes this process from an earlier one that reused its PID (e.g. a restarted container).
 const PROCESS_INSTANCE = crypto.randomUUID();
@@ -38,9 +33,8 @@ function parseLockOwner(content: string): LockOwner | null {
 }
 
 /**
- * The lock's owner record, or null when the lock is gone. A missing or malformed record leaves
- * only the lock's age to decide; any other read failure leaves ownership unknown, so it is
- * rethrown and the lock is kept.
+ * The lock's owner record, or null when the lock is gone. An unreadable owner leaves
+ * ownership unknown, so the error is rethrown and the lock is kept.
  */
 async function readLockRecord(lockPath: string): Promise<LockRecord | null> {
   try {
@@ -51,32 +45,6 @@ async function readLockRecord(lockPath: string): Promise<LockRecord | null> {
     if (hasErrorCode(error, 'ENOENT')) return null;
     throw error;
   }
-}
-
-/** Milliseconds since the lock directory last changed; 0 when it cannot be inspected, so it is kept. */
-async function lockDirectoryAge(lockPath: string): Promise<number> {
-  try {
-    return Date.now() - (await fs.stat(lockPath)).mtimeMs;
-  } catch {
-    return 0;
-  }
-}
-
-/** True only when the holder provably no longer runs on this host. */
-function isLockOwnerGone(owner: LockOwner): boolean {
-  if (owner.pid === process.pid) return owner.instance !== PROCESS_INSTANCE;
-  try {
-    process.kill(owner.pid, 0);
-    return false;
-  } catch (error) {
-    return hasErrorCode(error, 'ESRCH');
-  }
-}
-
-async function isLockAbandoned(lockPath: string, owner: LockOwner | null): Promise<boolean> {
-  if (!owner) return await lockDirectoryAge(lockPath) >= STALE_UNVERIFIABLE_LOCK_MS;
-  if (owner.hostname !== os.hostname()) return Date.now() - owner.acquiredAt >= STALE_UNVERIFIABLE_LOCK_MS;
-  return Date.now() - owner.acquiredAt >= ABANDONED_LOCK_MS && isLockOwnerGone(owner);
 }
 
 /**
@@ -101,15 +69,6 @@ async function removeLock(lockPath: string, record?: string): Promise<boolean> {
   }
 }
 
-/** Removes the observed lock instance when it is abandoned; true when that freed the lock path. */
-async function reclaimAbandonedLock(lockPath: string): Promise<boolean> {
-  const record = await readLockRecord(lockPath);
-  if (!record || !(await isLockAbandoned(lockPath, record.owner))) return false;
-  const removed = await removeLock(lockPath, record.name);
-  if (removed) console.warn('Recovered abandoned token storage lock:', { lockPath, owner: record.owner });
-  return removed;
-}
-
 /**
  * Takes the lock by renaming a staged directory that already holds this acquisition's owner
  * record onto the lock path, so a lock never exists without its owner. The rename fails while
@@ -131,7 +90,7 @@ async function acquireLock(lockPath: string): Promise<string> {
       } catch (error) {
         if (!hasErrorCode(error, 'EEXIST', 'ENOTEMPTY', 'EPERM')) throw error;
       }
-      if (await reclaimAbandonedLock(lockPath)) continue;
+      if (!await readLockRecord(lockPath)) continue;
       if (Date.now() >= deadline) {
         throw new Error(`Timed out acquiring token storage lock: ${lockPath}. Stop all writers before removing an abandoned lock.`);
       }
@@ -167,10 +126,8 @@ class FileTokenStorage implements ITokenStorage {
 
   /**
    * Serialize each snapshot update across processes sharing this local file.
-   * A live lock is not stolen: a paused writer could otherwise overwrite a revocation.
-   * A lock is recovered when its holder on this host has exited and the lock is far older
-   * than any critical section, or when its holder cannot be checked (another host, or a
-   * missing or malformed owner record) and the lock is older than STALE_UNVERIFIABLE_LOCK_MS.
+   * A lock is never stolen: a paused or namespace-isolated writer could otherwise overwrite
+   * a revocation. An abandoned lock requires manual removal after all writers have stopped.
    * A lock this process failed to release is released before its next operation.
    * Failures do not poison the queue for subsequent callers.
    */
