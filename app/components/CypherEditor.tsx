@@ -204,9 +204,9 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
     const { isReadOnly, activeConnectionId } = useContext(ConnectionContext);
     const { activeTabId, tabsReady, graphNamesReady } = useContext(GraphTabsContext);
     const { graphNames, graphNamesUnknown } = useContext(GraphContext);
-    // `graph.GraphInfo` is replaced in place, so without this subscription the editor can
-    // first see the new one in a render React bails out of, which drops the effects below.
-    useContext(GraphInfoContext);
+    // `graph.GraphInfo` is replaced in place, so effects that read it also depend on this
+    // version: a dependency on the object alone can miss the update.
+    const { graphInfoVersion } = useContext(GraphInfoContext);
     // The procedure lookup goes through GRAPH.QUERY on writable connections,
     // which would re-create a dropped graph — same hold as the page's polls.
     const graphUnconfirmed = isGraphUnconfirmed(graph.Id, graphNames, graphNamesUnknown, graphNamesReady);
@@ -266,8 +266,6 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
     const schemaLabelsRef = useRef<string[]>([]);
     const codeActionProviderRef = useRef<monaco.IDisposable | null>(null);
     const boundVarsRef = useRef<Set<string>>(new Set());
-    // Cached full suggestion list so getSuggestions never calls updateTokenizer during typing.
-    const cachedSuggestionsRef = useRef<monaco.languages.CompletionItem[]>([]);
     // Procedures fetched once per graph (they don't change at runtime).
     const procedureSuggestionsRef = useRef<monaco.languages.CompletionItem[]>([]);
 
@@ -572,7 +570,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             }),
             functions: udfFunctionNames(udfList),
         };
-    }, [graph.Id, graph.GraphInfo, udfList, schemaLabelsVersion, proceduresVersion]);
+    }, [graph.Id, graph.GraphInfo, graphInfoVersion, udfList, schemaLabelsVersion, proceduresVersion]);
 
     // Fetch procedures whenever the graph or read-only mode changes.
     // Read-only mode is included because the server may return a different set
@@ -587,7 +585,6 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
         // the engine keeps validating against the previous graph's procedures
         // (forever, when `requestGraphId` is empty and no fetch follows).
         procedureSuggestionsRef.current = [];
-        cachedSuggestionsRef.current = [];
         setProceduresVersion(v => v + 1);
 
         // Built-in procedures for CALL autocomplete when the server's list is unavailable.
@@ -600,7 +597,6 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 range: new monaco.Range(1, 1, 1, 1),
                 detail: '(function)',
             }));
-            cachedSuggestionsRef.current = [];
             if (monacoRef.current) updateTokenizer(monacoRef.current);
             setProceduresVersion(v => v + 1);
         };
@@ -638,11 +634,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
                 range: new monaco.Range(1, 1, 1, 1),
                 detail: '(function)',
             }));
-            // The suggestion cache was built before this fetch completed, so it
-            // has no procedure entries. Invalidate it and rebuild the tokenizer
-            // (which also repopulates the cache) so procedures appear immediately
-            // on the next autocomplete trigger.
-            cachedSuggestionsRef.current = [];
+            // Rebuild the tokenizer so the fetched procedures are highlighted.
             if (monacoRef.current) {
                 updateTokenizer(monacoRef.current);
             }
@@ -804,8 +796,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
 
     // Extract bound variables from the query and rebuild the tokenizer whenever the set changes.
     // boundVarsRule inside updateTokenizer reads boundVarsRef.current directly, so updating the
-    // ref before calling is all that's needed for correct highlighting. The cache is only used to
-    // avoid re-fetching schema data from the server on every keystroke.
+    // ref before calling is all that's needed for correct highlighting.
     useEffect(() => {
         // Always update the ref so that programmatically-set queries (URL params,
         // saved context, default query) populate boundVarsRef before the editor
@@ -814,23 +805,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
         boundVarsRef.current = boundVars;
         if (!monacoRef.current) return;
 
-        const baseCache = cachedSuggestionsRef.current.filter(s => s.detail !== '(variable)');
-
-        if (baseCache.length > 0) {
-            // Schema already loaded — rebuild cache with fresh vars and retokenize (no server fetch).
-            const freshVarSuggestions: monaco.languages.CompletionItem[] = Array.from(boundVars).map(v => ({
-                insertText: v,
-                label: v,
-                kind: monaco.languages.CompletionItemKind.Variable,
-                range: new monaco.Range(1, 1, 1, 1),
-                detail: '(variable)',
-            }));
-            updateTokenizer(monacoRef.current, [...baseCache, ...freshVarSuggestions]);
-        } else {
-            // Cache empty (schema not yet loaded) — let updateTokenizer do a fresh fetch.
-            // It will include vars from boundVarsRef.current (already updated above).
-            updateTokenizer(monacoRef.current);
-        }
+        updateTokenizer(monacoRef.current);
     }, [historyQuery.query, editorMountVersion]);
 
     // Build label, relationship, property-key, and procedure suggestions.
@@ -927,9 +902,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
 
     // Returns suggestions for the default (non-dot) autocomplete display.
     // Excludes namespaced functions (accessed via dot drill-down) and property keys.
-    const getAllSuggestions = useCallback(async (prefetched?: monaco.languages.CompletionItem[]): Promise<monaco.languages.CompletionItem[]> => {
-        const full = prefetched ?? await getFullSuggestions();
-
+    const getAllSuggestions = useCallback(async (full: monaco.languages.CompletionItem[]): Promise<monaco.languages.CompletionItem[]> => {
         const filtered = full.filter(s => {
             const label = typeof s.label === 'string' ? s.label : s.label.label;
             // Skip namespaced functions — accessed only via dot drill-down
@@ -958,11 +931,10 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             const label = typeof s.label === 'string' ? s.label : s.label.label;
             return { ...s, sortText: `${prefix}_${label.toLowerCase()}` };
         });
-    }, [getFullSuggestions]);
+    }, []);
 
-    const updateTokenizer = async (monacoI: Monaco, prefetchedSuggestions?: monaco.languages.CompletionItem[]) => {
-        const sug = prefetchedSuggestions ?? await getFullSuggestions();
-        cachedSuggestionsRef.current = sug;
+    const updateTokenizer = async (monacoI: Monaco) => {
+        const sug = await getFullSuggestions();
 
         const functions = sug.filter(({ detail }) => detail === "(function)" || detail === "(udf function)");
 
@@ -1061,13 +1033,12 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
         });
     };
 
-    // Invalidate the suggestion cache and rebuild the tokenizer when the graph, its info, or UDFs change.
+    // Rebuild the tokenizer when the graph, its info, or UDFs change.
     useEffect(() => {
-        cachedSuggestionsRef.current = [];
         if (monacoRef.current && graphIdRef.current) {
             updateTokenizer(monacoRef.current);
         }
-    }, [graph.Id, graph.GraphInfo, udfList]);
+    }, [graph.Id, graph.GraphInfo, graphInfoVersion, udfList]);
 
     const cypherLanguageConfig: LanguageConfig = useMemo(() => ({
         monarchTokensProvider: DEFAULT_MONARCH_TOKENIZER,
@@ -1079,13 +1050,9 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
             model?: monaco.editor.ITextModel,
             position?: monaco.Position,
         ) => {
-            // Use the suggestion cache populated by updateTokenizer (on graph/UDF/variable change).
-            // Falling back to a fresh fetch only if the cache is empty (e.g. graph not yet loaded).
-            // We intentionally do NOT call updateTokenizer here — doing so on every keystroke
-            // triggers setMonarchTokensProvider which re-tokenizes the model and flickers decorations.
-            const fullSug = cachedSuggestionsRef.current.length > 0
-                ? cachedSuggestionsRef.current
-                : await getFullSuggestions();
+            // Built on every request, never cached: the graph info is replaced in place,
+            // so a stored list can miss labels the Graph Info panel already shows.
+            const fullSug = await getFullSuggestions();
 
             let hasDot = context?.triggerCharacter === '.';
             if (!hasDot && model && position) {
@@ -1335,7 +1302,7 @@ export default function CypherEditor({ graph, graphName, historyQuery, maximize,
 
     const handleMonacoReady = (monacoI: Monaco) => {
         monacoRef.current = monacoI;
-        // Pre-warm the tokenizer + suggestion cache immediately so highlights are
+        // Pre-warm the tokenizer immediately so highlights are
         // correct before the user opens autocomplete for the first time.
         updateTokenizer(monacoI);
 

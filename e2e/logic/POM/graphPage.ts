@@ -1007,6 +1007,10 @@ export default class GraphPage extends BasePage {
     return this.page.locator(".suggest-widget.visible").first();
   }
 
+  public get querySuggestions(): Locator {
+    return this.querySearchList;
+  }
+
   private get querySearchListItems(): Locator {
     return this.querySearchList.locator(
       ".monaco-list-row .contents, .monaco-list-row .label-name"
@@ -1021,6 +1025,19 @@ export default class GraphPage extends BasePage {
   async openQuerySuggestions(): Promise<void> {
     await this.page.keyboard.press("End");
     await this.page.keyboard.press("Control+Space");
+  }
+
+  /** Waits for the list to close: Ctrl+Space on an open list does not ask for suggestions again. */
+  async closeQuerySuggestions(): Promise<void> {
+    await this.page.keyboard.press("Escape");
+    await expect(this.querySuggestions).toBeHidden();
+  }
+
+  async schemaWarnings(): Promise<string[]> {
+    return this.page.evaluate(() => {
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      return m?.editor.getModelMarkers({ owner: "cypher-schema" }).map(({ message }) => message) ?? [];
+    });
   }
 
   async procedureTokenType(): Promise<string> {

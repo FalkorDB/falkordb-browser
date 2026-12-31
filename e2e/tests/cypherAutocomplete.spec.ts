@@ -86,17 +86,19 @@ test.describe("Cypher procedure autocomplete", () => {
     try {
       await browser.setPageToFullScreen();
       await page.goto(`${urls.graphUrl}?graph=${encodeURIComponent(graphName)}&query=MATCH%20(n)%20RETURN%20n`);
-      await expect(page.getByTestId("editorContainer")).toBeVisible();
+      await expect(graph.editorContainer).toBeVisible();
       await graph.waitForProcedureCatalog();
 
-      await graph.insertQuery("MATCH (n:Label25");
+      await graph.insertQuery("MATCH (n:Label251");
       await graph.openQuerySuggestions();
-      await expect(page.locator(".suggest-widget.visible")).toBeVisible();
+      await expect(graph.querySuggestions).toBeVisible();
       await expect(graph.querySuggestion(label)).toHaveCount(0);
-      await page.keyboard.press("Escape");
+      await graph.closeQuerySuggestions();
 
       release();
-      await expect(page.getByTestId(`graphInfo${label}Node`)).toBeVisible();
+      await expect(graph.graphInfoLabel(label)).toBeVisible();
+      // Text typed before the labels arrived is re-checked without another keystroke.
+      await expect.poll(() => graph.schemaWarnings()).toEqual([expect.stringContaining("Label251")]);
       await graph.openQuerySuggestions();
       await expect(graph.querySuggestion(label)).toBeVisible();
     } finally {
