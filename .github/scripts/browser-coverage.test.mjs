@@ -218,6 +218,17 @@ test('overlapping navigations and a close take turns recording', async () => {
   validateBrowserCoverage([dir]);
 });
 
+for (const [what, closer] of [['page', (fixture) => fixture.page], ['context', (fixture) => fixture.context]]) {
+  test(`a navigation right after a ${what} close does not start recording again`, async () => {
+    const fixture = context();
+    trackContext(fixture.context);
+    const page = await fixture.context.newPage();
+    await Promise.all([closer(fixture).close(), page.reload()]);
+    assert.deepEqual(recordedRuns(), [1]);
+    validateBrowserCoverage([dir]);
+  });
+}
+
 test('keeps the captured script response when recording starts over', async () => {
   const fixture = context({ missingSource: true });
   trackContext(fixture.context);

@@ -25,6 +25,7 @@ const sources = new WeakMap<Page, Map<string, Promise<CapturedSource>>>();
 const savedSources = new Set<string>();
 const trackedContexts = new WeakSet<BrowserContext>();
 const checkpoints = new WeakMap<Page, Promise<void>>();
+const closing = new WeakSet<Page>();
 
 function recordFailure(error: unknown) {
     console.error("Browser coverage collection failed:", error);
@@ -112,7 +113,7 @@ async function saveAndRestart(page: Page) {
     } catch (error) {
         recordFailure(error);
     }
-    if (!captured || page.isClosed()) return;
+    if (!captured || page.isClosed() || closing.has(page)) return;
     sources.set(page, captured);
     await start(page);
 }
@@ -127,6 +128,7 @@ function checkpoint(page: Page) {
 /** Saves `page` for closing, after any checkpoint in flight. */
 async function finish(page: Page) {
     await checkpoints.get(page);
+    closing.add(page);
     await save(page);
 }
 

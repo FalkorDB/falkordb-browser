@@ -49,6 +49,32 @@ test.describe("@Tokens Personal Access Tokens Tests", () => {
     expect(mutations).toBe(0);
   });
 
+  test("@admin Enter does not submit a nameless token and Cancel clears the form", async () => {
+    const settingsTokensPage = await browser.createNewPage(SettingsTokensPage);
+    const page = await browser.getPage();
+    let mutations = 0;
+    await page.route("**/api/auth/tokens", async route => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ json: { tokens: [], role: "Admin" } });
+      } else {
+        mutations += 1;
+        await route.fulfill({ status: 400, json: { message: "Unexpected mutation" } });
+      }
+    });
+    await browser.navigateTo(urls.settingsUrl);
+    await settingsTokensPage.navigateToTokensTab();
+    await settingsTokensPage.clickGenerateTokenButton();
+    await settingsTokensPage.tokenNameInput.press("Enter");
+    await expect(settingsTokensPage.missingNameError).toBeVisible();
+
+    await settingsTokensPage.fillTokenNameInput("discarded-name");
+    await settingsTokensPage.clickCancelGenerateButton();
+    await expect(settingsTokensPage.tokenNameInput).toBeHidden();
+    await settingsTokensPage.clickGenerateTokenButton();
+    await expect(settingsTokensPage.tokenNameInput).toHaveValue("");
+    expect(mutations).toBe(0);
+  });
+
   test.describe("Custom expiration in a western timezone", () => {
     test.use({ timezoneId: "America/Los_Angeles", locale: "en-US" });
     [

@@ -138,7 +138,7 @@ test.describe("@admin Mobile layout", () => {
 
         const redirect = page.waitForRequest(request =>
             request.isNavigationRequest() && request.url() === loginUrl);
-        await page.getByTestId("logoutConfirm").click();
+        await graph.confirmLogout();
         await redirect;
     });
 

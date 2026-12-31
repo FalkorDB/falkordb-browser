@@ -89,6 +89,10 @@ export default class SettingsTokensPage extends HeaderComponent {
     return this.page.getByText("Expiration date must be in the future", { exact: true });
   }
 
+  public get missingNameError(): Locator {
+    return this.page.getByTestId("toast-destructive").filter({ hasText: "Token name is required" });
+  }
+
   public get requestErrorToast(): Locator {
     return this.page.getByTestId("toast-description").filter({ hasText: "An unexpected error occurred. Please try again." });
   }

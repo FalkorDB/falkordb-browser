@@ -224,6 +224,10 @@ export default class MobileGraphPage extends GraphPage {
   async confirmLogoutFromDrawer(): Promise<void> {
     await this.navToggle.click();
     await this.page.getByTestId("mobileLogoutButton").click();
+    await this.confirmLogout();
+  }
+
+  async confirmLogout(): Promise<void> {
     await this.page.getByTestId("logoutConfirm").click();
   }
 

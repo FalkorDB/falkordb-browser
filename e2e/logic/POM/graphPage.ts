@@ -164,6 +164,10 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("loadCsvQuery");
   }
 
+  public get loadCsvSuggestions(): Locator {
+    return this.page.locator(".suggest-widget.visible");
+  }
+
   public get loadCsvWithHeadersCheckbox(): Locator {
     return this.page.locator("#loadCsvWithHeaders");
   }
@@ -2213,6 +2217,20 @@ export default class GraphPage extends BasePage {
 
   async clickLoadCsvRun(): Promise<void> {
     await interactWhenVisible(this.loadCsvRunConfirm, (el) => el.click(), "Run LOAD CSV");
+  }
+
+  /** Focus the Load CSV editor with the cursor after the last character. */
+  async focusLoadCsvEditorEnd(): Promise<void> {
+    await this.loadCsvQueryEditor.locator(".view-lines").click();
+    await this.page.keyboard.press("ControlOrMeta+End");
+  }
+
+  async loadCsvBody(): Promise<string> {
+    return this.page.evaluate(() => {
+      const wrapper = document.querySelector('[data-testid="loadCsvQuery"]');
+      const m = (window as unknown as { monaco?: typeof import("monaco-editor") }).monaco;
+      return m?.editor.getEditors().find((e) => wrapper?.contains(e.getContainerDomNode()))?.getValue() ?? "";
+    });
   }
 
   /**

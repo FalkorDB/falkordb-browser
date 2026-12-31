@@ -2061,6 +2061,91 @@ test.describe('@browser Browser Settings AI recovery tests', () => {
         return { getEncryptRequests: () => encryptRequests };
     }
 
+    test('@readwrite Verify deleting the key being edited closes its editor', async () => {
+        const settings = await browser.createNewPage(SettingsBrowserPage);
+        await openApiKeySettings(settings);
+        const page = await browser.getPage();
+        const apiKey = `sk-e2e-${getRandomString("key")}`;
+        // A plaintext single-key setting left over once the key list exists is dropped.
+        await page.evaluate(() => localStorage.setItem("secretKey", "sk-legacy-plaintext"));
+        await settings.addChatApiKey(apiKey);
+        expect(await page.evaluate(() => localStorage.getItem("secretKey"))).toBeNull();
+
+        await settings.dismissDeleteChatApiKeyDialog(apiKey);
+        expect(await settings.getChatApiKeyCount()).toBe(1);
+
+        await settings.beginEditChatApiKey(apiKey);
+        await settings.deleteChatApiKey(apiKey);
+        await expect(settings.chatApiKeyEditInput).toHaveCount(0);
+    });
+
+    test('@readwrite Verify a key is kept when encrypting the remaining keys returns nothing', async () => {
+        const settings = await browser.createNewPage(SettingsBrowserPage);
+        await openApiKeySettings(settings);
+        const page = await browser.getPage();
+        const firstKey = `sk-e2e-${getRandomString("first")}`;
+        const secondKey = `sk-e2e-${getRandomString("second")}`;
+        await settings.addChatApiKey(firstKey);
+        await settings.addChatApiKey(secondKey);
+        await page.route("**/api/encrypt", async (route) => {
+            if (route.request().postDataJSON().action !== "encrypt") await route.fallback();
+            else await route.fulfill({ json: { value: "" } });
+        });
+
+        await settings.confirmDeleteChatApiKey(firstKey);
+
+        await expect(settings.errorToastDescription).toHaveText("Could not encrypt API keys. Please try again.");
+        expect(await settings.getChatApiKeyCount()).toBe(2);
+    });
+
+    test('@readwrite Verify leaving the local source reverts an unsaved provider change', async () => {
+        const settings = await browser.createNewPage(SettingsBrowserPage);
+        await openApiKeySettings(settings);
+        const page = await browser.getPage();
+        await page.route("**/api/chat/models", (route) => route.fulfill({ status: 500, json: {} }));
+
+        await settings.selectLocalLlmModelSource();
+        await expect(settings.modelsStatusMessage).toHaveText("Could not connect to local server. Check the URL and click reload.");
+        await settings.selectLmStudioProvider();
+        await settings.selectApiKeyModelSource();
+        await settings.selectLocalLlmModelSource();
+
+        expect(await settings.isOllamaProviderSelected()).toBe(true);
+    });
+
+    test('@readwrite Verify cleared query limits become unlimited and the default query can be reset', async () => {
+        const settings = await browser.createNewPage(SettingsBrowserPage, urls.settingsUrl);
+        await settings.expandQueryExecutionSection();
+
+        for (const input of [settings.limitInput, settings.expansionLimitInput]) {
+            await input.fill("25");
+            await input.fill("25x");
+            await expect(input).toHaveValue("25");
+            await input.fill("");
+            await expect(input).toHaveValue("∞");
+        }
+
+        await settings.enableDefaultQuery();
+        const initialQuery = await settings.defaultQueryInput.inputValue();
+        await settings.defaultQueryInput.fill("MATCH (n) RETURN n LIMIT 1");
+        await settings.clickSaveSettingsButton();
+        await settings.resetDefaultQueryButton.click();
+
+        await expect(settings.defaultQueryInput).toHaveValue(initialQuery);
+        await expect(settings.resetDefaultQueryButton).toHaveCount(0);
+    });
+
+    test('@readwrite Verify Escape with no unsaved changes returns to the previous page', async () => {
+        const settings = await browser.createNewPage(SettingsBrowserPage, urls.graphUrl);
+        const page = await browser.getPage();
+        await new HeaderComponent(page).clickOnSettingsBtn();
+        await expect(settings.chatSectionHeader).toBeVisible();
+
+        await page.keyboard.press("Escape");
+
+        await expect(page).toHaveURL(/\/graph/);
+    });
+
     test('@readwrite Verify empty API keys are not added or saved while editing', async () => {
         const settings = await browser.createNewPage(SettingsBrowserPage);
         const { getEncryptRequests } = await openApiKeySettings(settings);

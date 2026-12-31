@@ -535,6 +535,42 @@ export default class SettingsBrowserPage extends BasePage {
     await this.chatApiKeyEditInput.waitFor({ state: "detached", timeout: 5000 });
   }
 
+  async dismissDeleteChatApiKeyDialog(apiKey: string): Promise<void> {
+    const dialog = await this.openDeleteChatApiKeyDialog(apiKey);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await dialog.waitFor({ state: "hidden", timeout: 5000 });
+  }
+
+  async confirmDeleteChatApiKey(apiKey: string): Promise<void> {
+    await this.openDeleteChatApiKeyDialog(apiKey);
+    await this.page.getByTestId("confirmDeleteChatApiKeyButton").click();
+  }
+
+  get limitInput(): Locator {
+    return this.page.locator("#limitInput");
+  }
+
+  get expansionLimitInput(): Locator {
+    return this.page.locator("#expansionLimitInput");
+  }
+
+  get defaultQueryInput(): Locator {
+    return this.page.locator("#runDefaultQueryInput");
+  }
+
+  get resetDefaultQueryButton(): Locator {
+    return this.page.locator("#runDefaultQueryResetBtn");
+  }
+
+  async expandQueryExecutionSection(): Promise<void> {
+    await this.page.getByTestId("queryExecutionSectionHeader").click();
+    await this.limitInput.waitFor({ state: "visible" });
+  }
+
+  async enableDefaultQuery(): Promise<void> {
+    await this.page.locator("#runDefaultQuerySwitch").check();
+  }
+
   private async openDeleteChatApiKeyDialog(apiKey: string): Promise<Locator> {
     const card = this.getChatApiKeyCard(apiKey);
     await interactWhenVisible(

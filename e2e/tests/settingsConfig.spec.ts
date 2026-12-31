@@ -108,6 +108,42 @@ test.describe('@config Settings config tests', () => {
         expect(requests).toEqual(Array(2).fill({ method: "POST", path: "/api/graph/config/MAX_QUEUED_QUERIES" }));
     });
 
+    test("@admin Empty and out-of-range configuration values are refused before saving", async () => {
+        const settingsConfigPage = await browser.createNewPage(SettingsConfigPage);
+        const page = await browser.getPage();
+        let mutations = 0;
+        await page.route(/\/api\/graph\/config(?:\/.*)?$/, async route => {
+            if (route.request().method() === "GET") {
+                await route.fulfill({ json: { configs: [["MAX_INFO_QUERIES", 100]] } });
+            } else {
+                mutations += 1;
+                await route.fulfill({ json: {} });
+            }
+        });
+        await browser.navigateTo(urls.settingsUrl);
+        await settingsConfigPage.navigateToDBConfigurationTab();
+        await settingsConfigPage.hoverOnRoleContentValue("MAX_INFO_QUERIES");
+        await settingsConfigPage.clickEditRoleButton();
+
+        for (const [value, message] of [["", "Please enter a value"], ["1001", "Value must be less than 1000"]]) {
+            await settingsConfigPage.fillRoleValueInput(value);
+            await settingsConfigPage.clickConfirmValueInputBtn();
+            await expect(settingsConfigPage.errorToast.filter({ hasText: message })).toBeVisible();
+            await expect(settingsConfigPage.roleValueInput()).toHaveValue(value);
+        }
+        expect(mutations).toBe(0);
+    });
+
+    test("@admin A failed configuration load shows the server's reason", async () => {
+        const settingsConfigPage = await browser.createNewPage(SettingsConfigPage);
+        const page = await browser.getPage();
+        await page.route("**/api/graph/config", route => route.fulfill({ status: 500, json: { message: "Configuration list unavailable" } }));
+        await browser.navigateTo(urls.settingsUrl);
+        await settingsConfigPage.navigateToDBConfigurationTab();
+        await expect(settingsConfigPage.errorToast.filter({ hasText: "Configuration list unavailable" })).toBeVisible();
+        await expect(settingsConfigPage.configRow("MAX_INFO_QUERIES")).toHaveCount(0);
+    });
+
     test("@admin Undo restores zero and the immediately preceding configuration value", async () => {
         const settingsConfigPage = await browser.createNewPage(SettingsConfigPage);
         const page = await browser.getPage();
