@@ -379,6 +379,12 @@ export default class LoginPage extends HeaderComponent {
     await this.clickConnect();
   }
 
+  /** Points the open login page at another host without reloading it, so its state is kept. */
+  async replaceUrlHost(host: string): Promise<void> {
+    await this.page.evaluate((search) => window.history.replaceState(null, "", `/login?${search}`),
+      new URLSearchParams({ host }).toString());
+  }
+
   async connectWithQueryParams(
     credentials: { username?: string; password?: string; host?: string; port?: string; tls?: boolean }
   ): Promise<void> {

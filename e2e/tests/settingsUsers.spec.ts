@@ -680,9 +680,7 @@ test.describe('@Config Settings users tests', () => {
                 if (scenario === "interacted") {
                     await login.hostField.fill("draft.example");
                 } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
-                    await page.evaluate(() => {
-                        window.history.replaceState(null, "", "/login?host=explicit.example");
-                    });
+                    await login.replaceUrlHost("explicit.example");
                     await expect(login.hostField).toHaveValue("explicit.example");
                     if (scenario === "transient authenticated session") {
                         let returnStaleSession = true;
@@ -751,9 +749,7 @@ test.describe('@Config Settings users tests', () => {
                     await expect(login.hostField).toHaveValue("explicit.example");
                 }
                 if (scenario === "untouched") {
-                    await page.evaluate(() => {
-                        window.history.replaceState(null, "", "/login?host=explicit.example");
-                    });
+                    await login.replaceUrlHost("explicit.example");
                     await expect(login.hostField).toHaveValue("explicit.example");
                     await expect(login.usernameField).toHaveValue("");
                 }
