@@ -1602,11 +1602,11 @@ export default class GraphPage extends BasePage {
     await this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, offset) => {
       const canvas = element as FalkorDBCanvas;
       const node = canvas.getGraphData().nodes.find(item => item.id === offset.id);
-      const viewport = canvas.getViewport();
+      const viewport = canvas.twoD.getViewport();
       if (!node || node.x === undefined || node.y === undefined || !viewport) {
         throw new Error("Cannot position viewport without a rendered node");
       }
-      canvas.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
+      canvas.twoD.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
     }, { id, x, y });
   }
 
@@ -1616,7 +1616,7 @@ export default class GraphPage extends BasePage {
     return this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, nodeId) => {
       const canvas = element as FalkorDBCanvas;
       const node = canvas.getGraphData().nodes.find(item => item.id === nodeId);
-      const viewport = canvas.getViewport();
+      const viewport = canvas.twoD.getViewport();
       if (!node || node.x === undefined || node.y === undefined || !viewport) return null;
       return { ...viewport, nodeX: node.x, nodeY: node.y };
     }, id);
