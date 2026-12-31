@@ -136,7 +136,8 @@ test.describe("@admin Mobile layout", () => {
         await graph.confirmLogoutFromDrawer();
         await expect(graph.errorToast).toContainText("Failed to sign out");
 
-        const redirect = page.waitForRequest(loginUrl);
+        const redirect = page.waitForRequest(request =>
+            request.isNavigationRequest() && request.url() === loginUrl);
         await page.getByTestId("logoutConfirm").click();
         await redirect;
     });

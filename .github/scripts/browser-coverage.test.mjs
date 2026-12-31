@@ -21,25 +21,36 @@ beforeEach(() => {
 
 const reports = () => readdirSync(dir).filter((name) => /^browser-[^.]+\.json$/.test(name));
 
+const recordedRuns = () => reports()
+  .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8'))[0].functions[0].run)
+  .sort();
+
 function context({ browser = 'chromium', startError, stopError, missingSource = false, start } = {}) {
   const pages = [];
   const url = `http://localhost:3000/_next/static/chunks/${randomUUID()}.js`;
   let closed = false;
   const visits = [];
+  let active = false;
+  let runs = 0;
   const page = Object.assign(new EventEmitter(), {
     coverage: {
       async startJSCoverage() {
         if (startError) throw startError;
         await start;
+        if (active) throw new Error('JSCoverage is already enabled');
+        active = true;
       },
       async stopJSCoverage() {
         if (stopError) throw stopError;
+        await new Promise(setImmediate);
         if (closed) throw new Error('Target page, context or browser has been closed');
+        active = false;
+        runs += 1;
         return [{
           url,
           scriptId: '1',
           source: missingSource ? undefined : 'window.proof = true;',
-          functions: [],
+          functions: [{ run: runs }],
         }];
       },
     },
@@ -194,7 +205,26 @@ test('saves what a document ran before a navigation replaces it', async () => {
     ['goto', 'http://localhost:3000/graph', 1],
     ['reload', undefined, 2],
   ]);
-  assert.equal(reports().length, 3);
+  assert.deepEqual(recordedRuns(), [1, 2, 3]);
+  validateBrowserCoverage([dir]);
+});
+
+test('overlapping navigations and a close take turns recording', async () => {
+  const fixture = context();
+  trackContext(fixture.context);
+  const page = await fixture.context.newPage();
+  await Promise.all([page.reload(), page.reload(), page.close()]);
+  assert.deepEqual(recordedRuns(), [1, 2, 3]);
+  validateBrowserCoverage([dir]);
+});
+
+test('keeps the captured script response when recording starts over', async () => {
+  const fixture = context({ missingSource: true });
+  trackContext(fixture.context);
+  const page = await fixture.context.newPage();
+  await page.reload();
+  fixture.respond(async () => 'window.afterRestart = true;');
+  await page.close();
   validateBrowserCoverage([dir]);
 });
 
