@@ -292,6 +292,21 @@ test("an escaped prefix does not inherit a pre-escape user's keys", () => {
     );
 });
 
+test("quarantining an escaped prefix does not overwrite previously parked data", () => {
+    const escapedPrefix = "localhost:6379:alice%3Aprod:";
+    storage.setItem(`__scope-conflict:${escapedPrefix}query history`, "[previously parked]");
+    storage.setItem(`${escapedPrefix}query history`, "[new squatter]");
+
+    setConnectionPrefix("localhost", 6379, "alice:prod");
+
+    assert.equal(getConnectionItem("query history"), null);
+    assert.equal(storage.getItem(`${escapedPrefix}query history`), null);
+    assert.equal(
+        storage.getItem(`__scope-conflict:${escapedPrefix}query history`),
+        "[previously parked]"
+    );
+});
+
 test("a scope this build owns survives re-entering it", () => {
     setConnectionPrefix("localhost", 6379, "carol:prod");
     setConnectionItem("query history", "[mine]");

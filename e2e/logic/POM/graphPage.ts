@@ -115,6 +115,10 @@ export default class GraphPage extends BasePage {
     return this.page.getByTestId("uploadGraphCancel");
   }
 
+  public get removeSelectedCypherFileButton(): Locator {
+    return this.page.getByRole("button", { name: "Remove selected Cypher file" });
+  }
+
   public get uploadDialog(): Locator {
     return this.page.getByRole("dialog", { name: "Upload Data", exact: true });
   }
@@ -1577,6 +1581,30 @@ export default class GraphPage extends BasePage {
     );
   }
 
+  async offsetViewportFromNode(id: number, x: number, y: number): Promise<void> {
+    await this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, offset) => {
+      const canvas = element as FalkorDBCanvas;
+      const node = canvas.getGraphData().nodes.find(item => item.id === offset.id);
+      const viewport = canvas.getViewport();
+      if (!node || node.x === undefined || node.y === undefined || !viewport) {
+        throw new Error("Cannot position viewport without a rendered node");
+      }
+      canvas.setViewport({ zoom: viewport.zoom, centerX: node.x + offset.x, centerY: node.y + offset.y });
+    }, { id, x, y });
+  }
+
+  async getNodeViewport(id: number): Promise<{
+    centerX: number; centerY: number; zoom: number; nodeX: number; nodeY: number;
+  } | null> {
+    return this.graphCanvasWrapper.locator("falkordb-canvas").evaluate((element, nodeId) => {
+      const canvas = element as FalkorDBCanvas;
+      const node = canvas.getGraphData().nodes.find(item => item.id === nodeId);
+      const viewport = canvas.getViewport();
+      if (!node || node.x === undefined || node.y === undefined || !viewport) return null;
+      return { ...viewport, nodeX: node.x, nodeY: node.y };
+    }, id);
+  }
+
   async clickCenterControl(): Promise<void> {
     await interactWhenVisible(
       this.centerControl,
@@ -2113,6 +2141,10 @@ export default class GraphPage extends BasePage {
   /** Attach a file (path on disk or in-memory payload) to the Dropzone file input. */
   async setUploadFile(file: string | { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
     await this.uploadFileInput.setInputFiles(file);
+  }
+
+  async clickRemoveSelectedCypherFile(): Promise<void> {
+    await this.removeSelectedCypherFileButton.click();
   }
 
   /** Submit the upload form without waiting for the outcome (e.g. a failure that keeps the dialog open). */

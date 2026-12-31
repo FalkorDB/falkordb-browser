@@ -44,6 +44,7 @@ const {
   fetchOptions,
   formatSyntaxError,
   getConnectionEpoch,
+  getDefaultQuery,
   getGraphListGeneration,
   getMemoryUsage,
   getMetaStats,
@@ -125,6 +126,19 @@ describe("formatSyntaxError", () => {
     assert.match(start, /<span class="font-bold text-xl underline mx-1">A<\/span>BC/);
     assert.match(end, /AB<span class="font-bold text-xl underline mx-1">C<\/span>/);
     assert.match(empty, /<span class="font-bold text-xl underline mx-1"> <\/span>/);
+  });
+});
+
+describe("getDefaultQuery", () => {
+  it("uses the graph query fallback when no saved query is available", () => {
+    const defaultQuery = "MATCH (n) OPTIONAL MATCH (n)-[e]-(m) RETURN * LIMIT 100";
+
+    assert.equal(getDefaultQuery(), defaultQuery);
+    assert.equal(getDefaultQuery(""), defaultQuery);
+  });
+
+  it("preserves a saved graph query", () => {
+    assert.equal(getDefaultQuery("MATCH (n:Person) RETURN n"), "MATCH (n:Person) RETURN n");
   });
 });
 
@@ -308,6 +322,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     assert.deepEqual(getQueryWithLimit(property, 300), [property, 5]);
   });
 
+  it("adds an outer limit when a later CALL branch remains unbounded", () => {
+    const query = "CALL { RETURN 1 AS x } RETURN x LIMIT 5 UNION CALL { RETURN 2 AS x } RETURN x";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
+  });
+
   it("recognises UNION after wildcard and keyword-named property projections", () => {
     for (const expression of ["*", "DISTINCT *", "n.return", "n . where", "n.as", "$return"]) {
       const query = `MATCH (n) RETURN ${expression} UNION MATCH (n) RETURN ${expression}`;
@@ -423,6 +442,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
     const query = "CALL /* target */ db /* namespace */ . /* procedure */ labels() YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label LIMIT 1000";
     assert.deepEqual(getQueryWithLimit(query, 300), [query, 1000]);
 
+    for (const newline of ["\n", "\r\n"]) {
+      const lineCommentQuery = `CALL // target${newline} db // namespace${newline} . // procedure${newline} labels // invocation${newline} () YIELD label RETURN label UNION MATCH (n) RETURN n.name AS label`;
+      assert.deepEqual(getQueryWithLimit(lineCommentQuery, 300), [`${lineCommentQuery} LIMIT 300`, 300]);
+    }
+
     const subquery = "CALL /* subquery */ { MATCH (n) RETURN n } RETURN n UNION MATCH (m) RETURN m";
     const [result] = getQueryWithLimit(subquery, 300);
     assert.equal(result.startsWith("CALL { CALL /* subquery */"), false);
@@ -434,6 +458,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
       const query = `MATCH ${pattern} RETURN n UNION ALL MATCH (m) RETURN m`;
       assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
     }
+  });
+
+  it("wraps UNION queries when CALL appears in a map-projection expression", () => {
+    const query = "MATCH (n) RETURN call {.x} UNION MATCH (m) RETURN m";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`CALL { ${query}\n} RETURN * LIMIT 300`, 300]);
   });
 
   it("keeps a CYPHER parameter header outside the UNION wrapper", () => {
@@ -494,6 +523,11 @@ describe("getQueryWithLimit UNION and semicolons (#2204)", () => {
 
     const escapedProcedureQuery = "CALL `db`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
     assert.deepEqual(getQueryWithLimit(escapedProcedureQuery, 300), [`${escapedProcedureQuery} LIMIT 300`, 300]);
+  });
+
+  it("recognises escaped backticks in quoted CALL procedure names", () => {
+    const query = "CALL `db``internal`.`labels`() YIELD label RETURN label UNION MATCH (n) RETURN n";
+    assert.deepEqual(getQueryWithLimit(query, 300), [`${query} LIMIT 300`, 300]);
   });
 
   it("recognises Unicode procedure-name segments alongside UNION", () => {
@@ -629,6 +663,23 @@ describe("toUserFriendlyMessage database failures", () => {
       toUserFriendlyMessage("Unexpected backend failure", 503).description,
       "Something went wrong on the server. Please try again later.",
     );
+  });
+});
+
+describe("toUserFriendlyMessage empty messages", () => {
+  it("uses a safe fallback for each status class when the response has no message", () => {
+    const cases = [
+      ["", 401, "Your session has expired. Please sign in again."],
+      ["   ", 503, "Something went wrong on the server. Please try again later."],
+      [null, 400, "An unexpected error occurred. Please try again."],
+    ] as const;
+
+    for (const [message, status, description] of cases) {
+      assert.deepEqual(toUserFriendlyMessage(message, status), {
+        title: "Error",
+        description,
+      });
+    }
   });
 });
 

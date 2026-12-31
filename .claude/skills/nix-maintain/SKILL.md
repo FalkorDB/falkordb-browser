@@ -21,6 +21,9 @@ project on NixOS, use the `nix-dev` skill instead.
 | CI / weekly nixpkgs bump | `.github/workflows/nix.yml` / `nix-flake-update.yml` |
 | User docs | README "Nix and NixOS", `docs/configuration.md` "Nix package" |
 
+The Playwright FHS environment includes OpenSSL for the upload tests' temporary
+certificates; keep it available independently of the host's PATH.
+
 ## Verify a change
 
 Stage new files first: flakes ignore untracked files.

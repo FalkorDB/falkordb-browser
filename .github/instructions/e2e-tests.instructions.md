@@ -18,5 +18,7 @@ applyTo: "e2e/**/*.ts"
     wait for the final fit and for the canvas to find the node.
   - Parallel tests share one database: their graphs show up in your lists, and deleting one can raise an error toast
     that replaces the toast you expect or takes the Escape meant for a menu.
+  - Treating a mocked answer as read once `route.fulfill` resolves: the page reads it later, and may first send
+    requests caused by an earlier answer. Let earlier answers settle before you change what the mock returns.
 - Contexts made through `BrowserWrapper` inherit the active project's viewport/touch/storageState.
 - Coerce Cypher count values with `Number()` before exact comparisons.

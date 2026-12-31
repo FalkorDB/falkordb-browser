@@ -11,7 +11,7 @@ export default class SettingsBrowserPage extends BasePage {
   private readonly chatApiKeyIds = new Map<string, string>();
 
   // Chat Section
-  private get chatSectionHeader(): Locator {
+  get chatSectionHeader(): Locator {
     return this.page.getByTestId("chatSectionHeader");
   }
 
@@ -535,7 +535,7 @@ export default class SettingsBrowserPage extends BasePage {
     await this.chatApiKeyEditInput.waitFor({ state: "detached", timeout: 5000 });
   }
 
-  async deleteChatApiKey(apiKey: string): Promise<void> {
+  private async openDeleteChatApiKeyDialog(apiKey: string): Promise<Locator> {
     const card = this.getChatApiKeyCard(apiKey);
     await interactWhenVisible(
       card.getByTestId("deleteChatApiKeyButton"),
@@ -544,6 +544,12 @@ export default class SettingsBrowserPage extends BasePage {
     );
     const dialog = this.page.getByTestId("deleteChatApiKeyDialog");
     await dialog.waitFor({ state: "visible", timeout: 5000 });
+    return dialog;
+  }
+
+  async deleteChatApiKey(apiKey: string): Promise<void> {
+    const card = this.getChatApiKeyCard(apiKey);
+    await this.openDeleteChatApiKeyDialog(apiKey);
     await interactWhenVisible(
       this.page.getByTestId("confirmDeleteChatApiKeyButton"),
       (el) => el.click(),
@@ -551,6 +557,16 @@ export default class SettingsBrowserPage extends BasePage {
     );
     await card.waitFor({ state: "detached", timeout: 5000 });
     this.chatApiKeyIds.delete(apiKey);
+  }
+
+  async cancelDeleteChatApiKey(apiKey: string): Promise<void> {
+    const dialog = await this.openDeleteChatApiKeyDialog(apiKey);
+    await interactWhenVisible(
+      dialog.getByRole("button", { name: "Cancel" }),
+      (el) => el.click(),
+      "Cancel Delete Chat API Key Button"
+    );
+    await dialog.waitFor({ state: "hidden", timeout: 5000 });
   }
 
   // A tracked card keeps its ID after an edit, so also require it to still show this key.
@@ -977,6 +993,16 @@ export default class SettingsBrowserPage extends BasePage {
 
   async getMaxItemsForSearchValue(): Promise<number> {
     return this.getSliderValue(this.maxItemsForSearchSlider);
+  }
+
+  async setMaxItemsForSearchBoundary(boundary: "min" | "max"): Promise<void> {
+    await this.waitForSettingsLoaded();
+    await this.maxItemsForSearchSlider.locator('[role="slider"]').press(boundary === "min" ? "Home" : "End");
+  }
+
+  async nudgeMaxItemsForSearch(direction: "increase" | "decrease"): Promise<void> {
+    const name = direction === "increase" ? "Increase max items for search" : "Decrease max items for search";
+    await this.page.getByRole("button", { name, exact: true }).click();
   }
 
   // ===== User Experience Section =====
