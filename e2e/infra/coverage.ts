@@ -1,6 +1,6 @@
 // Browser-side code coverage for the e2e suite. When E2E_COVERAGE_DIR is set,
-// every Chromium page records V8 JavaScript coverage, saved to that dir when
-// the page or its context closes; .github/scripts/coverage-report.mjs maps it
+// every Chromium page records V8 JavaScript coverage, saved to that dir before
+// each goto or reload and when the page or its context closes; .github/scripts/coverage-report.mjs maps it
 // back to the sources through the build's source maps. Firefox has no
 // coverage API, so its pages run unrecorded.
 //
@@ -24,6 +24,8 @@ const sources = new WeakMap<Page, Map<string, Promise<CapturedSource>>>();
 // The chunk URLs whose source this worker has saved.
 const savedSources = new Set<string>();
 const trackedContexts = new WeakSet<BrowserContext>();
+const checkpoints = new WeakMap<Page, Promise<void>>();
+const closing = new WeakSet<Page>();
 
 function recordFailure(error: unknown) {
     console.error("Browser coverage collection failed:", error);
@@ -92,6 +94,44 @@ async function save(page: Page) {
     writeWhole(path.join(dir, `browser-${randomUUID()}.json`), JSON.stringify(data));
 }
 
+function start(page: Page) {
+    // A popup the app opens and closes at once can close before recording starts; it has no coverage to lose.
+    recording.set(page, page.coverage.startJSCoverage({ resetOnNavigation: false }).catch((error: unknown) => {
+        if (!page.isClosed()) recordFailure(error);
+    }));
+    return recording.get(page);
+}
+
+/**
+ * Saves what `page` has run and starts over. V8 drops a document's counts with
+ * the document, even with `resetOnNavigation: false`.
+ */
+async function saveAndRestart(page: Page) {
+    const captured = sources.get(page);
+    try {
+        await save(page);
+    } catch (error) {
+        recordFailure(error);
+    }
+    if (!captured || page.isClosed() || closing.has(page)) return;
+    sources.set(page, captured);
+    await start(page);
+}
+
+/** Navigations take turns, so none restarts a recording another is still stopping. */
+function checkpoint(page: Page) {
+    const next = (checkpoints.get(page) ?? Promise.resolve()).then(() => saveAndRestart(page));
+    checkpoints.set(page, next);
+    return next;
+}
+
+/** Saves `page` for closing, after any checkpoint in flight. */
+async function finish(page: Page) {
+    await checkpoints.get(page);
+    closing.add(page);
+    await save(page);
+}
+
 /** Records `page`'s coverage until it closes (or its context does). */
 function track(page: Page) {
     if (recording.has(page)) return;
@@ -112,14 +152,21 @@ function track(page: Page) {
             ? previous.then((result) => 'source' in result ? result : captured)
             : captured);
     });
-    // A popup the app opens and closes at once can close before recording starts; it has no coverage to lose.
-    recording.set(page, page.coverage.startJSCoverage({ resetOnNavigation: false }).catch((error: unknown) => {
-        if (!page.isClosed()) recordFailure(error);
-    }));
+    start(page);
+    const goto = page.goto.bind(page);
+    page.goto = async (url, options) => {
+        await checkpoint(page);
+        return goto(url, options);
+    };
+    const reload = page.reload.bind(page);
+    page.reload = async (options) => {
+        await checkpoint(page);
+        return reload(options);
+    };
     const close = page.close.bind(page);
     page.close = async (options) => {
         try {
-            await save(page);
+            await finish(page);
         } catch (error) {
             recordFailure(error);
         } finally {
@@ -147,7 +194,7 @@ export function trackContext<T extends BrowserContext>(context: T): T {
     const close = context.close.bind(context);
     context.close = async (options) => {
         try {
-            await Promise.all(context.pages().map((page) => save(page).catch(recordFailure)));
+            await Promise.all(context.pages().map((page) => finish(page).catch(recordFailure)));
         } finally {
             await close(options);
         }

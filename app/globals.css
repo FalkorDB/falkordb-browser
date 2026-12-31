@@ -124,10 +124,6 @@
         @apply h-full w-full flex flex-col bg-background border border-border/50 rounded-lg;
     }
 
-    .Dropzone {
-        @apply flex grow shrink bg-background items-center justify-center;
-    }
-
     .text-1\.5xl {
         font-size: 1.375rem;
         /* 22px */

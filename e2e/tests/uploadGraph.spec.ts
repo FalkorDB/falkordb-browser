@@ -1146,6 +1146,136 @@ test.describe("Upload Graph – Load CSV", () => {
 // ---------------------------------------------------------------------------
 // POST /api/upload: multipart validation and the read-only guard
 // ---------------------------------------------------------------------------
+// Editor shortcuts and failure handling in the upload dialog
+// ---------------------------------------------------------------------------
+test.describe("Upload Graph – editor and failure handling", () => {
+  let browser: BrowserWrapper;
+  let apiCall: ApiCalls;
+  let graphName: string;
+
+  test.beforeEach(async () => {
+    browser = new BrowserWrapper();
+    apiCall = new ApiCalls();
+    graphName = getRandomString("uploadFailure");
+    await apiCall.addGraph(graphName);
+  });
+
+  test.afterEach(async () => {
+    try {
+      await browser.closeBrowser();
+    } finally {
+      const { message } = await apiCall.removeGraph(graphName, "admin");
+      expect(message).toMatch(/deleted|empty key/i);
+    }
+  });
+
+  const openGraphPage = async () => {
+    const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
+    return { graph, page: await browser.getPage() };
+  };
+
+  const isPropertyKeyInfo = (url: URL) =>
+    url.pathname === `/api/graph/${graphName}/info` && url.searchParams.get("type") === "(property key)";
+
+  test(`@admin The LOAD CSV editor handles suggestions, newline and run shortcuts`, async () => {
+    const { graph } = await openGraphPage();
+    await graph.uploadCsvToTemp(graphName, CSV_FIXTURE);
+    await graph.setLoadCsvBody(CSV_LOAD_BODY);
+    await graph.focusLoadCsvEditorEnd();
+    await graph.pressKey("Control+Space");
+    await expect(graph.loadCsvSuggestions).toBeVisible();
+    // Replacing the body dismisses the list; Escape would close the whole dialog.
+    await graph.setLoadCsvBody(CSV_LOAD_BODY);
+    await expect(graph.loadCsvSuggestions).toBeHidden();
+    await graph.focusLoadCsvEditorEnd();
+
+    await graph.pressKey("ControlOrMeta+Enter");
+    await expect.poll(async () => (await graph.loadCsvBody()).split("\n").length).toBe(2);
+
+    await graph.pressKey("Enter");
+    await expect(graph.toast).toContainText("LOAD CSV completed");
+    expect(await countPeople(apiCall, graphName)).toBe(3);
+  });
+
+  test(`@admin Unusable direct-upload responses are reported and keep the CSV selected`, async () => {
+    const { graph, page } = await openGraphPage();
+    const storageUrl = new URL("/mock-storage", urls.graphUrl).href;
+    let attempt = 0;
+    await page.route(storageUrl, (route) => route.fulfill({ status: 200 }));
+    await page.route("**/api/csv-temp/direct", async (route) => {
+      attempt += 1;
+      if (attempt === 1) return route.fulfill({ json: { upload: {} } });
+      if (attempt === 2) {
+        return route.fulfill({
+          json: { key: "", upload: { type: "s3-presigned-put", method: "PUT", url: storageUrl, headers: {} } },
+        });
+      }
+      return route.fulfill({ status: 500, contentType: "text/plain", body: "not json" });
+    });
+    await page.route("**/api/csv-temp", (route) => route.fulfill({ status: 400, json: { message: "Proxy rejected upload" } }));
+    await graph.openUploadDialog(graphName);
+    await graph.selectUploadTab("csv");
+    await graph.setUploadFile(CSV_FIXTURE);
+
+    for (const message of ["Unexpected direct-upload response.", "Failed to obtain upload key.", "Failed to prepare direct upload."]) {
+      await graph.csvUploadTempConfirm.click();
+      await expect(graph.errorToast.filter({ hasText: message })).toBeVisible();
+      await expect(graph.csvUploadTempConfirm).toBeEnabled();
+      await expect(graph.uploadDialog).toContainText(CSV_FILE_NAME);
+    }
+    expect(attempt).toBe(3);
+  });
+
+  test(`@admin A file that cannot be read reports that no preview is available`, async () => {
+    const { graph, page } = await openGraphPage();
+    await graph.openUploadDialog(graphName);
+    await graph.selectUploadTab("csv");
+    await graph.setUploadFile(CSV_FIXTURE);
+    await page.evaluate(() => {
+      Blob.prototype.text = () => Promise.reject(new DOMException("unreadable", "NotReadableError"));
+    });
+    await graph.uploadViewFile.click();
+    await expect(graph.errorToast).toContainText("Preview unavailable");
+  });
+
+  test(`@admin A LOAD CSV whose response is lost is reported as uncertain`, async () => {
+    const { graph, page } = await openGraphPage();
+    await page.route(`**/api/graph/${graphName}/load-csv`, (route) => route.abort("connectionreset"));
+    await graph.uploadCsvToTemp(graphName, CSV_FIXTURE);
+    await graph.setLoadCsvBody(CSV_LOAD_BODY);
+    await graph.clickLoadCsvRun();
+    await expect(graph.errorToast.filter({ hasText: "Upload state uncertain" })).toBeVisible();
+    await expect(graph.loadCsvRunConfirm).toBeEnabled();
+  });
+
+  for (const [failure, handle] of [
+    ["rejected", (route: Route) => route.fulfill({ status: 500, json: { message: "Info unavailable" } })],
+    ["lost", (route: Route) => route.abort("connectionreset")],
+  ] as const) {
+    test(`@admin A LOAD CSV still completes when the metadata refresh is ${failure}`, async () => {
+      const { graph, page } = await openGraphPage();
+      let refreshes = 0;
+      await page.route(isPropertyKeyInfo, (route) => { refreshes += 1; return handle(route); });
+      // Only an import that returns rows refreshes the graph metadata.
+      await graph.loadCsvData(graphName, CSV_FIXTURE, `${CSV_LOAD_BODY} RETURN row.name`);
+      await expect(graph.toast).toContainText("LOAD CSV completed");
+      expect(refreshes).toBeGreaterThan(0);
+      expect(await countPeople(apiCall, graphName)).toBe(3);
+    });
+
+    test(`@admin A Cypher upload still completes when the metadata refresh is ${failure}`, async () => {
+      const { graph, page } = await openGraphPage();
+      await graph.selectGraphByName(graphName);
+      let refreshes = 0;
+      await page.route(isPropertyKeyInfo, (route) => { refreshes += 1; return handle(route); });
+      await graph.uploadGraphData(graphName, "cypher", CYPHER_FIXTURE);
+      await expect(graph.toast).toContainText("Upload completed");
+      expect(refreshes).toBeGreaterThan(0);
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
 test.describe("Upload API – /api/upload", () => {
   const apiCall = new ApiCalls();
   const cypherPart = (overrides: { name?: string; mimeType?: string } = {}) => ({

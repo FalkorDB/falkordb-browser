@@ -213,6 +213,24 @@ export default class MobileGraphPage extends GraphPage {
     return new URL(this.page.url()).pathname;
   }
 
+  public get releasesPanel(): Locator {
+    return this.page.getByTestId("releasesPanel");
+  }
+
+  public get themeToggle(): Locator {
+    return this.page.getByTestId("themeToggle");
+  }
+
+  async confirmLogoutFromDrawer(): Promise<void> {
+    await this.navToggle.click();
+    await this.page.getByTestId("mobileLogoutButton").click();
+    await this.confirmLogout();
+  }
+
+  async confirmLogout(): Promise<void> {
+    await this.page.getByTestId("logoutConfirm").click();
+  }
+
   /** The popover panel holding the tab rows. Only present while the menu is open. */
   public get tabsMenu(): Locator {
     return this.page.getByTestId("graphTabsMenuContent");

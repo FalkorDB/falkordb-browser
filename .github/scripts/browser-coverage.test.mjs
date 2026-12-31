@@ -19,29 +19,45 @@ beforeEach(() => {
   for (const name of readdirSync(dir)) unlinkSync(path.join(dir, name));
 });
 
+const reports = () => readdirSync(dir).filter((name) => /^browser-[^.]+\.json$/.test(name));
+
+const recordedRuns = () => reports()
+  .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8'))[0].functions[0].run)
+  .sort();
+
 function context({ browser = 'chromium', startError, stopError, missingSource = false, start } = {}) {
   const pages = [];
   const url = `http://localhost:3000/_next/static/chunks/${randomUUID()}.js`;
   let closed = false;
+  const visits = [];
+  let active = false;
+  let runs = 0;
   const page = Object.assign(new EventEmitter(), {
     coverage: {
       async startJSCoverage() {
         if (startError) throw startError;
         await start;
+        if (active) throw new Error('JSCoverage is already enabled');
+        active = true;
       },
       async stopJSCoverage() {
         if (stopError) throw stopError;
+        await new Promise(setImmediate);
         if (closed) throw new Error('Target page, context or browser has been closed');
+        active = false;
+        runs += 1;
         return [{
           url,
           scriptId: '1',
           source: missingSource ? undefined : 'window.proof = true;',
-          functions: [],
+          functions: [{ run: runs }],
         }];
       },
     },
     isClosed: () => closed,
     async close() { closed = true; },
+    async goto(target) { visits.push(['goto', target, reports().length]); return 'response'; },
+    async reload() { visits.push(['reload', undefined, reports().length]); return 'response'; },
   });
   const result = Object.assign(new EventEmitter(), {
     browser: () => ({ browserType: () => ({ name: () => browser }) }),
@@ -59,7 +75,7 @@ function context({ browser = 'chromium', startError, stopError, missingSource = 
     request: () => ({ resourceType: () => 'script' }),
     text,
   });
-  return { context: result, page, pages, url, respond };
+  return { context: result, page, pages, url, respond, visits };
 }
 
 test('records once when a context is tracked twice and closes its page', async () => {
@@ -69,7 +85,7 @@ test('records once when a context is tracked twice and closes its page', async (
   await page.close();
   await fixture.context.close();
   assert.ok(page.isClosed());
-  assert.equal(readdirSync(dir).filter((name) => /^browser-[^.]+\.json$/.test(name)).length, 1);
+  assert.equal(reports().length, 1);
   validateBrowserCoverage([dir]);
 });
 
@@ -177,6 +193,61 @@ for (const stage of ['startError', 'stopError']) {
     assert.throws(() => validateBrowserCoverage([dir]), /Browser coverage collection failed/);
   });
 }
+
+test('saves what a document ran before a navigation replaces it', async () => {
+  const fixture = context();
+  trackContext(fixture.context);
+  const page = await fixture.context.newPage();
+  assert.equal(await page.goto('http://localhost:3000/graph'), 'response');
+  assert.equal(await page.reload(), 'response');
+  await page.close();
+  assert.deepEqual(fixture.visits, [
+    ['goto', 'http://localhost:3000/graph', 1],
+    ['reload', undefined, 2],
+  ]);
+  assert.deepEqual(recordedRuns(), [1, 2, 3]);
+  validateBrowserCoverage([dir]);
+});
+
+test('overlapping navigations and a close take turns recording', async () => {
+  const fixture = context();
+  trackContext(fixture.context);
+  const page = await fixture.context.newPage();
+  await Promise.all([page.reload(), page.reload(), page.close()]);
+  assert.deepEqual(recordedRuns(), [1, 2, 3]);
+  validateBrowserCoverage([dir]);
+});
+
+for (const [what, closer] of [['page', (fixture) => fixture.page], ['context', (fixture) => fixture.context]]) {
+  test(`a navigation right after a ${what} close does not start recording again`, async () => {
+    const fixture = context();
+    trackContext(fixture.context);
+    const page = await fixture.context.newPage();
+    await Promise.all([closer(fixture).close(), page.reload()]);
+    assert.deepEqual(recordedRuns(), [1]);
+    validateBrowserCoverage([dir]);
+  });
+}
+
+test('keeps the captured script response when recording starts over', async () => {
+  const fixture = context({ missingSource: true });
+  trackContext(fixture.context);
+  const page = await fixture.context.newPage();
+  await page.reload();
+  fixture.respond(async () => 'window.afterRestart = true;');
+  await page.close();
+  validateBrowserCoverage([dir]);
+});
+
+test('still navigates when coverage cannot be saved', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const fixture = context({ stopError: new Error('cannot stop') });
+  trackContext(fixture.context);
+  const page = await fixture.context.newPage();
+  assert.equal(await page.reload(), 'response');
+  assert.equal(fixture.visits.length, 1);
+  assert.throws(() => validateBrowserCoverage([dir]), /Browser coverage collection failed/);
+});
 
 test('does not instrument Firefox', async () => {
   const fixture = context({ browser: 'firefox', startError: new Error('must not start') });

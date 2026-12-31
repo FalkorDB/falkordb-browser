@@ -276,6 +276,9 @@ Claude Code also loads the project skills in [`.claude/skills/`](./.claude/skill
   exit), then `node .github/scripts/coverage-report.mjs e2e coverage/raw/e2e`. Pages are
   recorded in Chromium only; a spec that uses Playwright's `page`, `context` or `browser`
   fixtures imports `test` from `e2e/infra/coverage.ts` so its pages are recorded too.
+  V8 drops a document's counts when the document is replaced, so the recorder saves them
+  before each `page.goto` and `page.reload`; what ran before a navigation the app starts
+  itself (such as a redirect after sign-out) is not counted.
   Browser-running CI jobs use `REQUIRE_BROWSER_COVERAGE=1` when generating the report:
   missing recordings or recorder errors fail collection, even when server coverage exists.
   Original script responses are captured in case Chromium loses a source during

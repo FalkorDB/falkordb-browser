@@ -18,6 +18,7 @@ import { CYPHER_LANGUAGE_CONFIGURATION, CYPHER_LANGUAGE_NAME, DEFAULT_MONARCH_TO
 import { buildCypherCompletionItems, buildUdfFunctionSuggestions } from "../cypherLanguageSuggestions";
 import { Graph, GraphInfo } from "../../api/graph/model";
 import { CSV_UPLOAD_ENABLED } from "@/lib/graphUpload";
+import { buildLoadCsvBodyStarter, buildLoadCsvPrefix, buildLoadCsvQuery, formatFileSize, isBlobDirectUploadTarget, isRecord, isS3DirectUploadTarget, uploadCsvToS3PresignedUrl } from "@/lib/csvUpload";
 
 type UploadMode = "cypher" | "load-csv";
 
@@ -34,110 +35,12 @@ const ACCEPTED_CSV = {
 
 const PREVIEW_MAX_CHARS = 250_000;
 
-const CSV_URL_PLACEHOLDER = "$csvUrl";
-
-function buildLoadCsvPrefix(withHeaders: boolean): string {
-    const loadPrefix = withHeaders ? "LOAD CSV WITH HEADERS" : "LOAD CSV";
-    return `${loadPrefix} FROM ${CSV_URL_PLACEHOLDER} AS row`;
-}
-
-function buildLoadCsvBodyStarter(): string {
-    return "WITH row\nRETURN count(*) AS rows_loaded\n";
-}
-
-function buildLoadCsvQuery(withHeaders: boolean, body: string): string {
-    const prefix = buildLoadCsvPrefix(withHeaders);
-    const normalizedBody = body.trim();
-    return normalizedBody ? `${prefix}\n${normalizedBody}` : prefix;
-}
-
-function formatFileSize(bytes: number): string {
-    if (bytes < 1024) return `${bytes.toLocaleString()} ${bytes === 1 ? "byte" : "bytes"}`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-}
-
-interface S3DirectUploadTarget {
-    type: "s3-presigned-put";
-    method: "PUT";
-    url: string;
-    headers: Record<string, string>;
-}
-
-interface BlobDirectUploadTarget {
-    type: "blob-client-token";
-    pathname: string;
-    token: string;
-    access: "public" | "private";
-    multipart: boolean;
-    contentType: string;
-}
-
-type CsvDirectUploadTarget = S3DirectUploadTarget | BlobDirectUploadTarget;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function isS3DirectUploadTarget(value: unknown): value is S3DirectUploadTarget {
-    if (!isRecord(value)) return false;
-    return value.type === "s3-presigned-put"
-        && value.method === "PUT"
-        && typeof value.url === "string"
-        && isRecord(value.headers)
-        && Object.values(value.headers).every((headerValue) => typeof headerValue === "string");
-}
-
-function isBlobDirectUploadTarget(value: unknown): value is BlobDirectUploadTarget {
-    if (!isRecord(value)) return false;
-    return value.type === "blob-client-token"
-        && typeof value.pathname === "string"
-        && typeof value.token === "string"
-        && (value.access === "public" || value.access === "private")
-        && typeof value.multipart === "boolean"
-        && typeof value.contentType === "string";
-}
-
 /**
  * Pins a CSV request to this tab's connection. The file belongs to the connection's database
  * user, and without the header the server uses the connection that was selected last.
  */
 const connectionHeaders = (connectionId: string | null): Record<string, string> =>
     connectionId ? { "X-Connection-Id": connectionId } : {};
-
-async function uploadCsvToS3PresignedUrl(
-    file: File,
-    target: S3DirectUploadTarget,
-    setUploadPct: (value: number) => void
-): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open(target.method, target.url, true);
-        Object.entries(target.headers).forEach(([name, value]) => {
-            xhr.setRequestHeader(name, value);
-        });
-
-        xhr.upload.onprogress = (event) => {
-            if (!event.lengthComputable || event.total <= 0) return;
-            setUploadPct(Math.min(100, Math.round((event.loaded / event.total) * 100)));
-        };
-
-        xhr.onload = () => {
-            if (xhr.status >= 200 && xhr.status < 300) {
-                setUploadPct(100);
-                resolve();
-                return;
-            }
-            const details = xhr.responseText?.trim();
-            reject(new Error(`S3 upload failed (${xhr.status})${details ? `: ${details}` : ""}.`));
-        };
-
-        xhr.onerror = () => reject(new Error("S3 upload failed: network/CORS/TLS error while calling the presigned URL."));
-        xhr.onabort = () => reject(new Error("S3 upload aborted."));
-        xhr.send(file);
-    });
-}
 
 export default function UploadGraph({ graphName, disabled, open, onOpenChange, onSuccess, mode: controlledMode, onModeChange }: {
     graphName: string
@@ -1015,7 +918,6 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                                 Upload a .txt or .cypher file and execute each statement sequentially into the existing graph.
                             </p>
                             <Dropzone
-                                filesCount
                                 className="flex-col"
                                 maxFiles={1}
                                 disabled={isLoading}
@@ -1096,7 +998,6 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                                         query body to import it into the graph.
                                     </p>
                                     <Dropzone
-                                        filesCount
                                         className="flex-col"
                                         maxFiles={1}
                                         disabled={isLoading}
@@ -1177,37 +1078,6 @@ export default function UploadGraph({ graphName, disabled, open, onOpenChange, o
                                         <FileSpreadsheet size={14} className="shrink-0 text-muted-foreground" />
                                         <span className="flex-1 truncate font-mono text-xs" title={csvFileName}>{csvFileName}</span>
                                     </div>
-
-                                    {csvPreviewOpen && (
-                                        <div className="rounded-lg border border-border bg-muted/30 p-2">
-                                            <div className="mb-2 flex items-center justify-between">
-                                                <p className="text-xs font-medium text-muted-foreground">Read-only file preview</p>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setCsvPreviewOpen(false)}
-                                                    className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-background/60 hover:text-foreground"
-                                                >
-                                                    Hide preview
-                                                </button>
-                                            </div>
-                                            <div className="h-44 mobile:h-32 w-full rounded-md border border-border overflow-hidden">
-                                                <EditorComponent
-                                                    className="SofiaSans"
-                                                    language="plaintext"
-                                                    themeName="selector-theme"
-                                                    value={csvPreviewContent}
-                                                    readOnly
-                                                    options={{
-                                                        minimap: { enabled: false },
-                                                        lineNumbersMinChars: 3,
-                                                        quickSuggestions: false,
-                                                        suggestOnTriggerCharacters: false,
-                                                        renderWhitespace: "none",
-                                                    }}
-                                                />
-                                            </div>
-                                        </div>
-                                    )}
 
                                     {/* Editable LOAD CSV query */}
                                     <div className="flex flex-col gap-1.5">
