@@ -949,6 +949,36 @@ describe("API URL normalization", () => {
     }
   });
 
+  it("discards a stream result from before a connection hold even after recovery", async () => {
+    const gate = Reflect.get(activeConnection, "connectionWorkGate");
+    assert.ok(gate, "Expected the shared connection work gate");
+    const originalEventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
+    const listeners = new Map<string, (event: MessageEvent) => void>();
+    let closed = false;
+    class TestEventSource {
+      addEventListener(name: string, listener: (event: MessageEvent) => void) {
+        listeners.set(name, listener);
+      }
+      close() { closed = true; }
+    }
+    Object.defineProperty(globalThis, "EventSource", { configurable: true, value: TestEventSource });
+    const indicators: string[] = [];
+
+    try {
+      const request = getSSEGraphResult("/api/graph/demo", noopToast, value => { indicators.push(value); });
+      gate.block();
+      gate.release();
+      listeners.get("result")?.(new MessageEvent("result", { data: '{"result":"stale"}' }));
+      await assert.rejects(request, isAbortError);
+      assert.equal(closed, true);
+      assert.deepEqual(indicators, []);
+    } finally {
+      gate.reset();
+      if (originalEventSource) Object.defineProperty(globalThis, "EventSource", originalEventSource);
+      else Reflect.deleteProperty(globalThis, "EventSource");
+    }
+  });
+
   it("shows a clear offline message for structured database status errors", async () => {
     const originalFetch = globalThis.fetch;
     const toasts: string[] = [];
