@@ -16,6 +16,13 @@ available procedures from the connected server. A history entry's graph name rec
 where it last ran; it does not change the schema used for the query that will run on
 the currently selected graph.
 
+## Deleting graph elements
+
+When a node or relationship is deleted from the canvas, result cells referencing it
+become `null`. An affected row is removed when all its cells are null or absent;
+other rows and their query columns remain. Run the query again for a fresh result
+from the database.
+
 ## Automatic query limiting
 
 When the result limit in Settings is above 0, the browser adds `LIMIT <n>` to a normal query
