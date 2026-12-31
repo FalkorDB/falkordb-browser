@@ -118,7 +118,7 @@ test.describe("Graph operation race conditions", () => {
       await graph.clickRunQuery();
       await graph.addStripTab();
       await graph.renameStripTab("New tab", tabB);
-      await graph.selectGraphByName(graphB);
+      await graph.addGraph(graphB);
       await graph.insertQuery("CREATE (a:DimensionFitB {name:'a'}), (b:DimensionFitB {name:'b'}) RETURN a,b");
       await graph.clickRunQuery();
       await graph.selectStripTab(graphA);
@@ -165,7 +165,9 @@ test.describe("Graph operation race conditions", () => {
             );
             element.dispatchEvent(new Event("release-stale-3d-fit"));
             queueMicrotask(() => {
-              element.setAttribute("data-fit-count-after-release", element.getAttribute("data-fit-count") ?? "0");
+              queueMicrotask(() => {
+                element.setAttribute("data-fit-count-after-release", element.getAttribute("data-fit-count") ?? "0");
+              });
             });
           });
         }, { once: true });
