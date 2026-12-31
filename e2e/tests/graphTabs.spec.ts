@@ -636,13 +636,20 @@ test.describe("@admin Graph tabs", () => {
         const syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
         let signedOut = false;
         let syncRequested = false;
-        // The page has seen that it is signed out.
+        // The signed-out answer has been sent.
         let signOutSeen = false;
         let signedOutRequests = 0;
         let signOutSignalTime = 0;
         let nullSessionDelivered = false;
         let syncReleased = false;
         const requestPhases: { startedBeforeSignal: boolean | null; nullSessionDelivered: boolean; syncReleased: boolean }[] = [];
+        let sessionReads = 0;
+        page.on("requestfinished", request => {
+            if (request.method() === "GET" && new URL(request.url()).pathname === "/api/auth/session") sessionReads += 1;
+        });
+        const waitForRender = () => page.evaluate(() => new Promise<void>(resolve => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }));
         await page.route("**/api/auth/session", async route => {
             if (route.request().method() === "POST") {
                 syncRequested = true;
@@ -672,6 +679,10 @@ test.describe("@admin Graph tabs", () => {
         try {
             await page.goto(urls.graphUrl);
             await expect.poll(() => syncRequested, { timeout: 15000 }).toBe(true);
+            // The page reads the session twice as it starts. A signed-in answer still on its way would
+            // rightly load the list again, just as the signed-out answer is sent.
+            await expect.poll(() => sessionReads, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
+            await waitForRender();
             signOutSignalTime = Date.now();
             signedOut = true;
             await page.evaluate(() => {
@@ -686,9 +697,7 @@ test.describe("@admin Graph tabs", () => {
             releaseSync();
             await (await syncResponse).finished();
             // Let the page handle the answer and render before counting.
-            await page.evaluate(() => new Promise<void>(resolve => {
-                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-            }));
+            await waitForRender();
             await expect(page.getByRole("button", { name: "Log in" })).toBeEnabled();
             expect(signedOutRequests, `Graph request phases: ${JSON.stringify(requestPhases)}`).toBe(0);
         } finally {
