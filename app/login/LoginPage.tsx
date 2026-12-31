@@ -192,6 +192,7 @@ export default function LoginPage() {
     // Neither source needs decoding: URLSearchParams already decoded the query
     // params, and the preconfigured values are plain strings. Decoding again
     // corrupts a literal "%25" and throws URIError on a literal "%".
+
     // The URL can change after the recovery was applied, and an explicit target still wins.
     const recovered = hasConnectionParams ? undefined : passwordChangeRecovery?.connection;
     setInitialHost(recovered?.host ?? hostParam ?? preconfigured?.host ?? "");

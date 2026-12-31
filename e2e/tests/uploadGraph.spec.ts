@@ -476,14 +476,21 @@ test.describe("Upload Graph – Cypher batch", () => {
     expect(processingCalls).toBe(2);
   });
 
-  test(`@admin Canceling an uncertain Cypher batch deletes its staged file`, async () => {
+  const abandonedBatches = [
+    { batch: "uncertain", toast: "Upload state uncertain", fail: (route: Route) => route.abort("connectionreset") },
+    {
+      batch: "rate-limited", toast: "An unexpected error occurred",
+      fail: (route: Route) => route.fulfill({ status: 429, json: { error: "Too many requests. Please try again later." } }),
+    },
+  ];
+  abandonedBatches.forEach(({ batch, toast, fail }) => test(`@admin Canceling the ${batch} Cypher batch deletes its staged file`, async () => {
     graphName = getRandomString("uploadAbandoned");
     await apiCall.addGraph(graphName);
     const graph = await browser.createNewPage(GraphPage, urls.graphUrl);
     const page = await browser.getPage();
     let deleteCalls = 0;
     await page.route("**/api/upload", (route) => route.fulfill({ json: { id: "abandoned-file" } }));
-    await page.route(`**/api/graph/${graphName}/upload`, (route) => route.abort("connectionreset"));
+    await page.route(`**/api/graph/${graphName}/upload`, fail);
     await page.route("**/api/upload/abandoned-file", async (route) => {
       if (route.request().method() === "DELETE") {
         deleteCalls += 1;
@@ -499,14 +506,14 @@ test.describe("Upload Graph – Cypher batch", () => {
     await graph.submitUpload();
     const stagingConnectionId = (await staged).headers()["x-connection-id"];
     expect(stagingConnectionId).toBeTruthy();
-    await expect(graph.errorToast).toContainText("Upload state uncertain");
+    await expect(graph.errorToast).toContainText(toast);
     const cleanup = page.waitForRequest(request =>
       request.method() === "DELETE" && new URL(request.url()).pathname === "/api/upload/abandoned-file");
     await graph.clickUploadCancel();
     expect((await cleanup).headers()["x-connection-id"]).toBe(stagingConnectionId);
     await expect.poll(() => deleteCalls).toBe(1);
     await expect(graph.uploadConfirm).toBeHidden();
-  });
+  }));
 
   test(`@admin Leaving during Cypher processing cleans up an uncertain staged file afterwards`, async () => {
     graphName = getRandomString("uploadPendingExit");
