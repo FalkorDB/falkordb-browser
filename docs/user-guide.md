@@ -96,6 +96,8 @@ If a processing response is lost or a proxy answers with a server error, check t
 graph before retrying. When the staged file was already submitted (its batch may
 still be running) or has expired, the Browser warns you and clears the selection so
 you must deliberately select a file again. A submitted file is never executed twice.
+If the Browser's own rate limit refuses the request, wait a minute and retry: the
+staged file is reused.
 
 ## AI query optimization and drafts
 

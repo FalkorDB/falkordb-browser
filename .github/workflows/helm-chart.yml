@@ -143,6 +143,18 @@ jobs:
               --show-only templates/deployment.yaml | grep -q '^  namespace: "release-ns"$'
           done
 
+          echo "Testing an invalid namespaceOverride is rejected instead of rewritten..."
+          LONGEST=$(printf 'a%.0s' {1..63})
+          helm template test helm/falkordb-browser --set namespaceOverride="$LONGEST" \
+            --show-only templates/deployment.yaml | grep -q "^  namespace: \"$LONGEST\"$"
+          for name in "${LONGEST}a" other-ns- Other_NS; do
+            if OUTPUT=$(helm template test helm/falkordb-browser --set namespaceOverride="$name" 2>&1); then
+              echo "namespaceOverride=$name must be rejected"
+              exit 1
+            fi
+            echo "$OUTPUT" | grep -q 'is not a valid namespace'
+          done
+
           echo "Testing default image registry..."
           helm template test helm/falkordb-browser --show-only templates/deployment.yaml | grep -q 'image: "docker.io/falkordb/falkordb-browser:v'
 

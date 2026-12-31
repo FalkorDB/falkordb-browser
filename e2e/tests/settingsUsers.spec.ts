@@ -680,9 +680,7 @@ test.describe('@Config Settings users tests', () => {
                 if (scenario === "interacted") {
                     await login.hostField.fill("draft.example");
                 } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
-                    await page.evaluate(() => {
-                        window.history.replaceState(null, "", "/login?host=explicit.example");
-                    });
+                    await login.replaceUrlHost("explicit.example");
                     await expect(login.hostField).toHaveValue("explicit.example");
                     if (scenario === "transient authenticated session") {
                         let returnStaleSession = true;
@@ -750,12 +748,30 @@ test.describe('@Config Settings users tests', () => {
                 } else if (scenario === "explicit target" || scenario === "transient authenticated session") {
                     await expect(login.hostField).toHaveValue("explicit.example");
                 }
+                if (scenario === "untouched") {
+                    await login.replaceUrlHost("explicit.example");
+                    await expect(login.hostField).toHaveValue("explicit.example");
+                    await expect(login.usernameField).toHaveValue("");
+                }
                 if (scenario === "auto-connect failed") {
+                    const retryHeld = new Promise<void>(resolve => { releaseAutoConnect = resolve; });
+                    await page.route("**/api/auth/callback/credentials*", async route => {
+                        await retryHeld;
+                        await route.continue();
+                    });
                     const retry = page.waitForRequest(request =>
                         request.url().includes("/api/auth/callback/credentials") && request.method() === "POST", { timeout: 5000 });
                     await login.autoConnectRetry.click();
                     await retry;
+                    // The form would allow a second sign-in to compete with this one.
+                    await expect(login.autoConnecting).toBeVisible();
+                    await expect(login.logInButton).toBeHidden();
+                    await expect(login.passwordChangedMessage).toBeVisible();
+                    if (!releaseAutoConnect) throw new Error("Auto-connect barrier was not initialized");
+                    releaseAutoConnect();
+                    releaseAutoConnect = undefined;
                     await expect(login.autoConnectError).toBeVisible();
+                    await expect(login.usernameField).toHaveValue(username);
                 }
             } finally {
                 releasePatch?.();

@@ -192,11 +192,14 @@ export default function LoginPage() {
     // Neither source needs decoding: URLSearchParams already decoded the query
     // params, and the preconfigured values are plain strings. Decoding again
     // corrupts a literal "%25" and throws URIError on a literal "%".
-    setInitialHost(passwordChangeRecovery?.connection.host ?? hostParam ?? preconfigured?.host ?? "");
-    setInitialPort(passwordChangeRecovery ? String(passwordChangeRecovery.connection.port) : portParam ?? (preconfigured?.port ? String(preconfigured.port) : ""));
-    setInitialUsername(passwordChangeRecovery?.connection.username ?? usernameParam ?? preconfigured?.username ?? "");
-    setInitialTLS(passwordChangeRecovery?.connection.tls ?? (tls !== null ? tls === "true" : preconfigured?.tls ?? false));
-  }, [searchParams, preconfigured, passwordChangeRecovery]);
+
+    // The URL can change after the recovery was applied, and an explicit target still wins.
+    const recovered = hasConnectionParams ? undefined : passwordChangeRecovery?.connection;
+    setInitialHost(recovered?.host ?? hostParam ?? preconfigured?.host ?? "");
+    setInitialPort(recovered ? String(recovered.port) : portParam ?? (preconfigured?.port ? String(preconfigured.port) : ""));
+    setInitialUsername(recovered?.username ?? usernameParam ?? preconfigured?.username ?? "");
+    setInitialTLS(recovered?.tls ?? (tls !== null ? tls === "true" : preconfigured?.tls ?? false));
+  }, [searchParams, hasConnectionParams, preconfigured, passwordChangeRecovery]);
 
   const retryAutoConnect = () => {
     autoConnectAttempt.current = null;
@@ -236,7 +239,9 @@ export default function LoginPage() {
   // Either the lookup has not settled yet, or it has and an automatic login is
   // on its way — both mean the form would only flash before being replaced.
   // A visit that suppresses auto-connect wants the form, so it never waits.
-  const autoConnectPossible = !signedOut && !hasConnectionParams && !passwordChangeRecovery;
+  // A recovered connection wants it too, until "Retry" asks for auto-connect again;
+  // the recovered fields are kept to prefill the form if that attempt fails.
+  const autoConnectPossible = !signedOut && !hasConnectionParams && (!passwordChangeRecovery || autoConnectRetries > 0);
   const connecting =
     !autoConnectError &&
     autoConnectPossible &&

@@ -25,7 +25,8 @@ If release name contains chart name it will be used as a full name.
 {{/*
 Namespace of the chart's resources. Defaults to the release namespace, and can
 be overridden with namespaceOverride (for example when the chart is a subchart
-of a release that lives in another namespace).
+of a release that lives in another namespace). An invalid name fails instead of
+being shortened like the names above: that could select a different namespace.
 */}}
 {{- define "falkordb-browser.namespace" -}}
 {{- /* Not `default`: --set turns the names 0 and false into values it treats as empty. */ -}}
@@ -33,7 +34,11 @@ of a release that lives in another namespace).
 {{- if or (kindIs "invalid" $namespace) (eq (toString $namespace) "") -}}
 {{- $namespace = .Release.Namespace -}}
 {{- end -}}
-{{- $namespace | toString | trunc 63 | trimSuffix "-" }}
+{{- $namespace = toString $namespace -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $namespace) -}}
+{{- fail (printf "%q is not a valid namespace: use at most 63 lowercase letters, digits or '-', starting and ending with a letter or digit" $namespace) -}}
+{{- end -}}
+{{- $namespace }}
 {{- end }}
 
 {{/*
