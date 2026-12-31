@@ -140,29 +140,30 @@ test.describe("Connection Manager Tests: own session", () => {
     await page.close();
   });
 
-  test(`@admin An empty connection discovery ends the session`, async ({ page }) => {
-    let discoveries = 0;
+  test(`@admin An empty connection discovery preserves the session for recovery`, async ({ page }) => {
+    let signOuts = 0;
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/auth/signout" && request.method() === "POST") signOuts += 1;
+    });
     const releaseDiscovery = Promise.withResolvers<void>();
     await page.route("**/api/connections", async route => {
       if (route.request().method() !== "GET") return route.continue();
-      discoveries += 1;
       await releaseDiscovery.promise;
       return route.fulfill({ json: { connections: [] } });
     });
-    const signOut = page.waitForResponse(response =>
-      new URL(response.url()).pathname === "/api/auth/signout" && response.request().method() === "POST");
     try {
       await page.reload({ waitUntil: "domcontentloaded" });
     } finally {
       releaseDiscovery.resolve();
     }
-    expect((await signOut).ok()).toBe(true);
-    const loginUrl = new URL(urls.loginUrl);
-    await page.waitForURL(url => url.origin === loginUrl.origin && url.pathname === loginUrl.pathname);
+    await expect(manager.errorToast("Active connection is unavailable")).toBeVisible();
+    await expect(new GraphPage(page).graphPage).toHaveAttribute("aria-busy", "true");
+    await manager.openDropdown();
+    await expect(manager.addConnectionButton).toBeEnabled();
     const session = await manager.getSession();
     expect(session.ok()).toBe(true);
-    expect(await session.json()).toBeNull();
-    expect(discoveries).toBe(1);
+    expect(await session.json()).toMatchObject({ user: { role: "Admin" } });
+    expect(signOuts).toBe(0);
   });
 
   test(`@admin Verify cancelling last-connection logout preserves the session`, async ({ page }) => {
