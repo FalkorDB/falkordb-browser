@@ -658,6 +658,54 @@ test("a failed lock release is retried before the next operation without replaci
     assert.equal(await storage.fetchTokenById("new"), null);
 });
 
+test("a writer paused while creating its owner record keeps other writers out", async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-initializing-owner-test-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "tokens.json");
+    const lockPath = `${file}.lock`;
+    await new FileTokenStorage(file).createToken(token("existing"));
+    const writingOwner = Promise.withResolvers<void>();
+    const releaseOwner = Promise.withResolvers<void>();
+    const writeFile = fs.writeFile;
+    let records = 0;
+    t.mock.method(fs, "writeFile", async (...args: Parameters<typeof fs.writeFile>) => {
+        if (/owner-[^/\\]+\.json$/.test(String(args[0])) && ++records === 1) {
+            writingOwner.resolve();
+            await releaseOwner.promise;
+            throw new Error("disk full");
+        }
+        return writeFile(...args);
+    });
+    let now = 0;
+    t.mock.method(Date, "now", () => now);
+    const mkdir = fs.mkdir;
+    t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+        if (args[0] === lockPath) now += 10_000;
+        return mkdir(...args);
+    });
+    const rename = fs.rename;
+    t.mock.method(fs, "rename", async (...args: Parameters<typeof fs.rename>) => {
+        if (args[1] === lockPath) now += 10_000;
+        return rename(...args);
+    });
+
+    const stalled = new FileTokenStorage(file).createToken(token("stalled"));
+    void stalled.catch(() => {});
+    await writingOwner.promise;
+    const successorStorage = new FileTokenStorage(file);
+    const successor = successorStorage.createToken(token("successor"));
+    try {
+        await assert.rejects(successor, /Timed out acquiring token storage lock/);
+    } finally {
+        releaseOwner.resolve();
+        await Promise.allSettled([stalled, successor]);
+    }
+
+    assert.equal(await successorStorage.fetchTokenById("successor"), null);
+    assert.equal(await successorStorage.fetchTokenById("stalled"), null);
+    assert.deepEqual(await fs.readdir(dir), ["tokens.json"]);
+});
+
 test("a writer paused before publishing its lock never removes a successor's lock", async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "token-paused-owner-test-"));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
