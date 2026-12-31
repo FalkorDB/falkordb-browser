@@ -278,6 +278,41 @@ test("cleanupExpired paginates and deletes only expired, well-formed owner-scope
     assert.equal(deleted, 1);
 });
 
+test("cleanupExpired treats a listing without Contents as empty", async (t) => {
+    const storage = new S3CsvStorage();
+    const sends: unknown[] = [];
+    t.mock.method(S3Client.prototype, "send", async (command: unknown) => {
+        sends.push(command);
+        assert.ok(command instanceof ListObjectsV2Command);
+        return {};
+    });
+
+    assert.equal(await storage.cleanupExpired(0), 0);
+    assert.equal(sends.length, 1);
+});
+
+test("cleanupExpired counts only deletions reported by S3", async (t) => {
+    const storage = new S3CsvStorage();
+    const sends: unknown[] = [];
+    t.mock.method(S3Client.prototype, "send", async (command: unknown) => {
+        sends.push(command);
+        if (command instanceof ListObjectsV2Command) {
+            return {
+                Contents: [{
+                    Key: objectPath(OWNER, KEY),
+                    LastModified: new Date("2025-01-01T00:00:00Z"),
+                }],
+            };
+        }
+
+        assert.ok(command instanceof DeleteObjectsCommand);
+        return {};
+    });
+
+    assert.equal(await storage.cleanupExpired(Date.parse("2026-01-01T00:00:00Z")), 0);
+    assert.equal(sends.length, 2);
+});
+
 test("createDirectUploadTarget signs PUT URLs with the owner-scoped key and requested or default content type", async (t) => {
     const signingDate = new Date("2026-01-01T00:00:00Z");
     t.mock.timers.enable({ apis: ["Date"], now: signingDate });

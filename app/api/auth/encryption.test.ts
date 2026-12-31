@@ -59,3 +59,45 @@ test("owner-bound ciphertext", async (t) => {
 test("unbound ciphertext stays readable for server-internal use", () => {
   assert.equal(decrypt(encrypt("db-password")), "db-password");
 });
+
+test("unbound decryption rejects malformed ciphertext", () => {
+  assert.throws(() => decrypt("not-encrypted"), {
+    message: "Invalid encrypted text format",
+  });
+});
+
+test("encryption requires a valid 32-byte hexadecimal key", () => {
+  const originalKey = process.env.ENCRYPTION_KEY;
+
+  try {
+    for (const [key, expected] of [
+      [undefined, "ENCRYPTION_KEY environment variable is required"],
+      ["short", "ENCRYPTION_KEY must be 64 hexadecimal characters (32 bytes)"],
+      ["g".repeat(64), "ENCRYPTION_KEY must contain only hexadecimal characters (0-9, a-f, A-F)"],
+    ] as const) {
+      if (key === undefined) {
+        delete process.env.ENCRYPTION_KEY;
+      } else {
+        process.env.ENCRYPTION_KEY = key;
+      }
+
+      assert.throws(() => encrypt("db-password"), { message: expected });
+    }
+  } finally {
+    if (originalKey === undefined) {
+      delete process.env.ENCRYPTION_KEY;
+    } else {
+      process.env.ENCRYPTION_KEY = originalKey;
+    }
+  }
+});
+
+test("owner-bound decryption rejects unsupported ciphertext versions", () => {
+  const ciphertext = encryptForOwner("sk-secret", ALICE);
+  const unsupportedVersion = ciphertext.replace(/^v2:/, "v1:");
+
+  assert.throws(
+    () => decryptForOwner(unsupportedVersion, ALICE),
+    UnboundCiphertextError
+  );
+});

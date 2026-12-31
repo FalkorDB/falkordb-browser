@@ -1,5 +1,6 @@
 
-import { expect, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "../infra/coverage";
 import path from "path";
 import BrowserWrapper from "../infra/ui/browserWrapper";
 import ApiCalls from "../logic/api/apiCalls";
@@ -34,6 +35,48 @@ async function getStoredProfiles(graph: QueryHistory, key: string): Promise<Arra
     const stored = await graph.getStoredQueryHistory(key);
     if (stored === null) throw new Error(`Query history is missing for ${key}`);
     return JSON.parse(stored);
+}
+
+async function getStoredHistoryQueries(graph: QueryHistory, key: string, graphName: string) {
+    const stored = await graph.getStoredQueryHistory(key);
+    if (stored === null) return [];
+    const entries = JSON.parse(stored) as Array<{
+        text: string;
+        graphName: string;
+        timestamp: number;
+        status: string;
+    }>;
+    return entries.filter((entry) => entry.graphName === graphName)
+        .map(({ text, timestamp, status }) => ({ text, timestamp, status }));
+}
+
+async function runOrderedHistoryQueries(
+    graph: QueryHistory,
+    page: Page,
+    graphName: string,
+    storageKey: string,
+    queries: string[],
+) {
+    const timestamp = Date.now();
+    const expected = queries.map((text, index) => ({
+        text,
+        timestamp: timestamp + index * 1000,
+        status: "Success",
+    }));
+    for (const [index, entry] of expected.entries()) {
+        await page.clock.setFixedTime(entry.timestamp);
+        await graph.insertQuery(entry.text);
+        await expect(graph.editorRun).toBeEnabled();
+        const response = page.waitForResponse((result) =>
+            new URL(result.url()).pathname === `/api/graph/${graphName}`
+            && getQueryRequestParam(result.request(), "query") === entry.text
+        );
+        await graph.pressMainEditorRunShortcut();
+        expect((await response).ok()).toBe(true);
+        await expect.poll(() => getStoredHistoryQueries(graph, storageKey, graphName))
+            .toEqual(expected.slice(0, index + 1));
+    }
+    return expected;
 }
 
 test.describe('Query history Tests', () => {
@@ -501,6 +544,34 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);        
     });
 
+    test("@admin double-clicking an older history entry reruns that query", async () => {
+        const graphName = getRandomString("queryhistory-doubleclick");
+        const olderQuery = "CREATE (:HistoryOlder)";
+        const newerQuery = "CREATE (:HistoryNewer)";
+
+        await withGraphCleanup(apicalls, [graphName], async () => {
+            await apicalls.addGraph(graphName);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            await graph.runQueries([olderQuery, newerQuery]);
+
+            const count = async (label: string) => Number((await apicalls.runQuery(
+                graphName, `MATCH (n:${label}) RETURN count(n) AS c`
+            )).data[0].c);
+            await expect.poll(() => count("HistoryOlder")).toBe(1);
+            await expect.poll(() => count("HistoryNewer")).toBe(1);
+
+            await graph.clickQueryHistoryButton();
+            await expect(graph.selectQueryHistoryButton(olderQuery)).toBeVisible();
+            await expect(graph.selectQueryHistoryButton(newerQuery)).toBeVisible();
+            await graph.doubleClickHistoryQuery(olderQuery);
+            await expect(graph.historyPanel).toBeHidden();
+            await expect.poll(() => count("HistoryOlder")).toBe(2);
+            expect(await count("HistoryNewer")).toBe(1);
+        });
+    });
+
     test(`@admin verify query selection from history displays the correct query`, async () => {
         const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
         await browser.setPageToFullScreen();
@@ -513,6 +584,76 @@ test.describe('Query history Tests', () => {
         await graph.clickSelectQueryInHistory(query);
         expect(await graph.getQueryHistoryEditorContent(query)).toBe("CREATE (n:Person { name: 'Alice' }) RETURN n");
         await apicalls.removeGraph(graphName);
+    });
+
+    test(`@admin history editor uses the selected graph schema for queries from another graph`, async () => {
+        const sourceGraph = getRandomString("queryhistory-schema-source");
+        const activeGraph = getRandomString("queryhistory-schema-active");
+        const created: string[] = [];
+        await withGraphCleanup(apicalls, created, async () => {
+            await apicalls.addGraph(sourceGraph);
+            created.push(sourceGraph);
+            await apicalls.addGraph(activeGraph);
+            created.push(activeGraph);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            await browser.setPageToFullScreen();
+
+            try {
+                const sourceQuery = "CREATE (n:HistorySource { sourceOnly: 1 }) RETURN n";
+                const activeQuery = "CREATE (n:HistoryActive { activeOnly: 1 })-[:HistoryActs]->(:`historyns.Dotted`), (:`db.labelsFaux`) RETURN n";
+                await graph.selectGraphByName(sourceGraph);
+                await graph.runQueries([sourceQuery]);
+                await graph.selectGraphByName(activeGraph);
+                await graph.runQueries([activeQuery]);
+                await expect(graph.graphInfoLabel("HistoryActive")).toBeVisible();
+                await expect(graph.graphInfoLabel("db.labelsFaux")).toBeVisible();
+                const suggestion = (text: string) => graph.monacoSuggestRows.filter({ hasText: text });
+
+                await graph.insertQuery("");
+                await graph.focusMainEditorAndType("CALL db.la");
+                await graph.triggerSuggestions();
+                await expect(suggestion("labels()")).toBeVisible();
+                await expect(suggestion("labelsFaux")).toHaveCount(0);
+
+                await graph.clickQueryHistoryButton();
+                await graph.clickHistoryGraphFilter(sourceGraph);
+                // The variable matches the typed prefix in every graph, so its row proves the list is ready.
+                const prefixQuery = "MATCH (HistoryActVariable) RETURN HistoryAct";
+
+                await graph.selectQueryInHistory(activeQuery);
+                await expect.poll(() => graph.getHistoryPanelValue()).toBe(activeQuery);
+                await graph.typeInHistoryPanelEditor(prefixQuery);
+                await expect(suggestion("HistoryActVariable")).toBeVisible();
+                await expect(suggestion("HistoryActive")).toBeVisible();
+                await expect(suggestion("HistoryActs")).toBeVisible();
+
+                await graph.selectQueryInHistory(sourceQuery);
+                await expect.poll(() => graph.getHistoryPanelValue()).toBe(sourceQuery);
+                await graph.typeInHistoryPanelEditor(prefixQuery);
+                await expect(suggestion("HistoryActVariable")).toBeVisible();
+                await expect(suggestion("HistoryActive")).toBeVisible();
+                await expect(suggestion("HistoryActs")).toBeVisible();
+
+                await graph.typeInHistoryPanelEditor("CALL db.");
+                await expect(graph.monacoSuggestRows.first()).toBeVisible();
+                await graph.typeInHistoryPanelEditor("CALL db.la");
+                await graph.triggerSuggestions();
+                await expect(suggestion("labels()")).toBeVisible();
+                await expect(suggestion("labelsFaux")).toHaveCount(0);
+                await graph.typeInHistoryPanelEditor("MATCH (n) RETURN n.");
+                await expect(suggestion("activeOnly")).toBeVisible();
+                await expect(suggestion("sourceOnly")).toHaveCount(0);
+                await graph.typeInHistoryPanelEditor("RETURN historyns.");
+                // A dotted label is not a namespace, so there is nothing to complete.
+                expect(await graph.waitForSuggestWidget(2000)).toBe(false);
+            } finally {
+                try {
+                    await browser.closeBrowser();
+                } finally {
+                    browserClosed = true;
+                }
+            }
+        });
     });
 
     test(`@admin Ctrl+F opens the find widget in the history panel editor`, async () => {
@@ -535,7 +676,7 @@ test.describe('Query history Tests', () => {
         await apicalls.removeGraph(graphName);
     });
 
-    test(`@admin history panel editor shows autocomplete suggestions`, async () => {
+    test(`@admin history editor shows autocomplete suggestions for the selected graph`, async () => {
         const graphName = getRandomString('queryhistory');
         const propertyKey = "historyAutocompleteProperty";
         await withGraphCleanup(apicalls, [graphName], async () => {
@@ -548,10 +689,7 @@ test.describe('Query history Tests', () => {
             await graph.clickRunQuery(false);
             await graph.clickQueryHistoryButton();
             await expect(graph.historyTab("Profile")).toBeDisabled();
-            await graph.clickHistoryPanelEditor();
-            const page = await browser.getPage();
-            await page.keyboard.press("Control+a");
-            await page.keyboard.type("MATCH (n) RETURN n.");
+            await graph.typeInHistoryPanelEditor("MATCH (n) RETURN n.");
 
             const suggestVisible = await graph.waitForSuggestWidget(5000);
             expect(suggestVisible).toBe(true);
@@ -679,6 +817,60 @@ test.describe('Query history Tests', () => {
         });
     });
 
+    test(`@admin favoriting the current query preserves it when browsing history`, async () => {
+        const graphName = getRandomString("queryhistory-current-fav");
+        const tag = getRandomString("currentfav");
+        const olderQuery = `RETURN '${tag}-older' LIMIT 1`;
+        const currentQuery = `RETURN '${tag}-current' LIMIT 1`;
+        const favoriteName = `name-${tag}`;
+        const created: string[] = [];
+
+        await withGraphCleanup(apicalls, created, async () => {
+            await apicalls.addGraph(graphName);
+            created.push(graphName);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            const page = await browser.getPage();
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            const storageKey = await graph.getQueryHistoryStorageKey();
+            await runOrderedHistoryQueries(graph, page, graphName, storageKey, [olderQuery, currentQuery]);
+            const storedCurrentQuery = async () => {
+                const stored = await graph.getStoredQueryHistory(storageKey);
+                if (stored === null) throw new Error("Query history is missing");
+                const entries = JSON.parse(stored) as Array<{
+                    text: string;
+                    graphName: string;
+                    fav: boolean;
+                    name?: string;
+                }>;
+                return entries.find((entry) => entry.text === currentQuery && entry.graphName === graphName);
+            };
+
+            await graph.clickQueryHistoryButton();
+            await expect(graph.selectQueryHistory(currentQuery)).toBeVisible();
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(currentQuery);
+            await graph.addHistoryQueryToFavorites(currentQuery, favoriteName);
+            await expect(graph.historyFavButton(currentQuery)).toHaveAttribute("aria-label", "Remove from favorites");
+            await expect(graph.selectQueryHistory(currentQuery)).toContainText(favoriteName);
+            await expect.poll(storedCurrentQuery).toMatchObject({ fav: true, name: favoriteName });
+
+            await graph.selectHistoryQueries([olderQuery]);
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(olderQuery);
+            await graph.selectHistoryQueries([olderQuery]);
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(currentQuery);
+            await graph.clickHistoryFavorite(currentQuery);
+            await expect(graph.historyFavButton(currentQuery)).toHaveAttribute("aria-label", "Add to favorites");
+            await expect(graph.selectQueryHistory(currentQuery)).not.toContainText(favoriteName);
+            await expect.poll(storedCurrentQuery).toMatchObject({ fav: false });
+            expect((await storedCurrentQuery())?.name).toBeUndefined();
+
+            await graph.selectHistoryQueries([olderQuery]);
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(olderQuery);
+            await graph.selectHistoryQueries([olderQuery]);
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(currentQuery);
+        });
+    });
+
     test(`@admin delete selected removes only those entries`, async () => {
         const graphName = getRandomString('queryhistory');
         await apicalls.addGraph(graphName);
@@ -708,6 +900,77 @@ test.describe('Query history Tests', () => {
             const stored = await graph.getStoredQueryHistory(storageKey);
             expect(stored).not.toContain(deletedA);
             expect(stored).not.toContain(deletedB);
+        });
+    });
+
+    test(`@admin deleting older history preserves the displayed newer entry`, async () => {
+        const graphName = getRandomString("queryhistory-delete-older");
+        const tag = getRandomString("deleteolder");
+        const [olderQuery, displayedQuery, currentQuery] = [
+            `RETURN '${tag}-older' LIMIT 1`,
+            `RETURN '${tag}-displayed' LIMIT 1`,
+            `RETURN '${tag}-current' LIMIT 1`,
+        ];
+        const created: string[] = [];
+
+        await withGraphCleanup(apicalls, created, async () => {
+            await apicalls.addGraph(graphName);
+            created.push(graphName);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            const page = await browser.getPage();
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            const storageKey = await graph.getQueryHistoryStorageKey();
+            const storedQueries = () => getStoredHistoryQueries(graph, storageKey, graphName);
+            const expected = await runOrderedHistoryQueries(
+                graph, page, graphName, storageKey, [olderQuery, displayedQuery, currentQuery],
+            );
+
+            await graph.clickQueryHistoryButton();
+            await graph.selectHistoryQueries([displayedQuery, olderQuery, displayedQuery]);
+            await expect(graph.historySelectedCount).toHaveText("1");
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(displayedQuery);
+            await graph.clickHistoryDelete();
+
+            await expect(graph.selectQueryHistory(olderQuery)).toHaveCount(0);
+            await expect(graph.selectQueryHistory(displayedQuery)).toBeVisible();
+            await expect(graph.selectQueryHistory(currentQuery)).toBeVisible();
+            await expect(graph.historySelectedCount).toHaveText("");
+            await expect.poll(storedQueries).toEqual(expected.slice(1));
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(displayedQuery);
+        });
+    });
+
+    test(`@admin deleting all history removes saved entries and retains the current query`, async () => {
+        const graphName = getRandomString("queryhistory-delete-all");
+        const tag = getRandomString("deleteall");
+        const [olderQuery, currentQuery] = [`RETURN '${tag}-older' LIMIT 1`, `RETURN '${tag}-current' LIMIT 1`];
+        const created: string[] = [];
+
+        await withGraphCleanup(apicalls, created, async () => {
+            await apicalls.addGraph(graphName);
+            created.push(graphName);
+            const graph = await browser.createNewPage(QueryHistory, urls.graphUrl);
+            const page = await browser.getPage();
+            const storageKey = await graph.getQueryHistoryStorageKey();
+            await page.addInitScript((key) => localStorage.setItem(key, "[]"), storageKey);
+            await browser.navigateTo(urls.graphUrl);
+            await browser.setPageToFullScreen();
+            await graph.selectGraphByName(graphName);
+            await runOrderedHistoryQueries(graph, page, graphName, storageKey, [olderQuery, currentQuery]);
+
+            await graph.clickQueryHistoryButton();
+            await expect(graph.selectQueryHistory(olderQuery)).toBeVisible();
+            await expect(graph.selectQueryHistory(currentQuery)).toBeVisible();
+            await graph.clickHistorySelectAll();
+            await expect(graph.historySelectedCount).toHaveText("2");
+            await graph.clickHistoryDelete();
+
+            await expect(graph.selectQueryHistory(olderQuery)).toHaveCount(0);
+            await expect(graph.selectQueryHistory(currentQuery)).toHaveCount(0);
+            await expect(graph.historyDeleteButton).toBeDisabled();
+            await expect.poll(() => graph.getStoredQueryHistory(storageKey)).toBeNull();
+            await expect.poll(() => graph.getHistoryPanelValue()).toBe(currentQuery);
         });
     });
 
