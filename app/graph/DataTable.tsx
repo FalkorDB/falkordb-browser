@@ -2,6 +2,7 @@
 
 import { Asterisk, Check, CirclePlus, Fingerprint, Info, LucideIcon, Pencil, Trash2, X } from "lucide-react";
 import { getPropertyUrl } from "@/lib/graphUrls";
+import { normalizeAttributeKey } from "@/lib/attributeKey";
 import { cn, getActiveConnectionIdGlobal, getConnectionEpoch, isSchemaReservedKey, securedFetch, GraphRef, Link, Node, SchemaPropertyRules, SchemaPropertyRulesMap, SCHEMA_RULES_KEY, Value } from "@/lib/utils";
 import { formatValue, getDefaultValue, inferValueType, isGeoPoint, parseValue, VALUE_PLACEHOLDERS, VALUE_TYPES, type ValueType } from "@/lib/graphValues";
 import { useToast } from "@/components/ui/use-toast";
@@ -392,7 +393,8 @@ export default function DataTable({ object, type, lastObjKey, canvasRef, classNa
     };
 
     const handleAddValue = async (key: string, value: Value) => {
-        if (!key || key === "" || value === "") {
+        const normalizedKey = normalizeAttributeKey(key);
+        if (!normalizedKey || value === "") {
             toast({
                 title: "Error",
                 description: "Please fill in both fields",
@@ -400,7 +402,7 @@ export default function DataTable({ object, type, lastObjKey, canvasRef, classNa
             });
             return;
         }
-        if (Object.hasOwn(object.data, key)) {
+        if (Object.hasOwn(object.data, normalizedKey)) {
             toast({
                 title: "Error",
                 description: "An attribute with this key already exists",
@@ -410,7 +412,7 @@ export default function DataTable({ object, type, lastObjKey, canvasRef, classNa
         }
         try {
             setIsAddLoading(true);
-            const success = await commitValue(key, value, newType, false, "added");
+            const success = await commitValue(normalizedKey, value, newType, false, "added");
             if (!success) return;
             setIsAddValue(false);
             setNewKey("");

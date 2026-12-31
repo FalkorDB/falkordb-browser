@@ -1,6 +1,7 @@
 import { NextResponse, NextRequest } from "next/server";
 import { getClient } from "@/app/api/auth/[...nextauth]/options";
 import { quoteCypherIdentifier } from "@/lib/cypher";
+import { normalizeAttributeKey } from "@/lib/attributeKey";
 import { VALUE_EXPRESSIONS } from "@/lib/graphValues";
 import {
   updateGraphElementAttribute,
@@ -26,7 +27,7 @@ export async function POST(
 
     const { client, user } = session;
     const { graph: graphId, element, key: routeKey } = await params;
-    const key = request.nextUrl.searchParams.get("propertyKey") ?? routeKey;
+    const key = normalizeAttributeKey(request.nextUrl.searchParams.get("propertyKey") ?? routeKey);
 
     if (!key) {
       return NextResponse.json(
