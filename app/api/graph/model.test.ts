@@ -312,9 +312,29 @@ test("removing graph elements clears matching result cells but preserves unrelat
     assert.equal(graph.NodesMap.has(1), false);
     assert.equal(graph.NodesMap.has(2), true);
     assert.deepEqual(graph.Data, [
-        { node: undefined, edge: link, scalar: "kept" },
-        { nodes: undefined, other: second },
+        { node: null, edge: link, scalar: "kept" },
+        { nodes: null, other: second },
     ]);
+});
+
+test("removing a node uses null cells and removes only affected all-null rows", async () => {
+    const first = node(1);
+    const second = node(2);
+    const graph = await graphWith([
+        { n: first, e: null, t: null },
+        { n: first, e: null, t: second },
+        { n: null, e: null, t: null },
+        { n: first, e: 0, t: "" },
+    ]);
+
+    graph.removeElements([graph.NodesMap.get(1)!]);
+
+    assert.deepEqual(graph.Data, [
+        { n: null, e: null, t: second },
+        { n: null, e: null, t: null },
+        { n: null, e: 0, t: "" },
+    ]);
+    assert.deepEqual(graph.Columns, ["n", "e", "t"]);
 });
 
 test("merging results keeps distinct rows without duplicating existing graph elements", async () => {
@@ -704,7 +724,7 @@ test("removing a relationship element clears its results and final category", as
     assert.deepEqual(graph.Elements.links, []);
     assert.equal(graph.LinksMap.has(10), false);
     assert.equal(graph.RelationshipsMap.has("KNOWS"), false);
-    assert.deepEqual(graph.Data, [{ nodes: [first, second], edges: undefined, scalar: "kept" }]);
+    assert.deepEqual(graph.Data, [{ nodes: [first, second], edges: null, scalar: "kept" }]);
 });
 
 test("removing an edge referenced only inside a path clears that result cell", async () => {
@@ -717,7 +737,7 @@ test("removing an edge referenced only inside a path clears that result cell", a
 
     graph.removeElements([selected]);
 
-    assert.deepEqual(graph.Data, [{ path: undefined, scalar: "kept" }]);
+    assert.deepEqual(graph.Data, [{ path: null, scalar: "kept" }]);
     assert.deepEqual(graph.Elements.links, []);
     assert.equal(graph.RelationshipsMap.has("KNOWS"), false);
 });
@@ -735,15 +755,15 @@ test("removing an element keeps the result cells of the other kind that share it
     const withoutLink = await graphWith(rows());
     withoutLink.removeElements([withoutLink.LinksMap.get(1)!]);
     assert.deepEqual(withoutLink.Data, [
-        { node: first, nodes: [first, second], edge: undefined, map },
-        { path: { nodes: [first], edges: [] }, edges: undefined },
+        { node: first, nodes: [first, second], edge: null, map },
+        { path: { nodes: [first], edges: [] }, edges: null },
     ]);
 
     const withoutNode = await graphWith(rows());
     withoutNode.removeElements([withoutNode.NodesMap.get(1)!]);
     assert.deepEqual(withoutNode.Data, [
-        { node: undefined, nodes: undefined, edge: link, map },
-        { path: undefined, edges: [link] },
+        { node: null, nodes: null, edge: link, map },
+        { path: null, edges: [link] },
     ]);
 });
 

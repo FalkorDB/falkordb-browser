@@ -1093,18 +1093,20 @@ export class Graph {
 
     this.data = this.data
       .map((row) => {
+        let changed = false;
         const newRow = Object.entries(row).map(([key, cell]) => {
           if (
             cell &&
             typeof cell === "object" &&
             elements.some((element) => cellContainsElement(cell, element.id, "labels" in element))
           ) {
-            return [key, undefined];
+            changed = true;
+            return [key, null];
           }
           return [key, cell];
         });
 
-        if (newRow.every(([, cell]) => cell === undefined)) {
+        if (changed && newRow.every(([, cell]) => cell === null || cell === undefined)) {
           return undefined;
         }
 
