@@ -60,6 +60,19 @@ function harness() {
   };
 }
 
+async function updateAlreadyInProgressError(): Promise<Error> {
+  const coordinator = createConnectionUpdateCoordinator();
+  const update = Promise.withResolvers<unknown>();
+  const scope = { authCycle: 1, switchTicket: 1, epoch: 1 };
+  const pending = coordinator.select("a", scope, () => update.promise);
+  const error = await coordinator.select("a", { ...scope, epoch: 2 }, () => update.promise)
+    .then(() => null, (failure: unknown) => failure);
+  update.resolve({ activeConnectionId: "a", connectionUpdateAccepted: true });
+  await pending;
+  assert.ok(error instanceof Error);
+  return error;
+}
+
 for (const failure of [
   new Error("network failure"),
   new ConnectionSwitchRejectedError("a", "a"),
@@ -135,33 +148,51 @@ test("an earlier successful update cannot clear a later ambiguous failure", asyn
   assert.equal(getActiveConnectionIdGlobal(), null);
 });
 
-test("a failed newer pin rolls back and an older successful pin restores it", async () => {
+test("an undispatched newer pin waits for an older successful update", async () => {
   const h = harness();
   const first = pinDiscoveryConnection("a", h.env);
   const second = pinDiscoveryConnection("a", h.env);
-  const rejection = assert.rejects(second, /rejected/);
-  h.updates[1].reject(new Error("rejected"));
+  const rejection = assert.rejects(second, /already in progress/);
+  h.updates[1].reject(await updateAlreadyInProgressError());
   await rejection;
   assert.equal(h.state(), null);
   assert.equal(getActiveConnectionIdGlobal(), null);
+  assert.equal(h.held(), true);
   const epoch = getConnectionEpoch();
   h.updates[0].resolve();
-  await first;
+  assert.equal(await first, true);
   assert.equal(h.state(), "a");
   assert.equal(getActiveConnectionIdGlobal(), "a");
+  assert.equal(h.held(), false);
   assert.equal(getConnectionEpoch(), epoch + 1);
   assert.equal(h.invalidations(), 1);
   assert.equal(h.env.pending.current.size, 0);
   assert.equal(h.env.recovery.current, null);
 });
 
-test("repeated failed retries retain the oldest pending owner's recovery lineage", async () => {
+test("an older update cannot release a hold after the session connection changes", async () => {
+  const h = harness();
+  let sessionId = "a";
+  const env = { ...h.env, getSessionId: () => sessionId };
+  const first = pinDiscoveryConnection("a", env);
+  const second = pinDiscoveryConnection("a", env);
+  const rejected = assert.rejects(second, /already in progress/);
+  h.updates[1].reject(await updateAlreadyInProgressError());
+  await rejected;
+  sessionId = "b";
+  h.updates[0].resolve();
+  assert.equal(await first, false);
+  assert.equal(h.held(), true);
+  assert.equal(h.state(), null);
+});
+
+test("repeated undispatched retries retain the oldest pending owner's recovery lineage", async () => {
   const h = harness();
   const first = pinDiscoveryConnection("a", h.env);
   for (let i = 1; i <= 2; i += 1) {
     const retry = pinDiscoveryConnection("a", h.env);
-    const rejection = assert.rejects(retry, /rejected/);
-    h.updates[i].reject(new Error("rejected"));
+    const rejection = assert.rejects(retry, /already in progress/);
+    h.updates[i].reject(await updateAlreadyInProgressError());
     await rejection;
     assert.equal(h.state(), null);
   }
@@ -368,10 +399,10 @@ test("when every pending update fails the pin stays cleared without recovery sta
   assert.equal(h.env.recovery.current, null);
 });
 
-for (const { name, olderResponse, expectedPin } of [
-  { name: "a mismatched older session leaves the pin cleared", olderResponse: { activeConnectionId: "b" }, expectedPin: null },
-  { name: "a rejected same-ID older session leaves the pin cleared", olderResponse: { activeConnectionId: "a", connectionUpdateAccepted: false }, expectedPin: null },
-  { name: "an accepted same-ID older session restores the pin", olderResponse: { activeConnectionId: "a", connectionUpdateAccepted: true }, expectedPin: "a" },
+for (const { name, olderResponse, expectError } of [
+  { name: "a mismatched older session leaves the pin cleared", olderResponse: { activeConnectionId: "b" }, expectError: true },
+  { name: "a rejected same-ID older session leaves the pin cleared", olderResponse: { activeConnectionId: "a", connectionUpdateAccepted: false }, expectError: true },
+  { name: "an accepted older session cannot undo a later unconfirmed result", olderResponse: { activeConnectionId: "a", connectionUpdateAccepted: true }, expectError: false },
 ]) {
   test(name, async () => {
     const h = harness();
@@ -402,13 +433,13 @@ for (const { name, olderResponse, expectedPin } of [
 
     sessions[0].resolve(olderResponse);
     const firstResult = await firstOutcome;
-    if (expectedPin === null) {
+    if (expectError) {
       assert.ok(firstResult.error instanceof ConnectionSwitchRejectedError);
     } else {
       assert.equal(firstResult.error, null);
     }
-    assert.equal(h.state(), expectedPin);
-    assert.equal(getActiveConnectionIdGlobal(), expectedPin);
+    assert.equal(h.state(), null);
+    assert.equal(getActiveConnectionIdGlobal(), null);
     assert.equal(env.pending.current.size, 0);
     assert.equal(env.recovery.current, null);
   });
