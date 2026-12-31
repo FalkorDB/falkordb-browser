@@ -751,6 +751,83 @@ test.describe("Connection Manager Tests: own session", () => {
       });
     }
 
+    for (const targetPresent of [true, false]) {
+      test(`@admin discovery follows a changed session when its active connection is ${targetPresent ? "present" : "missing"}`, async ({ page }) => {
+        await manager.openDropdown();
+        const targetId = await manager.getConnectionId(READ_WRITE_USERNAME);
+        if (!targetId) throw new Error("Expected the target connection");
+        const initialUpdate = manager.waitForSessionUpdate();
+        await manager.selectConnection(ADMIN_USERNAME);
+        expect((await initialUpdate).ok()).toBe(true);
+
+        const otherPage = await page.context().newPage();
+        const otherManager = new ConnectionManagerComponent(otherPage);
+        const otherSync = otherManager.waitForSessionUpdate();
+        await otherPage.goto(urls.graphUrl);
+        expect((await otherSync).ok()).toBe(true);
+
+        const staleGate = Promise.withResolvers<void>();
+        const staleStarted = Promise.withResolvers<void>();
+        let discoveries = 0;
+        let signOuts = 0;
+        page.on("request", request => {
+          if (new URL(request.url()).pathname === "/api/auth/signout") signOuts += 1;
+        });
+        await page.route("**/api/connections", async route => {
+          if (route.request().method() !== "GET") return route.continue();
+          discoveries += 1;
+          if (discoveries === 1) {
+            staleStarted.resolve();
+            await staleGate.promise;
+            return route.fulfill({ json: { connections: [] } });
+          }
+          if (targetPresent) return route.continue();
+          const response = await route.fetch();
+          if (!response.ok()) throw new Error(`Connection list returned HTTP ${response.status()}`);
+          const body: { connections: { id: string }[] } = await response.json();
+          body.connections = body.connections.filter(connection => connection.id !== targetId);
+          return route.fulfill({ response, json: body });
+        });
+
+        try {
+          await page.reload();
+          await staleStarted.promise;
+          await otherManager.openDropdown();
+          const update = otherManager.waitForSessionUpdate();
+          await otherManager.selectConnection(READ_WRITE_USERNAME);
+          expect(await (await update).json()).toMatchObject({
+            activeConnectionId: targetId,
+            connectionUpdateAccepted: true,
+          });
+          await page.evaluate(() => {
+            const channel = new BroadcastChannel("next-auth");
+            channel.postMessage({ event: "session", data: { trigger: "getSession" } });
+            channel.close();
+          });
+          await expect(manager.currentUser).toHaveText(READ_WRITE_USERNAME);
+          await expect.poll(() => discoveries).toBe(2);
+          staleGate.resolve();
+
+          if (targetPresent) {
+            await manager.openDropdown();
+            await expect(manager.activeMarkerForUser(READ_WRITE_USERNAME)).toHaveCount(1);
+            await expect(new GraphPage(page).graphPage).toHaveAttribute("aria-busy", "false");
+          } else {
+            await expect(manager.errorToast("Active connection is unavailable")).toBeVisible();
+            await expect(new GraphPage(page).graphPage).toHaveAttribute("aria-busy", "true");
+            await manager.openDropdown();
+            await expect(manager.activeMarkerForUser(ADMIN_USERNAME)).toHaveCount(0);
+            await expect(manager.addConnectionButton).toBeEnabled();
+          }
+          expect(signOuts).toBe(0);
+          expect((await manager.getSession()).ok()).toBe(true);
+        } finally {
+          staleGate.resolve();
+          await otherPage.close();
+        }
+      });
+    }
+
     test(`@admin Verify the selected connection persists across reload with both connections present`, async () => {
       await manager.openDropdown();
       const primaryId = await manager.getConnectionId(ADMIN_USERNAME);

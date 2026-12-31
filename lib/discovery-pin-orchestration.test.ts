@@ -19,6 +19,7 @@ function harness() {
   let status: "authenticated" | "loading" | "unauthenticated" = "authenticated";
   let invalidations = 0;
   let unconfirmed = 0;
+  let held = false;
   const env = {
     owner: { current: null as DiscoveryPinOwner | null },
     pending: { current: new Set<DiscoveryPinOwner>() },
@@ -29,7 +30,8 @@ function harness() {
     getStatus: () => status,
     setActive: (id: string | null) => { state = id; },
     invalidate: () => { invalidations += 1; },
-    holdUnconfirmed: () => { unconfirmed += 1; },
+    holdUnconfirmed: () => { unconfirmed += 1; held = true; },
+    releaseUnconfirmed: () => { held = false; },
     update: async () => {
       const update = Promise.withResolvers<void>();
       updates.push(update);
@@ -41,6 +43,7 @@ function harness() {
     state: () => state,
     invalidations: () => invalidations,
     unconfirmed: () => unconfirmed,
+    held: () => held,
     switchTo: (id: string) => {
       ticket += 1;
       state = id;
@@ -61,6 +64,8 @@ for (const failure of [
   new Error("network failure"),
   new ConnectionSwitchRejectedError("a", "a"),
   new ConnectionSwitchRejectedError("a", "b"),
+  new ConnectionSwitchRejectedError("a", "b", true),
+  new ConnectionSwitchRejectedError("a", null, true),
 ]) {
   test(`an ambiguous bootstrap failure holds connection work: ${failure.message}`, async () => {
     const h = harness();
@@ -83,6 +88,28 @@ test("an explicit bootstrap rejection does not report an unconfirmed update", as
   assert.equal(h.unconfirmed(), 0);
 });
 
+test("an explicit bootstrap rejection cannot confirm an unknown prior connection", async () => {
+  const h = harness();
+  const env = { ...h.env, getSessionId: () => null };
+  const pin = pinDiscoveryConnection("a", env);
+  const rejected = assert.rejects(pin);
+  h.updates[0].reject(new ConnectionSwitchRejectedError("a", null, true));
+  await rejected;
+  assert.equal(h.unconfirmed(), 1);
+});
+
+test("an explicit rejection cannot confirm a session that changed during bootstrap", async () => {
+  const h = harness();
+  let sessionId = "a";
+  const env = { ...h.env, getSessionId: () => sessionId };
+  const pin = pinDiscoveryConnection("a", env);
+  const rejected = assert.rejects(pin);
+  sessionId = "b";
+  h.updates[0].reject(new ConnectionSwitchRejectedError("a", "a", true));
+  await rejected;
+  assert.equal(h.unconfirmed(), 1);
+});
+
 test("a superseded bootstrap failure does not hold a newer connection", async () => {
   const h = harness();
   const pin = pinDiscoveryConnection("a", h.env);
@@ -92,6 +119,20 @@ test("a superseded bootstrap failure does not hold a newer connection", async ()
   await rejected;
   assert.equal(h.state(), "b");
   assert.equal(h.unconfirmed(), 0);
+});
+
+test("a confirmed earlier update for the same bootstrap releases an uncertainty hold", async () => {
+  const h = harness();
+  const first = pinDiscoveryConnection("a", h.env);
+  const second = pinDiscoveryConnection("a", h.env);
+  const rejected = assert.rejects(second);
+  h.updates[1].reject(new Error("network failure"));
+  await rejected;
+  assert.equal(h.held(), true);
+  h.updates[0].resolve();
+  assert.equal(await first, true);
+  assert.equal(h.held(), false);
+  assert.equal(h.state(), "a");
 });
 
 test("a failed newer pin rolls back and an older successful pin restores it", async () => {

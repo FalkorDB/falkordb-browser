@@ -8,6 +8,10 @@ export default class ConnectionManagerComponent extends BasePage {
         return this.page.getByTestId("connections-dropdown-trigger");
     }
 
+    public get currentUser(): Locator {
+        return this.page.getByText("User:", { exact: true }).locator("..").getByRole("heading");
+    }
+
     private get dropdownContent(): Locator {
         return this.page.getByTestId("connections-dropdown-content");
     }
